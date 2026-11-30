@@ -124,9 +124,18 @@ Item {
         case "reset":
             // 重置（refresh）
             return "M12,5V2L7,6L12,10V7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12H5A7,7 0 0,0 12,19A7,7 0 0,0 19,12A7,7 0 0,0 12,5Z"
+        case "step_back":
+            // 单步后退（skip-previous：左竖条 + 左向三角）
+            return "M6,6H8V18H6V6M18,18V6L9,12L18,18"
+        case "step_forward":
+            // 单步前进（skip-next：右竖条 + 右向三角）
+            return "M16,6H18V18H16V6M6,6V18L15,12L6,6"
         case "stock":
             // 余量分析：层叠
             return "M12,2L2,7L12,12L22,7L12,2M2,12L12,17L22,12M2,17L12,22L22,17"
+        case "subdivide":
+            // 静态细分：3×3 细网格（比 grid 更细，表示把窄带叶子细分为微体素）
+            return "M4,4H20V20H4V4M9.33,4V20M14.67,4V20M4,9.33H20M4,14.67H20"
         case "force":
             // 切削力：向下箭头 + 底面
             return "M12,3V17M12,17L8,13M12,17L16,13M4,20H20"

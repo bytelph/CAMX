@@ -1,27 +1,11 @@
 # CAMX
 
-基于 C++17 / OCCT / Qt 的 CAM 软件。当前阶段为 **M0 地基**：Fusion 360 风格界面骨架。
+基于 C++17 / OCCT / Qt 的 CAM 软件。
 
 完整方案见 [`PLAN.md`](PLAN.md)。
 
-![CAMX 界面](images/page.png)
+![CAMX 界面](images/mainui.png)
 
-## 目录结构
-
-```
-src/
-├─ Base/         基础库（Math/Log/单位/序列化）
-├─ Core/         OCCT 封装（几何服务）
-├─ App/          应用框架（Document/UndoRedo/Command）
-├─ Gui/          Qt + AIS 界面（当前已实现 UI 骨架）
-├─ Cam/          CAM 内核（Job/Tool/Toolpath/CLData）
-├─ Sim/          切削仿真（OpenVDB）
-├─ Prb/          在机测量
-├─ Post/         后处理
-├─ ToolLib/      刀具库
-├─ Mcp/          MCP Server
-└─ Main/         可执行入口（CAMX）
-```
 
 ## 依赖
 
@@ -48,10 +32,7 @@ cmake --build build --config Release
 ./build/CAMX.exe           # Ninja 生成器
 ```
 
-## 当前界面
+## 参考文献
 
-- 顶部应用栏（Logo / 文档标签 / 撤销重做保存）
-- Ribbon 工作区切换（建模 / 加工 / 仿真 / 测量）
-- 左侧浏览器树、右侧属性面板
-- 中央视口（占位，右上角导航立方体）
-- 底部状态栏
+[1] 
+[2]

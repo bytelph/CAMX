@@ -16,3 +16,12 @@ CMakeFiles/
 # OS
 Thumbs.db
 .DS_Store
+
+# Test output (CTest)
+/Testing/
+
+# Reference material (copyrighted thesis, not for distribution)
+/reference/
+
+# Stray test artifacts
+/rtc_test.obj

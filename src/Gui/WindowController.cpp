@@ -1,6 +1,8 @@
 #include "Gui/WindowController.h"
 
 #include <QCursor>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QWindow>
 
 #ifdef Q_OS_WIN
@@ -8,7 +10,8 @@
 #include <dwmapi.h>
 #endif
 
-WindowController::WindowController(QObject* parent) : QObject(parent) {}
+WindowController::WindowController(QObject* parent) : QObject(parent) {
+}
 
 void WindowController::startSystemMove(QWindow* window) {
     if (!window) return;
@@ -30,27 +33,50 @@ void WindowController::minimize(QWindow* window) {
     if (window) window->showMinimized();
 }
 
+bool WindowController::isMaximized(QWindow* window) const {
+    return window && m_normalGeometries.contains(window);
+}
+
 void WindowController::toggleMaximize(QWindow* window) {
     if (!window) return;
-    if (window->visibility() == QWindow::Maximized)
-        window->showNormal();
-    else {
-        m_normalGeometry = window->geometry();  // 记录最大化前的几何
-        window->showMaximized();
+
+    if (isMaximized(window)) {
+        // 还原：恢复最大化前的几何（含位置），并解除状态标记。
+        const QRect normal = m_normalGeometries.take(window);
+        if (normal.isValid())
+            window->setGeometry(normal);
+        else
+            window->showNormal();
+    } else {
+        // 手动最大化：直接把无边框窗口铺满当前显示器工作区（排除任务栏）。
+        // 不用 showMaximized()——它在 Windows 无边框窗口上会被系统按保留的
+        // 不可见标题栏高度做偏移，导致窗口下移、底部状态栏被挤出屏幕。
+        QScreen* screen = window->screen() ? window->screen() : QGuiApplication::primaryScreen();
+        if (!screen) return;
+        m_normalGeometries.insert(window, window->geometry());
+        window->setGeometry(screen->availableGeometry());
     }
+
+    applyWindowCorners(window);
 }
 
 void WindowController::restoreUnderCursor(QWindow* window, qreal grabRatioX, int grabLocalY) {
     if (!window) return;
-    if (window->visibility() == QWindow::Maximized)
-        window->showNormal();
+    if (isMaximized(window)) {
+        const QRect normal = m_normalGeometries.take(window);
+        if (normal.isValid())
+            window->setGeometry(normal);
+        else
+            window->showNormal();
+        applyWindowCorners(window);
+    }
     followCursor(window, grabRatioX, grabLocalY);
 }
 
 void WindowController::followCursor(QWindow* window, qreal grabRatioX, int grabLocalY) {
     if (!window) return;
     // 用恢复后的窗口宽度计算横向抓取偏移，使标题栏上抓取点始终落在鼠标下方
-    const int w = m_normalGeometry.width() > 0 ? m_normalGeometry.width() : window->width();
+    const int w = window->width() > 0 ? window->width() : 800;
     const int offsetX = int(grabRatioX * w);
     const QPoint cursor = QCursor::pos();
     window->setPosition(cursor.x() - offsetX, cursor.y() - grabLocalY);
@@ -75,10 +101,10 @@ void WindowController::applyWindowCorners(QWindow* window) {
 #define DWMWCP_DONOTROUND 1
 #endif
     const auto hwnd = reinterpret_cast<HWND>(window->winId());
-    const auto vis = window->visibility();
-    const int pref = (vis == QWindow::Maximized || vis == QWindow::FullScreen)
-                         ? DWMWCP_DONOTROUND
-                         : DWMWCP_ROUND;
+    const bool maximized = isMaximized(window) || window->visibility() == QWindow::FullScreen;
+    const int pref = maximized ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, sizeof(pref));
+#else
+    Q_UNUSED(window);
 #endif
 }

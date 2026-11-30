@@ -8,6 +8,10 @@
 
 #include <memory>
 
+#include "Sim/sim_types.h"      // 仿真三角网格(header-only,无 Qt/OCCT),供「仿真演示 → 视口显示」
+#include "Sim/instruction.h"    // Posture(header-only,无 Qt/OCCT),供切削动画刀具位姿
+#include "Sim/tool_profile.h"   // Tool(header-only,无 Qt/OCCT),供切削动画刀具形状
+
 class QMouseEvent;
 class QWheelEvent;
 class QHoverEvent;
@@ -117,6 +121,21 @@ public:
     // 显示/隐藏原点坐标系（QML「显示」工具栏「坐标系」开关调用）。
     Q_INVOKABLE void setOriginVisible(bool on);
 
+    // 运行一次几何仿真演示（毛坯 + 一段刀路 → 切除 → 重建网格 → 视口显示），
+    // 验证「毛坯 → 切除 → 网格 → 渲染」端到端闭环。P5 演示入口，后续由 App/Command 驱动真实刀路。
+    Q_INVOKABLE void runSimulationDemo();
+
+    // —— D4 切削动画：由 SimulationController 调用（GUI 线程写入输入，渲染线程消费）——
+    // 建立仿真显示：构建刀具 AIS 形状 + 显示初始工件 + FitAll。
+    void simulationBegin(const camx::sim::Tool& tool, const camx::sim::TriMesh& initialMesh);
+    // 替换工件显示网格（保留相机，不 FitAll，供逐段切除后刷新）。
+    // lodCluster>0 时渲染线程先按该尺寸做顶点聚类抽稀（优化 #4：播放/拖动低模），否则显示全模。
+    void simulationShowWorkpiece(const camx::sim::TriMesh& mesh, double lodCluster = 0.0);
+    // 移动刀具到指定位姿（刀尖 + 刀轴方向）。
+    void simulationMoveTool(const camx::sim::Posture& pose);
+    // 清除仿真显示（刀具 + 工件）。
+    void simulationClear();
+
 signals:
     void cursorCoordinatesChanged();
     void importStatusChanged();
@@ -154,6 +173,14 @@ private:
         int pendingPickMode = -1;        // 待切换的拾取模式（0..4，GUI 线程写入，渲染线程消费后置 -1）
         int pendingGridVisible = -1;     // 待切换的网格显示状态（0/1，GUI 线程写入，渲染线程消费后置 -1）
         int pendingOriginVisible = -1;   // 待切换的原点坐标系显示状态（0/1）
+        std::shared_ptr<camx::sim::TriMesh> pendingMesh;  // 待显示的仿真重建网格（渲染线程消费后清空）
+        // D4 切削动画输入（GUI 线程写入，渲染线程消费后清空）
+        std::shared_ptr<camx::sim::Tool> pendingSimTool;           // 待构建的刀具形状（仿真开始时一次）
+        std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece;   // 待显示的工件重建网格
+        double pendingSimLodCluster = 0.0;                         // >0:渲染线程对工件网格抽稀的聚类尺寸
+        std::shared_ptr<camx::sim::Posture> pendingSimToolPose;    // 待应用的刀具位姿
+        bool pendingSimFit = false;                                 // 首次显示工件时 FitAll
+        bool pendingSimClear = false;                               // 待清除仿真显示（刀具 + 工件）
     };
 
     std::unique_ptr<Input> m_input;

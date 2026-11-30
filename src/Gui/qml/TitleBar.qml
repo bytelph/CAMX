@@ -40,7 +40,7 @@ Rectangle {
             onClicked: WindowController.minimize(bar.target)
         }
         WindowButton {
-            type: (bar.target && bar.target.visibility === Window.Maximized) ? "restore" : "max"
+            type: WindowController.isMaximized(bar.target) ? "restore" : "max"
             onClicked: WindowController.toggleMaximize(bar.target)
         }
         WindowButton {

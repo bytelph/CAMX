@@ -35,6 +35,10 @@ Rectangle {
     // 原点坐标系是否显示（「显示」工具栏「坐标系」开关）。
     property bool originVisible: true
 
+    // 底层原生 GraphicsViewport（OCCT 可用时非 null，占位 Canvas 时为 null）。
+    // 供 SimulationController 绑定，把仿真动画帧直接推送到 OCCT 视口。
+    property var gfxViewport: loader.item
+
     // 把「导入模型」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
     function importFile(url) {
         if (loader.item && loader.item.importFile)
@@ -69,6 +73,12 @@ Rectangle {
     function setOriginVisible(on) {
         if (loader.item && loader.item.setOriginVisible)
             loader.item.setOriginVisible(on)
+    }
+
+    // 把「运行几何仿真演示」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
+    function runSimulationDemo() {
+        if (loader.item && loader.item.runSimulationDemo)
+            loader.item.runSimulationDemo()
     }
 
     Loader {

@@ -23,6 +23,7 @@
         <file>qml/TreeRow.qml</file>
         <file>qml/Viewport.qml</file>
         <file>qml/OccViewport.qml</file>
+        <file>qml/SimulationBar.qml</file>
         <file>qml/DisplayModeSelector.qml</file>
         <file>qml/PickModeSelector.qml</file>
         <file>qml/DisplayToggles.qml</file>
@@ -31,5 +32,8 @@
         <file>qml/ToolGlyph.qml</file>
         <file>qml/DialogButton.qml</file>
         <file>qml/FormRow.qml</file>
+        <file>qml/AssemblyInfoPanel.qml</file>
+        <file>qml/ToolParamsPanel.qml</file>
+        <file>qml/HolderParamsPanel.qml</file>
     </qresource>
 </RCC>

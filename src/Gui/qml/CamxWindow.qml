@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Window
 import CAMX.Theme 1.0
 import CAMX.NotificationManager 1.0
+import CAMX.Simulation 1.0
 
 // 单个 CAMX 文档窗口：由 WindowManager 在同一进程内动态创建（「新建项目」即再开一个）。
 // 每个窗口拥有独立的 ribbon / 3D 视口 / 状态栏 / 项目树与无边框窗口控制。
@@ -13,9 +14,14 @@ ApplicationWindow {
     // 无需再除以 devicePixelRatio（否则高 DPI 缩放下窗口会缩成屏幕的 50%）。
     width: Math.round(Screen.width * 0.75)
     height: Math.round(Screen.height * 0.75)
-    // 居屏幕显示，避免窗口落到屏幕外
-    x: Math.round((Screen.width - width) / 2)
-    y: Math.round((Screen.height - height) / 2)
+
+    // 初始位置只在窗口创建时算一次。不能用 x/y 绑定：它们依赖 width/height，最大化
+    // 时 width/height 被改变会触发绑定重算、把窗口重新居中，导致窗口整体下移、底部
+    // 状态栏被挤出工作区（实测下移 24 逻辑像素，正是 (Screen.height-工作区高)/2）。
+    Component.onCompleted: {
+        x = Math.round((Screen.width - width) / 2)
+        y = Math.round((Screen.height - height) / 2)
+    }
     title: "CAMX — 计算机辅助制造"
     color: Theme.bg
 
@@ -41,6 +47,13 @@ ApplicationWindow {
         toolLibraryDialog.open()
     }
 
+    // 仿真控制器：每个文档窗口一个，绑定到本窗口的原生 OCCT 视口，
+    // 由「仿真/几何仿真」与视口底部播放条驱动（播放/暂停/单步/重置）。
+    SimulationController {
+        id: simController
+        viewport: mainViewport.gfxViewport
+    }
+
     // 主内容区：用显式锚点纵向堆叠（而非 ColumnLayout）。中央视口区直接锚在 ribbon 底部，
     // ribbon 收起/展开的高度动画会同步带动 3D 视口与项目树平滑向上填满 / 向下回缩，
     // 避免 ColumnLayout 重新布局时逐帧跳变（那会导致过渡时出现空隙）。
@@ -51,6 +64,7 @@ ApplicationWindow {
         anchors.right: parent.right
         target: root
         viewport: mainViewport
+        simController: simController
     }
 
     StatusBar {
@@ -75,6 +89,16 @@ ApplicationWindow {
         Viewport {
             id: mainViewport
             anchors.fill: parent
+        }
+
+        // 仿真播放控制条：悬浮在视口底部中央（就绪后自动显示）
+        SimulationBar {
+            id: simulationBar
+            controller: simController
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 16
+            z: 10
         }
 
         // 消息通知气泡：悬浮在 3D 视口顶部（ribbon 正下方），像手机推送一样弹出

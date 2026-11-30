@@ -8,7 +8,11 @@
 #include "Graphics/graphics_shape_reader.h"
 #include "Graphics/graphics_shape_writer.h"
 #include "Graphics/graphics_utils.h"
+#include "Graphics/mesh_to_shape.h"
 #include "Graphics/opengl_utils.h"
+
+#include "Sim/simulation.h"
+#include "Sim/mesh_lod.h"   // decimateMesh（优化 #4：渲染线程视口 LOD）
 
 #include <AIS_DisplayMode.hxx>
 #include <AIS_Shape.hxx>
@@ -22,7 +26,12 @@
 #include <Aspect_TypeOfHighlightMethod.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
 #include <Graphic3d_Camera.hxx>
 #include <Graphic3d_CLight.hxx>
@@ -128,6 +137,71 @@ int pickSelectionMode(const Mayo::GraphicsObjectPtr& object, GraphicsViewport::P
     return -1;
 }
 
+// 由刀具回转母线(Sim::Tool.profile)构建 OCCT 刀具实体:母线放在 (r,z)→(X,Z) 平面(Y=0),
+// 首尾闭合后绕 Z 轴旋转 360°。刀尖在原点、刀轴沿 +Z,与 Sim 内核的刀具坐标系一致。
+TopoDS_Shape buildToolShape(const camx::sim::Tool& tool)
+{
+    if (tool.profile.empty())
+        return TopoDS_Shape();
+
+    BRepBuilderAPI_MakeWire wireBuilder;
+    for (const camx::sim::ToolSegment& seg : tool.profile) {
+        const gp_Pnt p0(seg.p0.x, 0.0, seg.p0.y);
+        const gp_Pnt p1(seg.p1.x, 0.0, seg.p1.y);
+
+        if (seg.isArc() && seg.radius > 1e-12) {
+            const gp_Pnt center(seg.center.x, 0.0, seg.center.y);
+            // 圆弧中点(圆弧角 < 180°):p0/p1 相对圆心的单位向量角平分线方向。
+            // 用三点 GC_MakeArcOfCircle 消除 gp_Circ 参数方向歧义,精确复现论文 A1 圆角。
+            gp_Vec v0(center, p0);
+            gp_Vec v1(center, p1);
+            const double l0 = v0.Magnitude();
+            const double l1 = v1.Magnitude();
+            if (l0 < 1e-12 || l1 < 1e-12) {
+                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+                continue;
+            }
+            v0 /= l0;
+            v1 /= l1;
+            gp_Vec bisector = v0 + v1;
+            if (bisector.Magnitude() < 1e-12) {
+                // 直径对点(180°,此处不会发生):兜底按直线
+                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+                continue;
+            }
+            bisector.Normalize();
+            const gp_Pnt pmid = center.Translated(bisector.Multiplied(seg.radius));
+
+            GC_MakeArcOfCircle arcMaker(p0, pmid, p1);
+            if (arcMaker.IsDone())
+                wireBuilder.Add(BRepBuilderAPI_MakeEdge(arcMaker.Value()).Edge());
+            else
+                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+        }
+        else {
+            wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+        }
+    }
+
+    // 闭合母线:从轮廓终点 (0, L) 沿旋转轴回到原点 (0, 0)
+    if (!tool.profile.empty()) {
+        const gp_Pnt last(tool.profile.back().p1.x, 0.0, tool.profile.back().p1.y);
+        const gp_Pnt origin(0.0, 0.0, 0.0);
+        if (last.SquareDistance(origin) > 1e-18)
+            wireBuilder.Add(BRepBuilderAPI_MakeEdge(last, origin).Edge());
+    }
+
+    if (!wireBuilder.IsDone())
+        return TopoDS_Shape();
+
+    const TopoDS_Wire wire = wireBuilder.Wire();
+    BRepPrimAPI_MakeRevol revolver(wire, gp_Ax1(gp::Origin(), gp::DZ()),
+                                   2.0 * 3.14159265358979323846);
+    if (!revolver.IsDone())
+        return TopoDS_Shape();
+    return revolver.Shape();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -168,6 +242,12 @@ public:
         viewport->m_input->pendingPickMode = -1;      // 消费待切换拾取模式请求
         viewport->m_input->pendingGridVisible = -1;   // 消费待切换网格显示请求
         viewport->m_input->pendingOriginVisible = -1; // 消费待切换坐标系显示请求
+        viewport->m_input->pendingMesh.reset();       // 消费待显示的仿真网格请求
+        viewport->m_input->pendingSimTool.reset();        // 消费待构建刀具形状请求
+        viewport->m_input->pendingSimWorkpiece.reset();   // 消费待显示工件网格请求
+        viewport->m_input->pendingSimToolPose.reset();    // 消费待应用刀具位姿请求
+        viewport->m_input->pendingSimFit = false;         // 消费首次 FitAll 请求
+        viewport->m_input->pendingSimClear = false;       // 消费清除仿真显示请求
     }
 
     void render() override
@@ -217,6 +297,45 @@ public:
         if (m_input.pendingOriginVisible >= 0) {
             this->applyOriginVisibility(m_input.pendingOriginVisible != 0);
             m_input.pendingOriginVisible = -1;
+        }
+
+        // 处理「显示仿真重建网格」请求：TriMesh → OCCT 形状 → 替换当前显示几何
+        if (m_input.pendingMesh) {
+            this->setShape(Mayo::shapeFromTriMesh(*m_input.pendingMesh));
+            m_input.pendingMesh.reset();
+        }
+
+        // 处理 D4 切削动画请求（刀具形状 / 工件网格 / 刀具位姿 / 清除）
+        if (m_input.pendingSimClear) {
+            this->clearSimulation();
+            m_input.pendingSimClear = false;
+        }
+        if (m_input.pendingSimTool) {
+            this->setSimulationTool(*m_input.pendingSimTool);
+            m_input.pendingSimTool.reset();
+        }
+        if (m_input.pendingSimWorkpiece) {
+            // 优化 #4:播放/拖动帧带 LOD 聚类尺寸,渲染线程(有富余)在此抽稀,worker 不背这笔成本。
+            if (m_input.pendingSimLodCluster > 0.0) {
+                const camx::sim::TriMesh lod = camx::sim::decimateMesh(
+                    *m_input.pendingSimWorkpiece, m_input.pendingSimLodCluster);
+                this->setSimulationWorkpiece(lod);
+            } else {
+                this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece);
+            }
+            const bool fit = m_input.pendingSimFit;
+            m_input.pendingSimWorkpiece.reset();
+            m_input.pendingSimLodCluster = 0.0;
+            m_input.pendingSimFit = false;
+            if (fit) {
+                m_view->FitAll(0.1, false);
+                m_view->ZFitAll();
+            }
+            m_view->Invalidate();
+        }
+        if (m_input.pendingSimToolPose) {
+            this->setSimulationToolPose(*m_input.pendingSimToolPose);
+            m_input.pendingSimToolPose.reset();
         }
 
         this->applyNavigation();
@@ -375,6 +494,84 @@ private:
             return;
         m_scene->addObject(object);
         m_currentObjects.push_back(object);
+    }
+
+    // —— D4 仿真显示对象（与 m_currentObjects 分离管理，不影响导入/导出/显示模式）——
+
+    // 构建并加入刀具 AIS 形状（着色为黄铜色，区别于灰色工件）。
+    void setSimulationTool(const camx::sim::Tool& tool)
+    {
+        if (!m_simTool.IsNull()) {
+            m_scene->eraseObject(m_simTool);
+            m_simTool = Mayo::GraphicsObjectPtr();
+        }
+
+        const TopoDS_Shape shape = buildToolShape(tool);
+        if (shape.IsNull())
+            return;
+
+        // 刀具是 BRep 实体(AIS_Shape),createDisplayObject 会关闭自动三角化并期望
+        // 显示对象创建前已预三角化;这里补上,否则着色显示无三角剖分而退化为线框。
+        Mayo::meshShape(shape);
+
+        m_simTool = Mayo::createDisplayObject(shape);
+        if (m_simTool.IsNull())
+            return;
+
+        const auto aisShape = Mayo::OccHandle<AIS_Shape>::DownCast(m_simTool);
+        if (!aisShape.IsNull()) {
+            aisShape->SetColor(Quantity_Color(0.86f, 0.55f, 0.14f, Quantity_TOC_RGB));
+            aisShape->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NOM_BRASS));
+        }
+        m_scene->addObject(m_simTool);
+    }
+
+    // 替换工件显示网格（不 FitAll，保留相机，供逐段切除后刷新）。
+    void setSimulationWorkpiece(const camx::sim::TriMesh& mesh)
+    {
+        if (!m_simWorkpiece.IsNull()) {
+            m_scene->eraseObject(m_simWorkpiece);
+            m_simWorkpiece = Mayo::GraphicsObjectPtr();
+        }
+
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull())
+            return;
+
+        m_simWorkpiece = Mayo::createDisplayObject(shape);
+        if (!m_simWorkpiece.IsNull())
+            m_scene->addObject(m_simWorkpiece);
+        m_view->Invalidate();
+    }
+
+    // 把刀具移动到指定位姿：局部 +Z（刀轴）对齐 direction、刀尖对齐 position。
+    void setSimulationToolPose(const camx::sim::Posture& pose)
+    {
+        if (m_simTool.IsNull())
+            return;
+        const gp_Pnt tip(pose.position.x, pose.position.y, pose.position.z);
+        const gp_Dir dir(pose.direction.x, pose.direction.y, pose.direction.z);
+        gp_Trsf trsf;
+        // 刀具 AIS 形状按「刀尖在原点、刀轴 +Z」构建，这里把该局部坐标系
+        // (原点 +Z) 对齐到位姿坐标系 (刀尖 tip、刀轴 dir)。SetDisplacement 做的是
+        // 「把 From 坐标系的各轴/原点映射到 To 坐标系」，正是刚性摆放；SetTransformation
+        // 是坐标换算(向量部分互为逆),会把刀具摆到 -tip 的镜像位置。
+        trsf.SetDisplacement(gp::XOY(), gp_Ax3(tip, dir));
+        m_scene->setObjectTransformation(m_simTool, trsf);
+        m_view->Invalidate();
+    }
+
+    // 清除仿真显示对象（刀具 + 工件）。
+    void clearSimulation()
+    {
+        if (!m_simTool.IsNull()) {
+            m_scene->eraseObject(m_simTool);
+            m_simTool = Mayo::GraphicsObjectPtr();
+        }
+        if (!m_simWorkpiece.IsNull()) {
+            m_scene->eraseObject(m_simWorkpiece);
+            m_simWorkpiece = Mayo::GraphicsObjectPtr();
+        }
     }
 
     // 替换当前显示的几何为指定 shape：按网格型/实体型创建对应的 AIS 显示对象，
@@ -1076,6 +1273,8 @@ private:
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
+    Mayo::GraphicsObjectPtr m_simTool;            // D4 仿真刀具 AIS 形状（独立于导入模型）
+    Mayo::GraphicsObjectPtr m_simWorkpiece;       // D4 仿真工件 AIS 网格（独立于导入模型）
     QSize m_size;
     bool m_initFailed = false;
     bool m_viewCubeHit = false;
@@ -1275,6 +1474,92 @@ void GraphicsViewport::exportFile(const QUrl& url)
     setExportStatus(QStringLiteral("正在导出：%1 …").arg(QFileInfo(path).fileName()));
     m_input->exportPath = path;
     update();   // 触发渲染线程在 synchronize() 中读取并写文件
+}
+
+void GraphicsViewport::runSimulationDemo()
+{
+    using namespace camx::sim;
+
+    // —— 几何仿真演示：20×20×20 毛坯 + φ4 平底铣刀 + 一道沿 +X 的槽 ——
+    // 用最小组装的三角网格当毛坯（与 test_simulation.cpp 同款立方体），走完整
+    // 「毛坯 + 刀路 → 逐段切除 → marching cubes 重建 → 视口显示」闭环。
+    auto makeCube = [](const Vec3& mn, const Vec3& mx) {
+        TriMesh m;
+        for (int i = 0; i < 8; ++i)
+            m.vertices.push_back({(i & 1) ? mx.x : mn.x,
+                                  (i & 2) ? mx.y : mn.y,
+                                  (i & 4) ? mx.z : mn.z});
+        auto face = [&](int a, int b, int c, int d) {
+            m.triangles.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
+            m.triangles.push_back({uint32_t(a), uint32_t(c), uint32_t(d)});
+        };
+        face(0, 1, 3, 2);  // z=0
+        face(4, 6, 7, 5);  // z=1
+        face(0, 4, 5, 1);  // y=0
+        face(2, 3, 7, 6);  // y=1
+        face(0, 2, 6, 4);  // x=0
+        face(1, 5, 7, 3);  // x=1
+        return m;
+    };
+
+    const TriMesh stock = makeCube({0, 0, 0}, {20, 20, 20});
+    const std::vector<Tool> tools = {makeTool(4.0, 0.0, 0.0, 20.0, 20.0)};
+
+    // 刀路：换刀 → 快移到槽起点上方 → 下刀（切入 6mm）→ 沿 +X 铣槽 → 抬刀
+    const std::vector<Instruction> program = {
+        {InstructionType::ChangeTool, {}, 0.0, 0},
+        {InstructionType::RapidMove, {{5, 10, 26}, {0, 0, 1}}, 0.0, -1},
+        {InstructionType::LinearInterp, {{5, 10, 14}, {0, 0, 1}}, 0.0, -1},
+        {InstructionType::LinearInterp, {{15, 10, 14}, {0, 0, 1}}, 0.0, -1},
+        {InstructionType::RapidMove, {{15, 10, 26}, {0, 0, 1}}, 0.0, -1},
+    };
+
+    SimOptions opt;
+    opt.maxDepth = 6;      // 八叉树最大深度（每维 2^6=64 体素），足够呈现清晰的槽
+    opt.stepSize = 0.5;
+    opt.subdivN = 2;       // 静态细分：窄带叶子再细分 2×2×2，得到更细腻的工件表面
+
+    // 同步运行（演示规模下 < 数百 ms）。后续优化（P7 层次剔除 / Dexel）再移入后台线程。
+    SimResult result = simulate(stock, tools, program, opt);
+    if (result.mesh.vertices.empty()) {
+        setImportStatus(QStringLiteral("仿真未生成网格"));
+        return;
+    }
+
+    const int triCount = int(result.mesh.triangles.size());
+    m_input->pendingMesh = std::make_shared<camx::sim::TriMesh>(std::move(result.mesh));
+    update();   // 触发渲染线程在 synchronize()/render() 中消费并显示
+
+    setImportStatus(QStringLiteral("仿真完成：%1 个三角形").arg(triCount));
+}
+
+void GraphicsViewport::simulationBegin(const camx::sim::Tool& tool,
+                                       const camx::sim::TriMesh& initialMesh)
+{
+    m_input->pendingSimTool = std::make_shared<camx::sim::Tool>(tool);
+    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(initialMesh);
+    m_input->pendingSimFit = true;
+    update();
+}
+
+void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh,
+                                               double lodCluster)
+{
+    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
+    m_input->pendingSimLodCluster = lodCluster;
+    update();
+}
+
+void GraphicsViewport::simulationMoveTool(const camx::sim::Posture& pose)
+{
+    m_input->pendingSimToolPose = std::make_shared<camx::sim::Posture>(pose);
+    update();
+}
+
+void GraphicsViewport::simulationClear()
+{
+    m_input->pendingSimClear = true;
+    update();
 }
 
 void GraphicsViewport::mousePressEvent(QMouseEvent* event)

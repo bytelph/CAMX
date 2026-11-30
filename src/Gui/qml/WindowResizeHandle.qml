@@ -10,7 +10,7 @@ MouseArea {
 
     acceptedButtons: Qt.LeftButton
     hoverEnabled: true
-    visible: target && target.visibility !== Window.Maximized
+    visible: target && !WindowController.isMaximized(target)
 
     onPressed: {
         if (target)

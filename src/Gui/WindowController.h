@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QRect>
 
@@ -23,6 +24,13 @@ public:
     Q_INVOKABLE void restoreUnderCursor(QWindow* window, qreal grabRatioX, int grabLocalY);
     Q_INVOKABLE void followCursor(QWindow* window, qreal grabRatioX, int grabLocalY);
 
+    // 窗口是否处于「手动最大化」状态。
+    // 无边框窗口在 Windows 下调用 showMaximized() 会被系统按保留的不可见标题栏
+    // 高度做偏移（整体下移、底部状态栏被挤出屏幕），因此改为手动把窗口几何设为
+    // 显示器工作区，并用本映射记录「最大化前几何」来判定状态。
+    Q_INVOKABLE bool isMaximized(QWindow* window) const;
+
 private:
-    QRect m_normalGeometry;  // 最大化前的窗口几何，供恢复定位与跟随
+    // 每个窗口最大化前的几何，供恢复定位与跟随；含键即视为「已手动最大化」。
+    QHash<QWindow*, QRect> m_normalGeometries;
 };
