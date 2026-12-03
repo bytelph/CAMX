@@ -17,13 +17,23 @@ int main() {
     CHECK(isProfileConvex(makeTaperCornerProfile(4, 2, 10, 10, 20)));
 
     // ---- T 型槽:侧面内凹,母线非凸 ----
+    // 连通母线 (0,0)→(5,0)→(5,2)→(2,2)→(2,4)→(0,4),在 (2,2) 处内凹。
     ToolProfile tslot;
-    tslot.segments.push_back(ProfileSegment::line(0, 0, 0, 0, 5));
+    tslot.segments.push_back(ProfileSegment::line(0, 0, 0, 5, 0));
     tslot.segments.push_back(ProfileSegment::line(1, 5, 0, 5, 2));
     tslot.segments.push_back(ProfileSegment::line(2, 5, 2, 2, 2));
     tslot.segments.push_back(ProfileSegment::line(3, 2, 2, 2, 4));
     tslot.segments.push_back(ProfileSegment::line(4, 2, 4, 0, 4));
     CHECK(!isProfileConvex(tslot));
+
+    // 畸形/断开的母线(段端点不连续)也必须判为非凸,不得误判为凸。
+    ToolProfile malformed;
+    malformed.segments.push_back(ProfileSegment::line(0, 0, 0, 0, 5));
+    malformed.segments.push_back(ProfileSegment::line(1, 5, 0, 5, 2));
+    malformed.segments.push_back(ProfileSegment::line(2, 5, 2, 2, 2));
+    malformed.segments.push_back(ProfileSegment::line(3, 2, 2, 2, 4));
+    malformed.segments.push_back(ProfileSegment::line(4, 2, 4, 0, 4));
+    CHECK(!isProfileConvex(malformed));
 
     // ---- 退化输入 ----
     CHECK(!isProfileConvex(ToolProfile{}));
