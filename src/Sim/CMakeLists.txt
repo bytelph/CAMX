@@ -30,6 +30,8 @@ add_library(camx_sim STATIC
     Sweep/sweep_roi.h
     Sweep/sweep_roi.cpp
     Sweep/sweep_depth_result.h
+    Sweep/sweep_interval_classifier.h
+    Sweep/sweep_interval_classifier.cpp
     Sweep/sweep_depth_sampler.h
     Sweep/sweep_depth_sampler.cpp
     Sweep/analytic_sweep_depth_sampler.h

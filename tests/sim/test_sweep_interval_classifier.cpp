@@ -1,0 +1,61 @@
+// 单/多区间分类器测试(设计 §5)。
+// 凸刀具 + 姿态不变 → 可证明单区间;非凸母线(如 T 型槽)或姿态变化 → 保守走 fallback。
+
+#include "Sim/NC/tool_pose.h"
+#include "Sim/Sweep/sweep_interval_classifier.h"
+#include "Sim/Tool/tool_factory.h"
+#include "test_runner.h"
+
+int main() {
+    using namespace camx::sim;
+
+    // ---- 5 种标准刀具母线应判为凸 ----
+    CHECK(isProfileConvex(makeFlatEndProfile(10, 20)));
+    CHECK(isProfileConvex(makeBallEndProfile(10, 20)));
+    CHECK(isProfileConvex(makeCornerRadiusProfile(10, 2, 20)));
+    CHECK(isProfileConvex(makeTaperProfile(2, 10, 10, 20)));
+    CHECK(isProfileConvex(makeTaperCornerProfile(4, 2, 10, 10, 20)));
+
+    // ---- T 型槽:侧面内凹,母线非凸 ----
+    ToolProfile tslot;
+    tslot.segments.push_back(ProfileSegment::line(0, 0, 0, 0, 5));
+    tslot.segments.push_back(ProfileSegment::line(1, 5, 0, 5, 2));
+    tslot.segments.push_back(ProfileSegment::line(2, 5, 2, 2, 2));
+    tslot.segments.push_back(ProfileSegment::line(3, 2, 2, 2, 4));
+    tslot.segments.push_back(ProfileSegment::line(4, 2, 4, 0, 4));
+    CHECK(!isProfileConvex(tslot));
+
+    // ---- 退化输入 ----
+    CHECK(!isProfileConvex(ToolProfile{}));
+
+    // ---- 常姿态 + 凸刀具 → 证明单区间 ----
+    const auto p = makeFlatEndProfile(10, 20);
+    const std::vector<ToolPose> still{makeToolPose({0, 0, 0}, {0, 0, 1})};
+    const auto a = analyzeSweepIntervals(p, still);
+    CHECK(a.profileConvex);
+    CHECK(a.orientationConstant);
+    CHECK(a.singleIntervalProven);
+    CHECK(a.reason.empty());
+
+    // ---- 姿态变化(五轴)→ 不可证明 ----
+    const std::vector<ToolPose> tilted{makeToolPose({0, 0, 0}, {0, 0, 1}),
+                                       makeToolPose({0, 0, 0}, {1, 0, 0})};
+    const auto b = analyzeSweepIntervals(p, tilted);
+    CHECK(!b.orientationConstant);
+    CHECK(!b.singleIntervalProven);
+    CHECK(b.reason == "rotational motion");
+
+    // ---- 空位姿集 → 不可证明 ----
+    const auto e = analyzeSweepIntervals(p, {});
+    CHECK(!e.singleIntervalProven);
+    CHECK(!e.orientationConstant);
+    CHECK(e.reason == "empty pose set");
+
+    // ---- 非凸刀具即便姿态不变也不可证明 ----
+    const auto c = analyzeSweepIntervals(tslot, still);
+    CHECK(!c.profileConvex);
+    CHECK(!c.singleIntervalProven);
+    CHECK(c.reason == "non-convex profile");
+
+    return camx::test::reportAndExit();
+}
