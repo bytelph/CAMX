@@ -1,114 +1,84 @@
-# 仿真内核(Sim)—— Qt-free / 无 OCCT;扫掠体距离场在 CAMX_WITH_OPENVDB=ON 时链接 OpenVDB(论文 §4.3.1),另可选 OpenGL
+# 仿真内核(Sim)—— Qt-free / 无 OCCT / 无第三方依赖。
+# Phase 1:CPU Tri-Dexel 数据结构与布尔差。
+# Phase 2:刀具回转母线/表面网格、位姿 SLERP 插值、扫掠体 AABB、CPU 参考深度采样
+#          (GPU 后端在后续阶段以独立 .cpp 接入,内核本身仍 Qt-free)。
 add_library(camx_sim STATIC
-    sim_types.h
-    octree_node.h
-    tri_dexel.h
-    tri_dexel.cpp
-    instruction.h
-    distance_field.h
-    distance_field.cpp
-    dexel.h
-    dexel.cpp
-    octree_stock.h
-    octree_stock.cpp
-    sim_data_model.h
-    sim_data_model.cpp
-    stl_reader.h
-    stl_reader.cpp
-    tool_profile.h
-    tool_profile.cpp
-    rotary.h
-    tool_sdf.h
-    tool_sdf.cpp
-    bvh.h
-    bvh.cpp
-    sweep.h
-    sweep.cpp
-    sdf_grid.h
-    sdf_grid.cpp
-    marching_cubes.h
-    marching_cubes.cpp
-    mesh_lod.h
-    mesh_lod.cpp
-    quad_pillar.h
-    quad_pillar.cpp
-    static_subdivide.h
-    static_subdivide.cpp
-    simulation.h
-    simulation.cpp
-    dexel_boolean.h
-    dexel_boolean.cpp
-    tri_dexel_sweep.h
-    tri_dexel_sweep.cpp
-    generatrix_correct.h
-    generatrix_correct.cpp
-    gpu/sweep_shaders.h
-    gpu/sweep_gpu.h
-    gpu/sweep_gpu.cpp
-    gpu/sdf_compute_shader.h
-    gpu/sdf_compute.h
-    gpu/sdf_compute.cpp
-    gpu/generatrix_shaders.h
-    gpu/generatrix_gpu.h
-    gpu/generatrix_gpu.cpp
-    gpu/swept_refine_shaders.h
-    gpu/swept_refine.h
-    gpu/swept_refine.cpp
-    gpu/marching_cubes_shader.h
-    gpu/mc_compute.h
-    gpu/mc_compute.cpp
-    gpu/swept_build_shader.h
-    gpu/swept_build.h
-    gpu/swept_build.cpp
+    Common/sim_types.h
+    Common/geometry_tolerance.h
+    Common/dexel_axis.h
+    Common/mat4.h
+    Dexel/dexel_interval.h
+    Dexel/dexel_interval.cpp
+    Dexel/dexel_grid.h
+    Dexel/changed_dexel_ray.h
+    Dexel/tri_dexel_boolean.h
+    Dexel/tri_dexel_boolean.cpp
+    NC/tool_pose.h
+    NC/tool_pose_interpolator.h
+    NC/tool_pose_interpolator.cpp
+    Tool/revolved_profile.h
+    Tool/revolved_profile.cpp
+    Tool/tool_factory.h
+    Tool/tool_factory.cpp
+    Tool/tool_mesh.h
+    Tool/tool_mesh.cpp
+    Tool/analytic_surface.h
+    Tool/analytic_surface.cpp
+    Sweep/dexel_projection.h
+    Sweep/swept_aabb.h
+    Sweep/swept_aabb.cpp
+    Sweep/sweep_roi.h
+    Sweep/sweep_roi.cpp
+    Sweep/sweep_depth_result.h
+    Sweep/sweep_depth_sampler.h
+    Sweep/sweep_depth_sampler.cpp
+    Sweep/analytic_sweep_depth_sampler.h
+    Sweep/analytic_sweep_depth_sampler.cpp
+    Sweep/profile_segment_gpu.h
+    Sweep/gl_wgl.h
+    Sweep/gl_wgl.cpp
+    Sweep/fbo_pool.h
+    Sweep/fbo_pool.cpp
+    Sweep/pbo_ring.h
+    Sweep/pbo_ring.cpp
+    Sweep/sweep_shaders.h
+    Sweep/sweep_gpu.h
+    Sweep/sweep_gpu.cpp
+    Sweep/sweep_corrected_shaders.h
+    Sweep/sweep_gpu_corrected.h
+    Sweep/sweep_gpu_corrected.cpp
+    Surface/boundary_sample.h
+    Surface/surface_mesh.h
+    Surface/surface_mesh.cpp
+    Surface/dexel_surface_reconstructor.h
+    Surface/dexel_surface_reconstructor.cpp
+    Chunk/chunk_coord.h
+    Chunk/chunk_mapping.h
+    Chunk/chunk.h
+    Chunk/chunk_dirty_tracker.h
+    Chunk/chunk_snapshot.h
+    Chunk/chunk_snapshot.cpp
+    Chunk/chunk_mesh_builder.h
+    Chunk/chunk_mesh_builder.cpp
+    Chunk/chunk_manager.h
+    Chunk/chunk_manager.cpp
+    Render/gpu_mesh.h
+    Render/chunk_renderer.h
+    Render/chunk_renderer.cpp
+    Render/mesh_lod.h
+    Render/mesh_lod.cpp
 )
 
 # 遵循 src/ 根目录 include 约定:src/ 内部 #include "Sim/xxx.h"
 target_include_directories(camx_sim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
-# M1.3:VDB 工件模型(论文 3.3.2.2)—— 仅 CAMX_WITH_OPENVDB=ON 时编译并链接 OpenVDB。
-# CAMX_HAS_OPENVDB 通过 PUBLIC 定义传播到 camx_gui / 测试,用于条件编译 SimDataModel 的 VDB 槽位。
-if(CAMX_WITH_OPENVDB)
-    target_sources(camx_sim PRIVATE
-        vdb_library.h
-        vdb_model.h
-        vdb_model.cpp
-        vdb_sweep.h
-        vdb_sweep.cpp
-    )
-    target_link_libraries(camx_sim PUBLIC OpenVDB::openvdb)
-    target_compile_definitions(camx_sim PUBLIC CAMX_HAS_OPENVDB)
-endif()
-
-# 源文件为 UTF-8(含中文注释),MSVC 默认按系统代码页读取会误解析;强制 UTF-8。
-# /bigobj:OpenVDB 头文件体积大,单个 .obj 节数超出默认限制(C1128);PUBLIC 传播给含 VDB 头的消费者。
-if(MSVC)
-    target_compile_options(camx_sim PUBLIC /utf-8 /bigobj)
-endif()
-
-# P7:可选 OpenMP 并行(检测失败则退化为单线程,不影响构建)。
-# MSVC 下 /openmp 与 Debug 默认的 /RTC1(含 /RTCs 栈帧运行时检查)不兼容,会产生
-# 「Stack around the variable … was corrupted」误报,并在无头测试中弹出模态 MessageBox
-# 挂起。已定位:simulation.cpp 的 simulate() 自身并不用 omp,却因 target 级 /openmp
-# 与 /RTC1 冲突而在返回时被 _RTC_CheckStackVars 误报。因此 /openmp 只施加于真正使用
-# #pragma omp 的源文件(octree_stock/vdb_sweep/static_subdivide/sdf_grid),而非整个
-# target——不使用 OpenMP 的文件保持纯 /RTC1、不带 /openmp,从而杜绝误报。vcomp 运行库
-# 由 /openmp 自动链接(MSVC 的 /openmp 隐含链接 OpenMP 运行库,无需显式 link)。
-find_package(OpenMP COMPONENTS CXX QUIET)
-if(TARGET OpenMP::OpenMP_CXX)
-    set(_camx_omp_sources
-        octree_stock.cpp
-        static_subdivide.cpp
-        sdf_grid.cpp
-    )
-    if(CAMX_WITH_OPENVDB)
-        list(APPEND _camx_omp_sources vdb_sweep.cpp)
-    endif()
-    set_property(SOURCE ${_camx_omp_sources} APPEND PROPERTY COMPILE_OPTIONS "/openmp")
-endif()
-
-# GPU 精确距离场后端(论文 §3.3.2.1 计算着色器):Windows 经隐藏窗口 + WGL 无头上下文 +
-# wglGetProcAddress 加载 GL 4.3 核心函数;无 GL 上下文时优雅回退 CPU BVH(Qt-free)。
-# 仅链接系统 OpenGL 1.1(opengl32)+ 窗口/设备上下文(user32/gdi32),不引入 Qt。
+# Phase 2 GPU 后端经 WGL/GL(Windows 桌面 OpenGL),链接 opengl32。
+# 内核本身仍 Qt-free / OCCT-free(仅依赖系统 OpenGL 导入库)。
 if(WIN32)
-    target_link_libraries(camx_sim PUBLIC opengl32 user32 gdi32)
+    target_link_libraries(camx_sim PUBLIC opengl32)
+endif()
+
+# 源码 / 注释为 UTF-8(含中文注释);MSVC 需显式 /utf-8 否则 GBK 代码页会破坏词法。
+if(MSVC)
+    target_compile_options(camx_sim PUBLIC /utf-8)
 endif()

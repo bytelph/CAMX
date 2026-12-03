@@ -1,125 +1,98 @@
-// 单元测试:decimateMesh(顶点聚类网格抽稀,优化 #4 / 视口 LOD)。
-// 覆盖:空输入/非法 clusterSize 守卫、退化三角形丢弃(全塌缩)、无合并恒等、
-// 抽稀降三角形/顶点数、索引有效性、确定性(同一输入两次调用逐位一致)。
-// 运行:cmake --build build --target test_sim_mesh_lod 后执行,或 ctest -R sim.mesh_lod。
+// Phase 6 单元测试:Chunk 网格 LOD(顶点聚类抽稀,技术方案 §11.4 可选)。
+// 纯 CPU,无 GL。验证:抽稀后三角形数减少、无退化三角形、顶点仍在原包围盒内、
+// 非法参数原样返回。
 
-#include "Sim/mesh_lod.h"
-#include "Sim/sim_types.h"
+#include "Sim/Chunk/chunk.h"
+#include "Sim/Render/mesh_lod.h"
+#include "test_runner.h"
 
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <vector>
 
 namespace {
 
-int g_failures = 0;
-int g_checks = 0;
+using camx::sim::ChunkMesh;
+using camx::sim::MeshVertex;
 
-void check(bool cond, const char* file, int line, const char* expr) {
-    ++g_checks;
-    if (!cond) {
-        ++g_failures;
-        std::printf("FAIL %s:%d: %s\n", file, line, expr);
+// 平面 z=0,范围 [0,1]×[0,1],n×n 四边形细分,flat shading(法线 +Z)。
+ChunkMesh makePlane(int n) {
+    ChunkMesh m;
+    m.bounds.min = {0.0, 0.0, 0.0};
+    m.bounds.max = {1.0, 1.0, 0.0};
+    const double cell = 1.0 / static_cast<double>(n);
+    auto addTri = [&](double ax, double ay, double bx, double by, double cx, double cy) {
+        const std::uint32_t base = static_cast<std::uint32_t>(m.vertices.size());
+        m.vertices.push_back({static_cast<float>(ax), static_cast<float>(ay), 0.0f, 0.0f, 0.0f,
+                              1.0f});
+        m.vertices.push_back({static_cast<float>(bx), static_cast<float>(by), 0.0f, 0.0f, 0.0f,
+                              1.0f});
+        m.vertices.push_back({static_cast<float>(cx), static_cast<float>(cy), 0.0f, 0.0f, 0.0f,
+                              1.0f});
+        m.indices.push_back(base);
+        m.indices.push_back(base + 1u);
+        m.indices.push_back(base + 2u);
+    };
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const double x0 = i * cell, y0 = j * cell;
+            const double x1 = (i + 1) * cell, y1 = (j + 1) * cell;
+            addTri(x0, y0, x1, y0, x0, y1);
+            addTri(x1, y0, x1, y1, x0, y1);
+        }
     }
+    return m;
 }
 
 } // namespace
 
-#define CHECK(c) check((c), __FILE__, __LINE__, #c)
-
-namespace camx {
-namespace sim {
-
-// 单位立方体(8 顶点,顶点间距 1,12 三角),绕向任意。
-TriMesh makeCube() {
-    TriMesh m;
-    for (int i = 0; i < 8; ++i)
-        m.vertices.push_back({double(i & 1), double((i >> 1) & 1), double((i >> 2) & 1)});
-    auto face = [&](int a, int b, int c, int d) {
-        m.triangles.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
-        m.triangles.push_back({uint32_t(a), uint32_t(c), uint32_t(d)});
-    };
-    face(0, 1, 3, 2);
-    face(4, 6, 7, 5);
-    face(0, 4, 5, 1);
-    face(2, 3, 7, 6);
-    face(0, 2, 6, 4);
-    face(1, 5, 7, 3);
-    return m;
-}
-
-// n×n 平面网格(z=0,间距 1):(n+1)² 顶点、2n² 三角形。
-TriMesh makeGrid(int n) {
-    TriMesh m;
-    for (int j = 0; j <= n; ++j)
-        for (int i = 0; i <= n; ++i)
-            m.vertices.push_back({double(i), double(j), 0.0});
-    auto idx = [&](int i, int j) { return uint32_t(j * (n + 1) + i); };
-    for (int j = 0; j < n; ++j)
-        for (int i = 0; i < n; ++i) {
-            m.triangles.push_back({idx(i, j), idx(i + 1, j), idx(i + 1, j + 1)});
-            m.triangles.push_back({idx(i, j), idx(i + 1, j + 1), idx(i, j + 1)});
-        }
-    return m;
-}
-
-bool indicesValid(const TriMesh& m) {
-    const uint32_t n = uint32_t(m.vertices.size());
-    for (const auto& t : m.triangles)
-        if (t[0] >= n || t[1] >= n || t[2] >= n)
-            return false;
-    return true;
-}
-
-bool meshEq(const TriMesh& a, const TriMesh& b) {
-    if (a.vertices.size() != b.vertices.size() || a.triangles.size() != b.triangles.size())
-        return false;
-    for (std::size_t i = 0; i < a.vertices.size(); ++i)
-        if (a.vertices[i].x != b.vertices[i].x || a.vertices[i].y != b.vertices[i].y ||
-            a.vertices[i].z != b.vertices[i].z)
-            return false;
-    for (std::size_t i = 0; i < a.triangles.size(); ++i)
-        if (a.triangles[i] != b.triangles[i])
-            return false;
-    return true;
-}
-
-} // namespace sim
-} // namespace camx
-
 int main() {
     using namespace camx::sim;
 
-    // 1) 非法/空输入守卫。
-    const TriMesh cube = makeCube();
-    CHECK(decimateMesh(cube, 0.0).vertices.empty());
-    CHECK(decimateMesh(cube, -1.0).triangles.empty());
-    CHECK(decimateMesh(TriMesh{}, 1.0).vertices.empty());
+    // 非法参数 / 空网格:原样返回。
+    {
+        const ChunkMesh plane = makePlane(4);
+        const ChunkMesh same = decimateChunkMesh(plane, 0.0);
+        CHECK(same.indices.size() == plane.indices.size());
+        ChunkMesh empty;
+        const ChunkMesh e2 = decimateChunkMesh(empty, 1.0);
+        CHECK(e2.empty());
+    }
 
-    // 2) 无合并恒等:clusterSize 小于最小顶点间距,顶点/三角形数不变,索引有效。
-    const TriMesh id = decimateMesh(cube, 0.4);
-    CHECK(id.vertices.size() == cube.vertices.size());
-    CHECK(id.triangles.size() == cube.triangles.size());
-    CHECK(indicesValid(id));
+    // 抽稀:n=16 平面(512 三角形),cellSize=0.25 → 三角形数显著减少。
+    {
+        const ChunkMesh plane = makePlane(16);
+        CHECK(plane.indices.size() == 512 * 3);
+        const ChunkMesh lod = decimateChunkMesh(plane, 0.25);
+        CHECK(lod.indices.size() % 3 == 0);
+        CHECK(lod.indices.size() < plane.indices.size());
 
-    // 3) 全塌缩:所有顶点落入同一簇 → 1 顶点、0 三角形(退化全部丢弃)。
-    const TriMesh collapsed = decimateMesh(cube, 100.0);
-    CHECK(collapsed.vertices.size() == 1);
-    CHECK(collapsed.triangles.empty());
+        // 无退化三角形:每个输出三角形三点不同且面积 > 0。
+        for (std::size_t t = 0; t + 2 < lod.indices.size(); t += 3) {
+            const MeshVertex& a = lod.vertices[lod.indices[t]];
+            const MeshVertex& b = lod.vertices[lod.indices[t + 1]];
+            const MeshVertex& c = lod.vertices[lod.indices[t + 2]];
+            const double ux = b.px - a.px, uy = b.py - a.py;
+            const double vx = c.px - a.px, vy = c.py - a.py;
+            const double area = ux * vy - uy * vx;
+            CHECK(std::fabs(area) > 1e-12);
+        }
 
-    // 4) 抽稀:细平面网格在粗簇下三角形/顶点数下降,仍为非空、索引有效。
-    const TriMesh grid = makeGrid(20);   // 441 顶点 / 800 三角
-    const TriMesh lod = decimateMesh(grid, 2.5);
-    CHECK(!lod.vertices.empty());
-    CHECK(lod.triangles.size() < grid.triangles.size());
-    CHECK(lod.vertices.size() < grid.vertices.size());
-    CHECK(indicesValid(lod));
+        // 输出顶点仍在原包围盒内(聚类平均不越界)。
+        for (const MeshVertex& v : lod.vertices) {
+            CHECK(v.px >= -1e-6f && v.px <= 1.0f + 1e-6f);
+            CHECK(v.py >= -1e-6f && v.py <= 1.0f + 1e-6f);
+            CHECK(v.pz >= -1e-6f && v.pz <= 1e-6f);
+        }
+    }
 
-    // 5) 确定性:同一输入两次调用逐位一致。
-    CHECK(meshEq(decimateMesh(grid, 2.5), decimateMesh(grid, 2.5)));
-    CHECK(meshEq(decimateMesh(cube, 0.4), decimateMesh(cube, 0.4)));
+    // cellSize 越大,抽稀越狠。
+    {
+        const ChunkMesh plane = makePlane(16);
+        const ChunkMesh coarse = decimateChunkMesh(plane, 0.5);
+        const ChunkMesh finer = decimateChunkMesh(plane, 0.125);
+        CHECK(coarse.indices.size() < finer.indices.size());
+    }
 
-    std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
-    return g_failures == 0 ? 0 : 1;
+    return camx::test::reportAndExit();
 }
