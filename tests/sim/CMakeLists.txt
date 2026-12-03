@@ -90,6 +90,11 @@ add_executable(test_sim_sweep_interval_classifier
 )
 target_link_libraries(test_sim_sweep_interval_classifier PRIVATE camx_sim)
 
+add_executable(test_sim_sweep_result_validation
+    test_sweep_result_validation.cpp
+)
+target_link_libraries(test_sim_sweep_result_validation PRIVATE camx_sim)
+
 if(MSVC)
     foreach(t
         test_sim_dexel_interval
@@ -109,7 +114,8 @@ if(MSVC)
         test_sim_mesh_lod
         test_sim_fbo_pool
         test_sim_sweep_async
-        test_sim_sweep_interval_classifier)
+        test_sim_sweep_interval_classifier
+        test_sim_sweep_result_validation)
         target_compile_options(${t} PRIVATE /utf-8)
     endforeach()
 endif()
@@ -133,3 +139,5 @@ add_test(NAME sim.fbo_pool COMMAND test_sim_fbo_pool)
 add_test(NAME sim.sweep_async COMMAND test_sim_sweep_async)
 add_test(NAME sim.sweep_interval_classifier
          COMMAND test_sim_sweep_interval_classifier)
+add_test(NAME sim.sweep_result_validation
+         COMMAND test_sim_sweep_result_validation)
