@@ -69,6 +69,9 @@ SweepValidationReport validateSweepDepthResult(const SweepDepthResult& result,
         !std::isfinite(result.du) || !std::isfinite(result.dv) || !std::isfinite(eps)) {
         addError(rep, "non-finite sampling parameters");
     }
+    if (!std::isfinite(modelGrid.uMin) || !std::isfinite(modelGrid.vMin)) {
+        addError(rep, "modelGrid uMin/vMin is non-finite");
+    }
     if (std::fabs(result.uMin - modelGrid.uMin) > eps) {
         addError(rep, "uMin mismatch with modelGrid");
     }
@@ -80,6 +83,14 @@ SweepValidationReport validateSweepDepthResult(const SweepDepthResult& result,
     }
     if (!spacingMatches(result.dv, modelGrid.dv, eps)) {
         addError(rep, "dv mismatch with modelGrid");
+    }
+
+    // ---- 深度范围:非有限或倒置会让端点范围检查永久通过,必须显式拒绝 ----
+    if (!std::isfinite(result.depthMin) || !std::isfinite(result.depthMax)) {
+        addError(rep, "non-finite depthMin/depthMax");
+    }
+    if (result.depthMin > result.depthMax) {
+        addError(rep, "depthMin > depthMax");
     }
 
     // ---- 逐射线区间不变量 ----

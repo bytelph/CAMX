@@ -9,6 +9,7 @@
 #include "test_runner.h"
 
 #include <initializer_list>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -146,6 +147,63 @@ int main() {
         CHECK(rep.coveredRays == 2);
         CHECK(rep.maxIntervalsPerRay == 2);
         CHECK(!rep.warnings.empty()); // fallbackUsed=false
+    }
+
+    // 10) ROI 越界(u0+width > uCount)→ error
+    {
+        SweepDepthResult r = makeResult();
+        r.u0 = 1; // 1 + 2 > modelGrid.uCount(2)
+        const SweepValidationReport rep = validateSweepDepthResult(r, grid, kVersion, tol);
+        CHECK(!rep.ok);
+        CHECK(!rep.errors.empty());
+    }
+
+    // 11) 采样参数与 modelGrid 不一致 → error
+    {
+        SweepDepthResult r = makeResult();
+        r.uMin = 5.0; // 与 modelGrid.uMin=0 不符
+        const SweepValidationReport rep = validateSweepDepthResult(r, grid, kVersion, tol);
+        CHECK(!rep.ok);
+        CHECK(!rep.errors.empty());
+    }
+
+    // 12) 区间短于 minIntervalLength → error
+    {
+        SweepDepthResult r = makeResult();
+        r.rays[0] = mk({{1.0, 1.0 + 1e-12}}); // 长度 1e-12 < minIntervalLength(1e-9)
+        const SweepValidationReport rep = validateSweepDepthResult(r, grid, kVersion, tol);
+        CHECK(!rep.ok);
+        CHECK(!rep.errors.empty());
+    }
+
+    // 13) 深度范围非有限(NaN)→ error(端点范围检查不得静默通过)
+    {
+        SweepDepthResult r = makeResult();
+        r.depthMax = std::numeric_limits<double>::quiet_NaN();
+        const SweepValidationReport rep = validateSweepDepthResult(r, grid, kVersion, tol);
+        CHECK(!rep.ok);
+        CHECK(!rep.errors.empty());
+    }
+
+    // 14) 深度范围倒置(depthMin > depthMax)→ error
+    {
+        SweepDepthResult r = makeResult();
+        r.depthMin = 9.0;
+        r.depthMax = 1.0;
+        const SweepValidationReport rep = validateSweepDepthResult(r, grid, kVersion, tol);
+        CHECK(!rep.ok);
+        CHECK(!rep.errors.empty());
+    }
+
+    // 15) modelGrid 的 uMin/vMin 非有限 → error(不得因 NaN 比较而为假而漏检)
+    {
+        DexelGrid badGrid = makeGrid();
+        badGrid.uMin = std::numeric_limits<double>::quiet_NaN();
+        SweepDepthResult r = makeResult();
+        const SweepValidationReport rep =
+            validateSweepDepthResult(r, badGrid, kVersion, tol);
+        CHECK(!rep.ok);
+        CHECK(!rep.errors.empty());
     }
 
     return camx::test::reportAndExit();
