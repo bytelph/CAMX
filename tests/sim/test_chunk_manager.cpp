@@ -20,6 +20,7 @@
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Dexel/changed_dexel_ray.h"
 #include "Sim/Dexel/dexel_grid.h"
+#include "Sim/Dexel/tri_dexel_boolean.h"
 #include "test_runner.h"
 
 #include <algorithm>
@@ -365,6 +366,58 @@ int main() {
         // 表面三角形总数与 chunk 尺寸近似无关(同一曲面,仅分区不同)。
         CHECK(statsFine.totalTriangles >= statsCoarse.totalTriangles * 0.8);
         CHECK(statsFine.totalTriangles <= statsCoarse.totalTriangles * 1.2);
+    }
+
+    // ================= 12) 发布版本 >= 请求版本(设计 §11 评审决定) =================
+    {
+        ChunkManager mgr({Vec3{0, 0, 0}, 1.0, 1});
+        mgr.markDirtyRegion(Aabb{{0.1, 0.1, 0.1}, {0.4, 0.4, 0.4}}, 5u);
+        const auto reqs = mgr.consumeDirtyChunks();
+        CHECK(reqs.size() == 1);
+        CHECK(reqs[0].requestedVersion == 5u);
+
+        ChunkMesh m7;
+        m7.sourceTriDexelVersion = 7u;
+        m7.vertices = {{0, 0, 0, 0, 0, 1}, {1, 0, 0, 0, 0, 1}, {0, 1, 0, 0, 0, 1}};
+        m7.indices = {0, 1, 2};
+        // 快照基于更新的真值构建(7 > 5):接受并提升 requestedVersion。
+        CHECK(mgr.publish(ChunkCoord{0, 0, 0}, m7, 7u) == PublishResult::Accepted);
+        const Chunk* ch = mgr.find(ChunkCoord{0, 0, 0});
+        CHECK(ch != nullptr && ch->requestedVersion == 7u);
+        mgr.markUploaded(ChunkCoord{0, 0, 0}, 7u);
+        CHECK(mgr.state(ChunkCoord{0, 0, 0}) == ChunkState::Clean);
+    }
+
+    // ================= 13) 角部切除:移除材料所在 Chunk 必须被标记(C1 回归) =================
+    {
+        TriDexelModel m = cube; // [0,4]³, step 0.5
+        DexelGrid sweep;
+        sweep.configure(m.zGrid.uCount, m.zGrid.vCount, m.zGrid.uMin, m.zGrid.vMin,
+                        m.zGrid.du, m.zGrid.dv);
+        for (int j = 0; j < m.zGrid.vCount; ++j) {
+            for (int i = 0; i < m.zGrid.uCount; ++i) {
+                const double x = m.zGrid.uMin + static_cast<double>(i) * m.zGrid.du;
+                const double y = m.zGrid.vMin + static_cast<double>(j) * m.zGrid.dv;
+                if (x >= 2.0 && y >= 2.0)
+                    sweep.ray(i, j) = DexelIntervals{{2.0, 4.0}};
+            }
+        }
+
+        TriDexelBoolean boolean;
+        const BooleanUpdateResult br =
+            boolean.subtractAxis(DexelAxis::Z, m.zGrid, sweep);
+        CHECK(br.ok);
+        CHECK(!br.changedRays.empty());
+
+        // chunkSize=1:旧逻辑用剩余区间 [0,2] 只会标到 z≤2,漏掉被切除的 (3,3,3)。
+        ChunkManager mgr(ChunkManagerConfig{Vec3{0, 0, 0}, 1.0, 1}, tol);
+        mgr.markDirty(m, br.changedRays, 1u);
+        const auto reqs = mgr.consumeDirtyChunks();
+        bool corner = false;
+        for (const auto& req : reqs) {
+            if (req.coord == ChunkCoord{3, 3, 3}) corner = true;
+        }
+        CHECK(corner);
     }
 
     return camx::test::reportAndExit();

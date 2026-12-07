@@ -11,6 +11,8 @@ add_library(camx_sim STATIC
     Dexel/dexel_interval.cpp
     Dexel/dexel_grid.h
     Dexel/changed_dexel_ray.h
+    Dexel/changed_region.h
+    Dexel/changed_region.cpp
     Dexel/tri_dexel_boolean.h
     Dexel/tri_dexel_boolean.cpp
     NC/tool_pose.h
@@ -36,6 +38,10 @@ add_library(camx_sim STATIC
     Sweep/sweep_interval_classifier.cpp
     Sweep/sweep_depth_sampler.h
     Sweep/sweep_depth_sampler.cpp
+    Sweep/swept_volume_builder.h
+    Sweep/swept_volume_builder.cpp
+    Sweep/swept_mesh_depth_sampler.h
+    Sweep/swept_mesh_depth_sampler.cpp
     Sweep/analytic_sweep_depth_sampler.h
     Sweep/analytic_sweep_depth_sampler.cpp
     Sweep/profile_segment_gpu.h
@@ -56,12 +62,16 @@ add_library(camx_sim STATIC
     Surface/surface_mesh.cpp
     Surface/dexel_surface_reconstructor.h
     Surface/dexel_surface_reconstructor.cpp
+    Surface/prism_overlap_resolver.h
+    Surface/prism_overlap_resolver.cpp
     Chunk/chunk_coord.h
     Chunk/chunk_mapping.h
     Chunk/chunk.h
     Chunk/chunk_dirty_tracker.h
     Chunk/chunk_snapshot.h
     Chunk/chunk_snapshot.cpp
+    Chunk/async_chunk_builder.h
+    Chunk/async_chunk_builder.cpp
     Chunk/chunk_mesh_builder.h
     Chunk/chunk_mesh_builder.cpp
     Chunk/chunk_manager.h
@@ -71,6 +81,13 @@ add_library(camx_sim STATIC
     Render/chunk_renderer.cpp
     Render/mesh_lod.h
     Render/mesh_lod.cpp
+    Pipeline/motion_segment_types.h
+    Pipeline/motion_segment_processor.h
+    Pipeline/motion_segment_processor.cpp
+    Pipeline/sweep_batch.h
+    Pipeline/sweep_batch.cpp
+    Demo/three_axis_demo.h
+    Demo/three_axis_demo.cpp
 )
 
 # 遵循 src/ 根目录 include 约定:src/ 内部 #include "Sim/xxx.h"

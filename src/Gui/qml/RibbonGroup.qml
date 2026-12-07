@@ -10,6 +10,10 @@ import CAMX.Theme 1.0
 //   "displayMode" = 显示模式图标按钮组（形状 + 网格，选项来自 host.shapeModes/host.meshModes）
 //   "pickMode"  = 拾取模式图标按钮组（PickModeSelector）
 //   "display"   = 显示开关组（网格 / 坐标系，DisplayToggles）
+//   "simResolution" = 仿真 Dexel 步长选择（ResolutionSelector）
+//   "simResultMode" = 仿真结果模式开关（ResultModeToggle）
+//   "simSweptVolume" = 扫掠体显示开关（SweptVolumeToggle）
+//   "simSmoothShading" = 毛坯着色模式开关（SmoothShadingToggle）
 Item {
     id: group
     property string title: ""
@@ -38,7 +42,12 @@ Item {
         id: contentArea
         width: group.widget === "displayMode" ? displayModeSelector.width
              : (group.widget === "pickMode" ? pickModeSelector.width
-             : (group.widget === "display" ? displayToggles.width : buttonsRow.width))
+             : (group.widget === "display" ? displayToggles.width
+             : (group.widget === "simResolution" ? resolutionSelector.width
+             : (group.widget === "simResultMode" ? resultModeToggle.width
+             : (group.widget === "simSweptVolume" ? sweptVolumeToggle.width
+             : (group.widget === "simSmoothShading" ? smoothShadingToggle.width
+             : buttonsRow.width))))))
         anchors.left: divider.right
         anchors.leftMargin: group.showDivider ? 12 : 0
         anchors.top: parent.top
@@ -66,6 +75,60 @@ Item {
             visible: group.widget === "pickMode"
             viewport: group.viewport
             pickMode: group.viewport ? group.viewport.pickMode : 2
+        }
+
+        // 仿真精度（Dexel 步长）
+        ResolutionSelector {
+            id: resolutionSelector
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simResolution"
+            target: group.host ? group.host.target : null
+            resolution: (group.host && group.host.target)
+                        ? group.host.target.simulationResolution : 1.0
+            running: (group.host && group.host.target)
+                     ? group.host.target.simulationRunning : false
+        }
+
+        // 仿真结果模式（逐段动画 / 只显示最终结果）
+        ResultModeToggle {
+            id: resultModeToggle
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simResultMode"
+            target: group.host ? group.host.target : null
+            finalOnly: (group.host && group.host.target)
+                       ? group.host.target.simulationFinalOnly : false
+            running: (group.host && group.host.target)
+                     ? group.host.target.simulationRunning : false
+        }
+
+        // 扫掠体显示开关
+        SweptVolumeToggle {
+            id: sweptVolumeToggle
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simSweptVolume"
+            target: group.host ? group.host.target : null
+            showSwept: (group.host && group.host.target)
+                       ? group.host.target.simulationSweptVolume : false
+            running: (group.host && group.host.target)
+                     ? group.host.target.simulationRunning : false
+        }
+
+        // 毛坯着色模式（哑光 / 光滑）
+        SmoothShadingToggle {
+            id: smoothShadingToggle
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simSmoothShading"
+            target: group.host ? group.host.target : null
+            smooth: (group.host && group.host.target)
+                    ? group.host.target.simulationSmoothShading : false
         }
 
         // 显示开关组（网格 / 坐标系）

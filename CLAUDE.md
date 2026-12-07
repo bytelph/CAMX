@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-CAMX is a CAM (computer-aided manufacturing) application: C++17 + Qt 6 (Quick/QML) + OpenCASCADE (OCCT) + OpenVDB, with an MCP server for driving it from Claude/Codex. `PLAN.md` is the authoritative design document (v0.1); `README.md` is a short summary.
+CAMX is a CAM (computer-aided manufacturing) application: C++17 + Qt 6 (Quick/QML) + OpenCASCADE (OCCT), with an MCP server for driving it from Claude/Codex. `PLAN.md` is the authoritative design document (v0.1); `README.md` is a short summary.
 
 **Current stage: M0 "foundation".** A Fusion-360-style QML UI skeleton plus a working OCCT AIS 3D viewport (Mayo-derived `Graphics` module). The `Base/`, `Core/`, `App/`, `Cam/`, `Sim/`, `Prb/`, `Post/`, `ToolLib/`, `Mcp/` directories under `src/` are empty placeholders (`.gitkeep`) for the planned architecture — do not assume their APIs exist yet.
 
@@ -76,7 +76,7 @@ Base (Math(Eigen) / Log(spdlog) / units / serialization)
 - **CLData (ISO 3592/APT)** is the central intermediate representation. AICAM toolpaths, SIM-verified results, PRB measurement programs, and post-processor G-code all flow through it; post-processing only translates CLData → G-code. Data model: `Part/Job → Stock, Tool, Setup, Operation → Toolpath → Machine`.
 - Modules are independent static/dynamic libraries, buildable and testable separately; workbench plugins may later be dynamically loaded from `modules/`.
 - Single viewport: one `QQuickFramebufferObject` + `V3d_View` + `AIS_InteractiveContext`. Switching Modeling/Toolpath/Simulate/Result modes toggles AIS display collections (Display/Erase), not widgets.
-- Project file `.ccpj` is a ZIP container: geometry as OCCT binary BRep, parameters/toolpaths as JSON, simulation state as `.vdb`.
+- Project file `.ccpj` is a ZIP container: geometry as OCCT binary BRep, parameters/toolpaths as JSON.
 
 ## Current implementation (M0)
 
@@ -108,7 +108,7 @@ Code vendored from [Mayo](https://github.com/fougue/mayo) `src/graphics` (BSD-2-
 
 ### Build wiring (top-down)
 
-- Root `CMakeLists.txt`: C++17, `CMAKE_AUTOMOC/AUTORCC/AUTOUIC ON`, `find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 QuickLayouts OpenGL)`, options `CAMX_WITH_OCCT` (default **ON**) / `CAMX_WITH_OPENVDB` / `CAMX_BUILD_TESTS` (default `OFF`), `find_package(OpenCASCADE)` when OCCT is on, then `add_subdirectory(src)`.
+- Root `CMakeLists.txt`: C++17, `CMAKE_AUTOMOC/AUTORCC/AUTOUIC ON`, `find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 QuickLayouts OpenGL)`, options `CAMX_WITH_OCCT` (default **ON**) / `CAMX_BUILD_TESTS` (default `OFF`), `find_package(OpenCASCADE)` when OCCT is on, then `add_subdirectory(src)`.
 - `src/CMakeLists.txt`: `add_subdirectory(Graphics)` (only if OCCT), then `add_subdirectory(Gui)`, `add_subdirectory(Main)`.
 - `src/Graphics/CMakeLists.txt`: static lib `camx_graphics` (globbed `*.cpp` + `base/*.cpp` + vendored `fmt/src/format.cc`), OCCT linked by absolute path (see above).
 - `src/Gui/CMakeLists.txt`: static lib `camx_gui` linking `Qt6::Quick/QuickControls2/QuickLayouts/OpenGL` (+ `camx_graphics` when OCCT), include root `src/..`.

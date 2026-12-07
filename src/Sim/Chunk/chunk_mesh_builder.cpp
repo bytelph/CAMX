@@ -1,5 +1,6 @@
 #include "Sim/Chunk/chunk_mesh_builder.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace camx::sim {
@@ -9,7 +10,24 @@ ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
     out.sourceTriDexelVersion = snap.sourceVersion;
     out.meshVersion = snap.sourceVersion; // v1:mesh 代数与源版本一致
 
-    const ReconstructionResult r = rec_.reconstruct(snap.model);
+    // 重建预过滤:Chunk AABB 外扩一个采样单元。内部 Chunk 不再生成/解析整块毛坯的
+    // 外表面(它们随后会被质心裁剪丢弃),显著降低每 Chunk 的重叠解析开销。
+    Aabb clipBounds = snap.chunkWorldBounds;
+    double margin = 0.0;
+    for (int a = 0; a < 3; ++a) {
+        const camx::sim::DexelGrid& g = snap.model.grid(static_cast<DexelAxis>(a));
+        margin = std::max(margin, std::max(g.du, g.dv));
+    }
+    if (margin > 0.0) {
+        clipBounds.min.x -= margin;
+        clipBounds.min.y -= margin;
+        clipBounds.min.z -= margin;
+        clipBounds.max.x += margin;
+        clipBounds.max.y += margin;
+        clipBounds.max.z += margin;
+    }
+
+    const ReconstructionResult r = rec_.reconstruct(snap.model, &clipBounds);
     if (r.mesh.triangles.empty()) {
         out.bounds = snap.chunkWorldBounds;
         return out;

@@ -1,0 +1,319 @@
+#include "Sim/Pipeline/motion_segment_processor.h"
+
+#include "Sim/Chunk/chunk_mapping.h"
+#include "Sim/Common/dexel_axis.h"
+#include "Sim/Dexel/changed_region.h"
+#include "Sim/Sweep/sweep_interval_classifier.h"
+#include "Sim/Sweep/sweep_result_validation.h"
+#include "Sim/Sweep/swept_aabb.h"
+#include "Sim/Sweep/swept_mesh_depth_sampler.h"
+#include "Sim/Sweep/swept_volume_builder.h"
+
+#include <algorithm>
+#include <chrono>
+#include <exception>
+#include <string>
+#include <utility>
+
+namespace camx::sim {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double msSince(Clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+}
+
+bool anyCoverage(const SweepDepthResult& r) {
+    for (const DexelIntervals& ivs : r.rays) {
+        if (!ivs.empty()) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+MotionSegmentProcessor::MotionSegmentProcessor(const GeometryTolerance& tol,
+                                               const MotionSegmentOptions& options)
+    : tol_(tol), options_(options), cpu_(tol), boolean_(tol) {}
+
+void MotionSegmentProcessor::ensureGpu() {
+    if (!gpu_) {
+        gpu_ = std::make_unique<SweepGpuSampler>(tol_);
+    }
+    if (!corrected_) {
+        corrected_ = std::make_unique<SweepGpuCorrectedSampler>(tol_);
+    }
+}
+
+bool MotionSegmentProcessor::gpuAvailable() {
+    ensureGpu();
+    return (gpu_ && gpu_->available()) || (corrected_ && corrected_->available());
+}
+
+SweepGpuStats MotionSegmentProcessor::gpuStats() const {
+    return gpu_ ? gpu_->stats() : SweepGpuStats{};
+}
+
+MotionSegmentResult MotionSegmentProcessor::process(TriDexelModel& model,
+                                                    const ToolProfile& profile,
+                                                    const ToolMesh& tool,
+                                                    const ToolPose& start,
+                                                    const ToolPose& end,
+                                                    std::uint64_t segmentId,
+                                                    ChunkManager* chunks) {
+    MotionSegmentResult result;
+    try {
+        const Clock::time_point t0 = Clock::now();
+        const ToolPoseSet set =
+            ToolPoseInterpolator::interpolate(start, end, options_.interpolation);
+        result = processPoses(model, profile, tool, set.poses, segmentId, chunks);
+        result.stats.interpolateMs = msSince(t0) - result.stats.aabbMs -
+                                     result.stats.samplingMs[0] -
+                                     result.stats.samplingMs[1] -
+                                     result.stats.samplingMs[2] -
+                                     result.stats.validateMs - result.stats.booleanMs -
+                                     result.stats.chunkMarkMs;
+        if (result.stats.interpolateMs < 0.0) result.stats.interpolateMs = 0.0;
+    } catch (const std::exception& e) {
+        result = MotionSegmentResult{};
+        result.status = MotionSegmentStatus::Error;
+        result.message = e.what();
+        result.beforeVersion = result.afterVersion = model.version;
+    }
+    return result;
+}
+
+MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
+                                                         const ToolProfile& profile,
+                                                         const ToolMesh& tool,
+                                                         const std::vector<ToolPose>& poses,
+                                                         std::uint64_t segmentId,
+                                                         ChunkManager* chunks) {
+    MotionSegmentResult result;
+    result.beforeVersion = result.afterVersion = model.version;
+    result.stats.poseCount = poses.size();
+
+    try {
+        if (poses.empty()) {
+            result.status = MotionSegmentStatus::NoInteraction;
+            result.message = "empty pose set";
+            return result;
+        }
+
+        const Clock::time_point tAabb = Clock::now();
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, options_.sweptAabbMargin);
+        const Aabb modelAabb = triDexelModelAabb(model);
+        const Aabb roi = swept.intersection(modelAabb);
+        result.stats.aabbMs = msSince(tAabb);
+        if (roi.empty()) {
+            result.status = MotionSegmentStatus::NoInteraction;
+            return result;
+        }
+
+        const SweepIntervalAnalysis analysis = analyzeSweepIntervals(profile, poses);
+        const bool useGpuPath = analysis.singleIntervalProven && options_.useGpu;
+        // 连续扫掠几何优先:单区间 GPU 路径是离散位姿的 min/max 近似,刀位之间会
+        // 残留材料(论文 2.2 的连续包络才能消除)。只有显式选择 Discrete 时才走 GPU。
+        const bool preferContinuous =
+            options_.sweepGeometry == SweepGeometry::Continuous;
+        if (useGpuPath && !preferContinuous) {
+            ensureGpu();
+        }
+
+        // 连续扫掠网格按需构建一次(仅 CPU 多区间路径需要);失败则回退离散。
+        SweptVolumeMesh sweptMesh;
+        bool continuousBuilt = false;
+        bool continuousOk = false;
+        auto ensureContinuous = [&]() -> bool {
+            if (!continuousBuilt) {
+                continuousBuilt = true;
+                if (options_.sweepGeometry == SweepGeometry::Continuous) {
+                    sweptMesh = SweptVolumeBuilder(options_.sweptVolume)
+                                    .build(profile, poses);
+                    continuousOk = !sweptMesh.fallbackRecommended &&
+                                   !sweptMesh.mesh.triangles.empty();
+                }
+            }
+            return continuousOk;
+        };
+        SweptMeshDepthSampler meshSampler(tol_);
+
+        std::array<SweepDepthResult, 3> results{};
+        for (int i = 0; i < 3; ++i) {
+            const DexelAxis axis = static_cast<DexelAxis>(i);
+            const Clock::time_point tSample = Clock::now();
+            SweepDepthResult res;
+            bool gpuAccepted = false;
+            bool continuousUsed = false;
+
+            if (preferContinuous && ensureContinuous()) {
+                continuousUsed = true;
+                res = meshSampler.sample(axis, model.grid(axis), swept, sweptMesh.mesh,
+                                         poses.back().toolAxis);
+                res.motionSegmentId = segmentId;
+                res.triDexelBaseVersion = model.version;
+                res.fallbackUsed = true;
+                res.fallbackReason = "continuous swept volume";
+                res.warnings.insert(res.warnings.end(), sweptMesh.warnings.begin(),
+                                    sweptMesh.warnings.end());
+            } else if (useGpuPath) {
+                const SweepSubmitInfo info{segmentId, model.version};
+                const bool correctedOk =
+                    options_.preferAnalyticCorrection && corrected_ &&
+                    corrected_->available() && profile.segments.size() <= 8 &&
+                    poses.size() <= 64;
+                if (correctedOk) {
+                    res = corrected_->sample(axis, model.grid(axis), swept, profile, tool,
+                                             poses, info);
+                } else if (gpu_ && gpu_->available()) {
+                    res = gpu_->sample(axis, model.grid(axis), swept, tool, poses, info);
+                }
+
+                if (anyCoverage(res)) {
+                    const SweepValidationReport rep = validateSweepDepthResult(
+                        res, model.grid(axis), model.version, tol_);
+                    gpuAccepted = rep.ok;
+                }
+
+                if (!gpuAccepted) {
+                    res = cpu_.sample(axis, model.grid(axis), swept, tool, poses);
+                    res.motionSegmentId = segmentId;
+                    res.triDexelBaseVersion = model.version;
+                    res.fallbackUsed = true;
+                    res.fallbackReason = "gpu result unavailable or invalid";
+                    if (options_.sweepGeometry == SweepGeometry::Continuous &&
+                        !sweptMesh.fallbackReason.empty()) {
+                        res.fallbackReason +=
+                            "; continuous fallback: " + sweptMesh.fallbackReason;
+                    }
+                }
+            } else {
+                res = cpu_.sample(axis, model.grid(axis), swept, tool, poses);
+                res.motionSegmentId = segmentId;
+                res.triDexelBaseVersion = model.version;
+                res.fallbackUsed = true;
+                res.fallbackReason =
+                    analysis.reason.empty() ? "gpu disabled" : analysis.reason;
+                if (options_.sweepGeometry == SweepGeometry::Continuous &&
+                    !sweptMesh.fallbackReason.empty()) {
+                    res.fallbackReason += "; continuous fallback: " +
+                                          sweptMesh.fallbackReason;
+                }
+            }
+
+            result.stats.gpuPath[i] = gpuAccepted;
+            result.stats.fallback[i] = !gpuAccepted;
+            result.stats.continuous[i] = continuousUsed;
+            result.stats.samplingMs[i] = msSince(tSample);
+            results[static_cast<std::size_t>(i)] = std::move(res);
+        }
+
+        MotionSegmentResult applied =
+            applySweepResults(model, results, segmentId, chunks);
+        applied.stats.poseCount = poses.size();
+        applied.stats.aabbMs = result.stats.aabbMs;
+        for (int i = 0; i < 3; ++i) {
+            applied.stats.samplingMs[i] = result.stats.samplingMs[i];
+            applied.stats.gpuPath[i] = result.stats.gpuPath[i];
+            applied.stats.fallback[i] = result.stats.fallback[i];
+            applied.stats.continuous[i] = result.stats.continuous[i];
+        }
+        return applied;
+    } catch (const std::exception& e) {
+        result = MotionSegmentResult{};
+        result.status = MotionSegmentStatus::Error;
+        result.message = e.what();
+        result.beforeVersion = result.afterVersion = model.version;
+        result.stats.poseCount = poses.size();
+        return result;
+    }
+}
+
+MotionSegmentResult MotionSegmentProcessor::applySweepResults(
+    TriDexelModel& model, const std::array<SweepDepthResult, 3>& results,
+    std::uint64_t segmentId, ChunkManager* chunks) {
+    (void)segmentId;
+    MotionSegmentResult result;
+    result.beforeVersion = result.afterVersion = model.version;
+
+    try {
+        // ---- 1. 三方向校验:任一失败 → Rejected,model 不变 ----
+        const Clock::time_point tValidate = Clock::now();
+        bool allOk = true;
+        std::string firstError;
+        for (int i = 0; i < 3; ++i) {
+            const DexelAxis axis = static_cast<DexelAxis>(i);
+            result.validation[i] = validateSweepDepthResult(
+                results[static_cast<std::size_t>(i)], model.grid(axis), model.version, tol_);
+            if (results[static_cast<std::size_t>(i)].axis != axis) {
+                result.validation[i].ok = false;
+                result.validation[i].errors.push_back("result axis mismatch");
+            }
+            if (!result.validation[i].ok) {
+                allOk = false;
+                if (firstError.empty() && !result.validation[i].errors.empty()) {
+                    firstError = std::string(axisName(axis)) + ": " +
+                                 result.validation[i].errors.front();
+                }
+            }
+        }
+        result.stats.validateMs = msSince(tValidate);
+        if (!allOk) {
+            result.status = MotionSegmentStatus::Rejected;
+            result.message = firstError;
+            return result;
+        }
+
+        // ---- 2. 构造扫掠网格并三方向事务布尔 ----
+        TriDexelModel sweepModel;
+        for (int i = 0; i < 3; ++i) {
+            const DexelAxis axis = static_cast<DexelAxis>(i);
+            sweepModel.grid(axis) = results[static_cast<std::size_t>(i)].toSweepGrid(
+                model.grid(axis), tol_);
+        }
+
+        // 在副本上执行布尔与变化区域计算;全部成功后才提交到 model。这样预处理阶段的
+        // 任何异常都不会让 model 处于「已提交但报 Error」的半状态。
+        TriDexelModel working = model;
+        const Clock::time_point tBool = Clock::now();
+        const BooleanUpdateResult br = boolean_.subtract(working, sweepModel);
+        result.stats.booleanMs = msSince(tBool);
+        if (!br.ok) {
+            result.status = MotionSegmentStatus::Error;
+            result.message = br.error;
+            return result;
+        }
+
+        // ---- 3. 变化区域 + 提交 ----
+        result.changedRays = br.changedRays;
+        result.changedRegion = computeChangedRegion(working, br.changedRays);
+        result.stats.changedRayCount = br.changedRays.size();
+        model = std::move(working);
+        result.afterVersion = model.version;
+
+        if (chunks != nullptr) {
+            const Clock::time_point tChunk = Clock::now();
+            try {
+                chunks->markDirty(model, br.changedRays, model.version);
+                result.stats.dirtyChunkCount = chunks->pendingDirtyCount();
+            } catch (const std::exception& e) {
+                // 材料真值已正确提交;仅显示缓存标记失败,不把事务降级为 Error。
+                result.message = std::string("chunk marking failed: ") + e.what();
+            }
+            result.stats.chunkMarkMs = msSince(tChunk);
+        }
+
+        result.status = MotionSegmentStatus::Applied;
+        return result;
+    } catch (const std::exception& e) {
+        result = MotionSegmentResult{};
+        result.status = MotionSegmentStatus::Error;
+        result.message = e.what();
+        result.beforeVersion = result.afterVersion = model.version;
+        return result;
+    }
+}
+
+} // namespace camx::sim

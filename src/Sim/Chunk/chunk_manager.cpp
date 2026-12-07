@@ -83,10 +83,15 @@ PublishResult ChunkManager::publish(ChunkCoord coord, const ChunkMesh& mesh,
     Chunk& c = it->second;
     if (c.state != ChunkState::Building) return PublishResult::Failed;
 
-    // 版本校验(§13.2 步骤 6-7):过期结果丢弃并重排。
-    if (sourceVersion != c.requestedVersion) {
+    // 版本校验(§13.2 步骤 6-7):sourceVersion < requestedVersion 表示已有更新的变化,
+    // 丢弃并重排;sourceVersion >= requestedVersion 时网格基于当前真值,接受并把
+    // requestedVersion 提升到 sourceVersion(设计 §11 评审决定)。
+    if (sourceVersion < c.requestedVersion) {
         c.state = ChunkState::Dirty;
         return PublishResult::Stale;
+    }
+    if (sourceVersion > c.requestedVersion) {
+        c.requestedVersion = sourceVersion;
     }
 
     // 空网格合法(该 chunk 内无材料表面);仍接受并交换。

@@ -19,6 +19,10 @@ Rectangle {
     // 模型导入进度（-1 = 隐藏，0..1 = 进行中），透传给状态栏进度条。
     property real importProgress: -1
 
+    // 底层 OCCT 视口实例（GraphicsViewport），供 SimulationController 绑定；
+    // Loader 未加载 / 占位 Canvas 时为 null。
+    property var gfxViewport: loader.item
+
     // 当前显示模式（0..7，对应 Mayo::DisplayMode），由底层 GraphicsViewport 写回，供显示模式下拉框回显。
     property int displayMode: 0
 
@@ -34,10 +38,6 @@ Rectangle {
 
     // 原点坐标系是否显示（「显示」工具栏「坐标系」开关）。
     property bool originVisible: true
-
-    // 底层原生 GraphicsViewport（OCCT 可用时非 null，占位 Canvas 时为 null）。
-    // 供 SimulationController 绑定，把仿真动画帧直接推送到 OCCT 视口。
-    property var gfxViewport: loader.item
 
     // 把「导入模型」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
     function importFile(url) {
@@ -73,12 +73,6 @@ Rectangle {
     function setOriginVisible(on) {
         if (loader.item && loader.item.setOriginVisible)
             loader.item.setOriginVisible(on)
-    }
-
-    // 把「运行几何仿真演示」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
-    function runSimulationDemo() {
-        if (loader.item && loader.item.runSimulationDemo)
-            loader.item.runSimulationDemo()
     }
 
     Loader {

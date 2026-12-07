@@ -1,41 +1,65 @@
 #pragma once
 
-// 仿真控制器(D4 视口切削动画):把仿真内核(Sim)的「逐段切除 + 重建」包装成 QML 可驱动的
-// 播放/暂停/单步/重置时间轴。仿真内核(camx::sim)本身 Qt-free / 无 OCCT,本类只负责把它接到
-// 视口与 QML 上。
+// GUI 加工仿真控制器(设计 docs/superpowers/specs/2026-12-03-gui-s-demo-design.md)。
 //
-// 线程模型(worker 线程优化):布尔 + marching cubes 重建 + 静态细分等重活全部在专用 worker
-// 线程(SimulationEngine)上执行;GUI 线程只负责 (a) 下发队列化命令 (b) 节流上传 worker 发布的
-// 「最新帧」到视口。这样播放时逐段布尔/MC 不再阻塞 GUI,界面保持响应。详见 SimulationEngine.h。
+// 支持两种场景:
+//   - 五轴 S 件(球头刀,60 段);
+//   - 3 轴双直线测试(平底刀 + 球头刀各切一条直线槽)。
+// 每窗口一个实例。worker 线程构造实心 Tri-Dexel 毛坯、逐段调用内核
+// MotionSegmentProcessor(事务布尔),随后对 dirty Chunk 做 Halo 快照重建并把可见
+// chunk 网格合并为 TriMesh,经 queued invoke 交给 GraphicsViewport 显示。
+//
+// 线程模型:GUI 线程只读写 Q_PROPERTY 与 GraphicsViewport(通过 queued lambda);
+// worker 独占 TriDexelModel / ChunkManager / 可见网格表。析构先置取消再 join。
 
+#include <QElapsedTimer>
 #include <QObject>
-#include <QThread>
+#include <QString>
 
-#include <chrono>
+#include <atomic>
+#include <cstdint>
+#include <map>
 #include <memory>
-#include <vector>
+#include <thread>
 
-#include "Gui/GraphicsViewport.h"   // GraphicsViewport* 成员(Q_PROPERTY 需完整类型)
-#include "Sim/simulation.h"         // OctreeStock / buildCutPath / SweptCut / SimOptions
+#include "Sim/Chunk/chunk.h"
+#include "Sim/Chunk/chunk_coord.h"
+#include "Sim/Common/sim_types.h"
+#include "Sim/NC/tool_pose.h"
 
-class SimulationEngine;
+namespace camx::sim {
+class ChunkManager;
+struct TriDexelModel;
+} // namespace camx::sim
+
+class GraphicsViewport;
+class QTimer;
 
 class SimulationController : public QObject {
     Q_OBJECT
-    // 绑定要显示动画的 OCCT 视口(QML 中设为 Viewport 的 gfxViewport,见 CamxWindow.qml)
     Q_PROPERTY(GraphicsViewport* viewport READ viewport WRITE setViewport NOTIFY viewportChanged)
-    // 切削段总数(= buildCutPath 结果条数)
-    Q_PROPERTY(int totalSteps READ totalSteps NOTIFY totalStepsChanged)
-    // 当前已应用的切削段数(0..totalSteps)
-    Q_PROPERTY(int currentStep READ currentStep NOTIFY currentStepChanged)
-    // 是否正在播放(定时器驱动逐段切除)
-    Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
-    // 是否已就绪(已 setup 且视口已绑定)
-    Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
-    // 状态文本(供 UI / 状态栏显示)
+    Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
-    // 播放中也生效的静态细分(高模)选项(默认关闭):开启后播放逐段做 Bricks 细分
-    Q_PROPERTY(bool playSubdivide READ playSubdivide WRITE setPlaySubdivide NOTIFY playSubdivideChanged)
+    Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
+    Q_PROPERTY(int currentStep READ currentStep NOTIFY currentStepChanged)
+    Q_PROPERTY(int totalSteps READ totalSteps NOTIFY totalStepsChanged)
+    // 当前显示的画面帧序号(0..totalSteps)。运行中跟随进度;拖动进度条时由 seek() 指定。
+    Q_PROPERTY(int displayStep READ displayStep NOTIFY displayStepChanged)
+    // 是否已有逐段帧缓存可回放(「只显示最终结果」模式下没有中间帧,不可回放)。
+    Q_PROPERTY(bool scrubEnabled READ scrubEnabled NOTIFY scrubEnabledChanged)
+    // 本次仿真已用实际时间(秒),运行中每 200 ms 刷新一次;结束后保留总用时。
+    Q_PROPERTY(qreal elapsedSeconds READ elapsedSeconds NOTIFY elapsedSecondsChanged)
+    // 按当前进度估算的剩余秒数;<0 表示暂不可估算(未开始或已完成)。
+    Q_PROPERTY(qreal remainingSeconds READ remainingSeconds NOTIFY remainingSecondsChanged)
+    // Dexel 采样步长(mm):越小精度越高、越慢。变更在下次 runS() 生效。
+    Q_PROPERTY(qreal dexelStep READ dexelStep WRITE setDexelStep NOTIFY dexelStepChanged)
+    // true: 只显示最终结果(运行中不刷新中间帧,结束时一次重建/显示);
+    // false: 逐段动画。变更在下次 runS() 生效。
+    Q_PROPERTY(bool finalOnly READ finalOnly WRITE setFinalOnly NOTIFY finalOnlyChanged)
+    // true: 显示刀具沿 S 刀路的半透明扫掠体(可透过毛坯看到)。
+    // 已有缓存时立即显示/隐藏;否则在下次运行开始时构建。
+    Q_PROPERTY(bool showSweptVolume READ showSweptVolume WRITE setShowSweptVolume
+                   NOTIFY showSweptVolumeChanged)
 
 public:
     explicit SimulationController(QObject* parent = nullptr);
@@ -44,80 +68,148 @@ public:
     GraphicsViewport* viewport() const { return m_viewport; }
     void setViewport(GraphicsViewport* viewport);
 
-    int totalSteps() const { return m_totalSteps; }
-    int currentStep() const { return m_currentStep; }
-    bool playing() const { return m_playing; }
-    bool ready() const { return m_ready; }
+    bool running() const { return m_running; }
     QString status() const { return m_status; }
-    bool playSubdivide() const { return m_playSubdivide; }
-    void setPlaySubdivide(bool on);
+    qreal progress() const { return m_progress; }
+    int currentStep() const { return m_currentStep; }
+    int totalSteps() const { return m_totalSteps; }
+    int displayStep() const { return m_displayStep; }
+    bool scrubEnabled() const { return m_timelineReady && m_scrubFrames.size() > 1; }
+    qreal elapsedSeconds() const { return m_elapsedSeconds; }
+    qreal remainingSeconds() const { return m_remainingSeconds; }
+    qreal dexelStep() const { return m_dexelStep; }
+    void setDexelStep(qreal step);
+    bool finalOnly() const { return m_finalOnly; }
+    void setFinalOnly(bool on);
+    bool showSweptVolume() const { return m_showSweptVolume; }
+    void setShowSweptVolume(bool on);
 
-    // 用内置演示刀路(毛坯 + 平底刀 + 两道槽)初始化仿真。真实刀路后续由 App/Cam 层
-    // 调用 setupScenario() 注入。
-    Q_INVOKABLE void setup();
-
-    // 内置经典 S 试件(S 件)五轴演示刀路:200x80x40 毛坯 + Φ6 球头刀,沿 S 形中心线
-    // 铣曲面槽,刀轴随曲线斜率连续摆动(真正五轴连续变轴)。
-    Q_INVOKABLE void setupS();
-
-    // 用指定场景初始化仿真(供 App / MCP / 无头复用;Qt-free 内核类型)。
-    bool setupScenario(const camx::sim::TriMesh& stock,
-                       const std::vector<camx::sim::Tool>& tools,
-                       const std::vector<camx::sim::Instruction>& program,
-                       const camx::sim::SimOptions& opt = {});
-
-    Q_INVOKABLE void play();
+    // 启动真五轴 S 件仿真(若已有 worker 在跑则忽略)。
+    Q_INVOKABLE void runS();
+    // 启动 3 轴双直线测试:Φ6 平底刀与 Φ6 球头刀各切一条直线槽。
+    Q_INVOKABLE void run3AxisDemo();
+    // 启动球头刀转孔(螺旋下刀)测试:Φ6 球头刀沿半径 2 的圆周下刀 3 圈。
+    Q_INVOKABLE void runBallHoleDemo();
+    // 请求暂停:worker 在当前运动段结束后退出,保留当前网格。
     Q_INVOKABLE void pause();
-    Q_INVOKABLE void stepForward();
-    Q_INVOKABLE void stepBackward();
+    // 停止并清空仿真显示/状态。
     Q_INVOKABLE void reset();
-    Q_INVOKABLE void seekTo(int step);
+    // 跳到已缓存的第 step 帧并同步视口。运行中调用会先暂停当前仿真。
+    Q_INVOKABLE void seek(int step);
 
 signals:
     void viewportChanged();
-    void totalStepsChanged();
-    void currentStepChanged();
-    void playingChanged();
-    void readyChanged();
+    void runningChanged();
     void statusChanged();
-    void playSubdivideChanged();
-
-private slots:
-    void onWorkerFrame();   // worker 发布新帧 → 更新 currentStep + 节流上传网格到视口
-    void onPlayFinished();  // worker 播放循环结束(自然播完 / 被暂停打断)
-    void onCommandDone();   // worker 单步/跳转/重置/停驻命令完成
+    void progressChanged();
+    void currentStepChanged();
+    void totalStepsChanged();
+    void displayStepChanged();
+    void scrubEnabledChanged();
+    void elapsedSecondsChanged();
+    void remainingSecondsChanged();
+    void dexelStepChanged();
+    void finalOnlyChanged();
+    void showSweptVolumeChanged();
+    void simulationCompleted(const QString& summary);
+    void simulationFailed(const QString& message);
 
 private:
-    bool initializeSimulation(const camx::sim::TriMesh& stock,
-                              const std::vector<camx::sim::Tool>& tools,
-                              const std::vector<camx::sim::Instruction>& program,
-                              const camx::sim::SimOptions& opt);
-    void shutdownEngine();   // 停止并销毁 worker 线程 + 引擎(重建 setup 前调用)
-    void setStatus(const QString& s);
-    const camx::sim::Tool& activeTool() const;
+    enum class Scenario { FiveAxisS, ThreeAxisTwoLines, BallHole };
+
+    // 回放缓存:每一步只记录该段重建过的 Chunk(局部网格),seek 时从基线圈中合并,
+    // 避免为 60 帧各存一份完整网格(细分辨率下内存会爆炸)。
+    struct ScrubChangedChunk {
+        camx::sim::ChunkCoord coord;
+        std::shared_ptr<const camx::sim::ChunkMesh> mesh;
+    };
+    struct ScrubFrame {
+        std::vector<ScrubChangedChunk> changed;
+        camx::sim::ToolPose pose{};
+        std::shared_ptr<const camx::sim::TriMesh> toolMesh;
+    };
+    using ScrubBaseline =
+        std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::ChunkMesh>>;
+
+    void startScenario(Scenario scenario);
+    void runWorkerS(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void runWorker3Axis(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void runWorkerBallHole(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void postStatus(std::uint64_t generation, const QString& text);
+    void postProgress(std::uint64_t generation, int step, int total);
+    void postFrame(std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,
+                   bool fit);
+    void postToolMesh(std::uint64_t generation,
+                      std::shared_ptr<const camx::sim::TriMesh> mesh);
+    void postToolPose(std::uint64_t generation, const camx::sim::ToolPose& pose);
+    void postSweptVolume(std::uint64_t generation,
+                         std::shared_ptr<const camx::sim::TriMesh> mesh,
+                         std::shared_ptr<const std::vector<std::uint32_t>> triangleSteps);
+    // 按当前显示帧截取扫掠体前段并刷新视口(仅 showSweptVolume 为真时)。
+    void updateSweptForStep(int step);
+    // 回放缓存:初始毛坯(第 0 帧)与逐段变化(第 1..N 帧),经 queued invoke 交给 GUI 线程。
+    void postTimelineBegin(std::uint64_t generation,
+                           std::shared_ptr<const ScrubBaseline> baseline,
+                           std::shared_ptr<const ScrubFrame> first);
+    void postTimelineStep(std::uint64_t generation, int step,
+                          std::shared_ptr<std::vector<ScrubChangedChunk>> changed,
+                          const camx::sim::ToolPose& pose,
+                          std::shared_ptr<const camx::sim::TriMesh> toolMesh);
+    // 回放缓存构造(worker 线程调用):复制基线 Chunk 网格 / 单帧元数据。
+    std::shared_ptr<const ScrubBaseline> makeScrubBaseline(
+        const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const;
+    std::shared_ptr<const ScrubFrame> makeScrubFrame(
+        const camx::sim::ToolPose& pose,
+        std::shared_ptr<const camx::sim::TriMesh> toolMesh) const;
+    // 用基线 + 第 1..step 段的变化重建该帧并同步视口。
+    void applyScrubFrame(int step);
+    void postFinished(std::uint64_t generation, bool ok, const QString& summary,
+                      bool paused);
+    void setStatus(const QString& text);
+    // 计时:在 GUI 线程上用 QElapsedTimer + 定时器驱动耗时/剩余时间属性。
+    void startTiming();
+    void finishTiming();
+    void updateTiming();
+
+    // 重建所有 dirty chunk 并更新可见网格表。changed 非空时记录本段重建的 Chunk,
+    // 供拖动回放使用。
+    void rebuildDirty(const camx::sim::TriDexelModel& model, camx::sim::ChunkManager& chunks,
+                      std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible,
+                      std::vector<ScrubChangedChunk>* changed = nullptr);
+    // 初始/最终全量重建:Chunk 快照重建走 AsyncChunkBuilder 并行,publish 仍串行。
+    void rebuildDirtyParallel(
+        const camx::sim::TriDexelModel& model, camx::sim::ChunkManager& chunks,
+        std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible);
 
     GraphicsViewport* m_viewport = nullptr;
-
-    camx::sim::TriMesh m_stock;                 // 毛坯(自包含,回退时重建八叉树用)
-    std::vector<camx::sim::Tool> m_tools;
-    std::vector<camx::sim::Instruction> m_program;
-    camx::sim::SimOptions m_opt;
-    std::vector<camx::sim::SweptCut> m_cuts;    // buildCutPath 结果
-
-    // worker 线程 + 引擎(独占八叉树;每 setup 重建一次,线程只启动一次)
-    SimulationEngine* m_engine = nullptr;
-    std::unique_ptr<QThread> m_workerThread;
-
-    int m_currentStep = 0;                      // 镜像 worker 发布的最新步号
-    int m_totalSteps = 0;
-    bool m_playing = false;
-    bool m_ready = false;
-    bool m_playSubdivide = false;                // 播放中静态细分选项(镜像给 worker 引擎)
+    bool m_running = false;
     QString m_status;
+    qreal m_progress = 0.0;
+    int m_currentStep = 0;
+    int m_totalSteps = 60;
+    qreal m_elapsedSeconds = 0.0;
+    qreal m_remainingSeconds = -1.0;
+    qreal m_dexelStep = 1.0;
+    bool m_finalOnly = false;
+    bool m_showSweptVolume = false;
+    // 最近一次构建的扫掠体网格(完整刀路)+ 每个三角形的出现步序(GUI 线程缓存,
+    // 按显示帧截取前段显示)。
+    std::shared_ptr<const camx::sim::TriMesh> m_sweptMesh;
+    std::shared_ptr<const std::vector<std::uint32_t>> m_sweptTriangleSteps;
 
-    // worker 命令记账:每下发一条命令 +1,每收到完成信号 -1;>0 时禁止 play()(防重入竞态)。
-    int m_pendingCommands = 0;
+    // —— 拖动回放缓存(GUI 线程独占) ——
+    bool m_timelineReady = false;
+    std::shared_ptr<const ScrubBaseline> m_scrubBaseline;
+    std::vector<ScrubFrame> m_scrubFrames; // [0]=初始毛坯,[k]=第 k 段之后
+    int m_displayStep = 0;                 // 当前显示帧
+    int m_scrubAppliedStep = -1;           // 最近一次 seek 实际重建的帧(避免同帧重复重建)
+    bool m_seeking = false;                // 用户已接管画面:忽略 worker 的实时帧
+    std::shared_ptr<const camx::sim::TriMesh> m_seekTool; // seek 时当前已上传的刀具
 
-    // 网格上传节流:播放中最多每 kUploadInterval 上传一帧(否则不限制,单步/停驻立即上传)。
-    std::chrono::steady_clock::time_point m_lastUpload;
+    QElapsedTimer m_clock;
+    QTimer* m_tickTimer = nullptr;
+
+    std::thread m_thread;
+    std::atomic<bool> m_cancel{false};
+    std::atomic<std::uint64_t> m_generation{0};
 };

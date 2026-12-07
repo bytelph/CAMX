@@ -1,8 +1,44 @@
 #include "Sim/Dexel/tri_dexel_boolean.h"
 
+#include "Sim/Sweep/dexel_projection.h"
+
 #include <utility>
 
 namespace camx::sim {
+
+namespace {
+
+// 被移除区间 → 该射线的世界 AABB(u/v ±1 采样单元,深度取移除区间范围)。
+Aabb removedRayBounds(const DexelGrid& grid, DexelAxis axis, int u, int v,
+                      const DexelIntervals& removed) {
+    Aabb empty;
+    empty.min = Vec3{1.0, 0.0, 0.0};
+    empty.max = Vec3{0.0, 0.0, 0.0};
+    if (removed.empty()) return empty;
+
+    double dMin = removed.front().begin;
+    double dMax = removed.front().end;
+    for (const DexelInterval& iv : removed) {
+        if (iv.begin < dMin) dMin = iv.begin;
+        if (iv.end > dMax) dMax = iv.end;
+    }
+
+    const AxisProjection pr = axisProjection(axis);
+    const double uu = grid.uMin + static_cast<double>(u) * grid.du;
+    const double vv = grid.vMin + static_cast<double>(v) * grid.dv;
+
+    Vec3 lo{0.0, 0.0, 0.0};
+    Vec3 hi{0.0, 0.0, 0.0};
+    lo[pr.uAxis] = uu - grid.du;
+    hi[pr.uAxis] = uu + grid.du;
+    lo[pr.vAxis] = vv - grid.dv;
+    hi[pr.vAxis] = vv + grid.dv;
+    lo[pr.depthAxis] = dMin;
+    hi[pr.depthAxis] = dMax;
+    return {lo, hi};
+}
+
+} // namespace
 
 BooleanUpdateResult TriDexelBoolean::subtractAxis(DexelAxis axis, DexelGrid& grid,
                                                   const DexelGrid& sweep) {
@@ -31,11 +67,15 @@ BooleanUpdateResult TriDexelBoolean::subtractAxis(DexelAxis axis, DexelGrid& gri
             continue; // 无实际变化
         }
 
+        // 记录本次实际移除的材料范围(before \ after)。必须在覆盖 grid.rays[idx] 之前
+        // 计算——before 是对该元素的引用。
+        const DexelIntervals removed = subtractIntervals(before, after, tol_);
         grid.rays[idx] = std::move(after);
         const int u = static_cast<int>(idx % static_cast<std::size_t>(grid.uCount));
         const int v = static_cast<int>(idx / static_cast<std::size_t>(grid.uCount));
         result.changedRays.push_back({axis, static_cast<std::uint32_t>(u),
-                                      static_cast<std::uint32_t>(v)});
+                                      static_cast<std::uint32_t>(v),
+                                      removedRayBounds(grid, axis, u, v, removed)});
     }
 
     result.ok = true;

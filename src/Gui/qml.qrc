@@ -23,10 +23,13 @@
         <file>qml/TreeRow.qml</file>
         <file>qml/Viewport.qml</file>
         <file>qml/OccViewport.qml</file>
-        <file>qml/SimulationBar.qml</file>
         <file>qml/DisplayModeSelector.qml</file>
         <file>qml/PickModeSelector.qml</file>
         <file>qml/DisplayToggles.qml</file>
+        <file>qml/ResolutionSelector.qml</file>
+        <file>qml/ResultModeToggle.qml</file>
+        <file>qml/SweptVolumeToggle.qml</file>
+        <file>qml/SmoothShadingToggle.qml</file>
         <file>qml/StatusBar.qml</file>
         <file>qml/ToolLibraryDialog.qml</file>
         <file>qml/ToolGlyph.qml</file>

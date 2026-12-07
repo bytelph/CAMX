@@ -9,6 +9,7 @@
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Sweep/sweep_depth_result.h"
+#include "Sim/Sweep/sweep_gpu.h"
 #include "Sim/Sweep/sweep_roi.h"
 #include "Sim/Tool/revolved_profile.h"
 #include "Sim/Tool/tool_mesh.h"
@@ -31,10 +32,15 @@ public:
     bool available() const;
     const std::string& error() const;
 
+    // Instanced 模板/位姿缓冲统计(Phase 6 / 审计 #2)。
+    SweepGpuStats stats() const;
+
     // 与 AnalyticSweepDepthSampler::sample 相同签名;GPU 不可用返回空射线(无覆盖)结果。
+    // 同步路径,不做 PBO/fence;info 仅用于填写结果元数据(设计 §7)。
     SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid, const Aabb& sweptAabb,
                             const ToolProfile& profile, const ToolMesh& tool,
-                            const std::vector<ToolPose>& poses);
+                            const std::vector<ToolPose>& poses,
+                            const SweepSubmitInfo& info = {});
 
 private:
     struct Impl;

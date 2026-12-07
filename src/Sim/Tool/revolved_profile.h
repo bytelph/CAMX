@@ -46,4 +46,9 @@ struct Generatrix {
 
 Generatrix buildGeneratrix(const ToolProfile& profile, int arcSubdiv);
 
+// 由弦高容差求圆弧采样数(含首尾点)。spanRad 为圆弧张角(整圆用 2π);
+// 采样步长 Δ 满足 radius*(1-cos(Δ/2)) <= chordTolerance。
+int samplesForChord(double radius, double spanRad, double chordTolerance,
+                    int minSamples = 8, int maxSamples = 256);
+
 } // namespace camx::sim

@@ -14,7 +14,6 @@ Rectangle {
     id: ribbon
     property var target: null
     property var viewport: null               // 中央 3D 视口（Viewport），供「视图」标签的显示模式下拉框调用
-    property var simController: null          // 仿真控制器（SimulationController），供「仿真」标签播放/暂停/重置调用
     property string projectName: "未命名.ccpj"   // 当前项目名（M0 占位，待 App 文档模块接入后绑定真实项目）
     property bool collapsed: false               // ribbon 收起/展开：收起时隐藏第三行工具组
     property var collapsedEntries: []            // 收起态下拉菜单当前标签页的条目（共享菜单的模型）
@@ -43,9 +42,14 @@ Rectangle {
             { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
         ]},
         { title: "仿真", groups: [
-            { name: "几何仿真", actions: ["开始", "暂停", "重置", "余量分析", "S件案例"] },
-            { name: "物理仿真", actions: ["切削力", "变形", "温度"] },
-            { name: "检查", actions: ["过切", "碰撞"] }
+            { name: "三轴切削", actions: ["3轴双刀测试"] },
+            { name: "五轴切削", actions: ["S件加工仿真"] },
+            { name: "下刀", actions: ["球头竖直下刀"] },
+            { name: "精度", widget: "simResolution" },
+            { name: "结果", widget: "simResultMode" },
+            { name: "毛坯", widget: "simSmoothShading" },
+            { name: "扫掠", widget: "simSweptVolume" },
+            { name: "控制", actions: ["暂停", "重置"] }
         ]},
         { title: "配置", groups: [
             { name: "系统", actions: ["单位", "语言", "路径"] },
@@ -83,6 +87,7 @@ Rectangle {
 
     // 动作文字 → 图标名映射（ribbon 展开态工具按钮与收起态下拉菜单共用）
     function iconForAction(text) {
+        if (text.indexOf("精度 · ") === 0) return "tol"
         switch (text) {
         case "新建项目": return "new"
         case "导入模型": return "import"
@@ -115,17 +120,11 @@ Rectangle {
         case "等高":     return "zlevel"
         case "环绕":     return "spiral"
         case "清根":     return "rest"
-
-        case "开始":     return "play"
+        case "S件加工仿真": return "play"
+        case "3轴双刀测试": return "play"
+        case "球头竖直下刀": return "play"
         case "暂停":     return "pause"
         case "重置":     return "reset"
-        case "余量分析": return "stock"
-        case "S件案例":  return "contour"
-        case "切削力":   return "force"
-        case "变形":     return "deform"
-        case "温度":     return "temp"
-        case "过切":     return "gouge"
-        case "碰撞":     return "collide"
 
         case "单位":     return "units"
         case "语言":     return "lang"
@@ -155,23 +154,28 @@ Rectangle {
             WindowManager.importModel(ribbon.target)
         else if (text === "导出模型")
             WindowManager.exportModel(ribbon.target)
-        else if (text === "开始") {
-            if (ribbon.simController)
-                ribbon.simController.play()
-        } else if (text === "暂停") {
-            if (ribbon.simController)
-                ribbon.simController.pause()
-        } else if (text === "重置") {
-            if (ribbon.simController)
-                ribbon.simController.reset()
-        } else if (text === "S件案例") {
-            if (ribbon.simController) {
-                ribbon.simController.setupS()
-                ribbon.simController.play()
-            }
-        } else if (text === "刀具库") {
+        else if (text === "刀具库") {
             if (ribbon.target && ribbon.target.openToolLibrary)
                 ribbon.target.openToolLibrary()
+        } else if (text === "S件加工仿真") {
+            if (ribbon.target && ribbon.target.runSDemo)
+                ribbon.target.runSDemo()
+        } else if (text === "3轴双刀测试") {
+            if (ribbon.target && ribbon.target.run3AxisDemo)
+                ribbon.target.run3AxisDemo()
+        } else if (text === "球头竖直下刀") {
+            if (ribbon.target && ribbon.target.runBallHoleDemo)
+                ribbon.target.runBallHoleDemo()
+        } else if (text === "暂停") {
+            if (ribbon.target && ribbon.target.pauseSimulation)
+                ribbon.target.pauseSimulation()
+        } else if (text === "重置") {
+            if (ribbon.target && ribbon.target.resetSimulation)
+                ribbon.target.resetSimulation()
+        } else if (text.indexOf("精度 · ") === 0) {
+            var v = parseFloat(text.substring(text.indexOf("·") + 1))
+            if (!isNaN(v) && ribbon.target && ribbon.target.setSimulationResolution)
+                ribbon.target.setSimulationResolution(v)
         } else
             console.log("操作：" + text + "（待接入）")
     }
@@ -185,6 +189,12 @@ Rectangle {
             return !!vp.gridVisible
         if (key === "origin")
             return !!vp.originVisible
+        if (key === "finalOnly")
+            return ribbon.target ? !!ribbon.target.simulationFinalOnly : false
+        if (key === "sweptVolume")
+            return ribbon.target ? !!ribbon.target.simulationSweptVolume : false
+        if (key === "smoothWorkpiece")
+            return ribbon.target ? !!ribbon.target.simulationSmoothShading : false
         return false
     }
 
@@ -197,6 +207,14 @@ Rectangle {
             vp.setGridVisible(!vp.gridVisible)
         else if (key === "origin" && vp.setOriginVisible)
             vp.setOriginVisible(!vp.originVisible)
+        else if (key === "finalOnly" && ribbon.target && ribbon.target.setSimulationFinalOnly)
+            ribbon.target.setSimulationFinalOnly(!ribbon.target.simulationFinalOnly)
+        else if (key === "sweptVolume" && ribbon.target
+                 && ribbon.target.setSimulationSweptVolume)
+            ribbon.target.setSimulationSweptVolume(!ribbon.target.simulationSweptVolume)
+        else if (key === "smoothWorkpiece" && ribbon.target
+                 && ribbon.target.setSimulationSmoothShading)
+            ribbon.target.setSimulationSmoothShading(!ribbon.target.simulationSmoothShading)
     }
 
     // 把某个标签页的 groups 展平为收起态下拉菜单条目：
@@ -218,6 +236,16 @@ Rectangle {
             } else if (group.widget === "display") {
                 list.push({ type: "toggle", key: "grid", text: "网格" })
                 list.push({ type: "toggle", key: "origin", text: "坐标系" })
+            } else if (group.widget === "simResolution") {
+                var presets = [0.1, 0.2, 0.5, 1.0, 2.0]
+                for (var r = 0; r < presets.length; r++)
+                    list.push({ type: "action", text: "精度 · " + presets[r].toFixed(1) + " mm" })
+            } else if (group.widget === "simResultMode") {
+                list.push({ type: "toggle", key: "finalOnly", text: "只显示最终结果" })
+            } else if (group.widget === "simSweptVolume") {
+                list.push({ type: "toggle", key: "sweptVolume", text: "显示扫掠体" })
+            } else if (group.widget === "simSmoothShading") {
+                list.push({ type: "toggle", key: "smoothWorkpiece", text: "毛坯光滑着色" })
             } else if (group.actions) {
                 for (var a = 0; a < group.actions.length; a++)
                     list.push({ type: "action", text: group.actions[a] })

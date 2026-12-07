@@ -43,7 +43,11 @@ public:
                                        const SurfaceReconstructionConfig& cfg = {});
 
     // 三向互补重建(§9.4/§9.5):X/Y/Z 各向顶/底面片 → 可靠性筛选 → 焊接去重合并。
+    // clipBounds 非空时,只保留质心落在该 AABB 内的候选面片(Chunk 局部重建用;调用方
+    // 通常把 Chunk AABB 外扩一个采样单元,避免边界面片丢失)。
     ReconstructionResult reconstruct(const TriDexelModel& model) const;
+    ReconstructionResult reconstruct(const TriDexelModel& model,
+                                     const Aabb* clipBounds) const;
 
     // 仅单方向重建(含筛选),便于单元测试逐轴验证补片与法线筛选(§9.5)。
     ReconstructionResult reconstructAxis(const DexelGrid& grid, DexelAxis axis) const;

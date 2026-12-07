@@ -82,6 +82,8 @@ public:
     ChunkState state(ChunkCoord coord) const;
     std::size_t chunkCount() const;
     std::size_t dirtyCount() const; // 非 Clean 的 chunk 数
+    // 尚未被 consumeDirtyChunks 取走的 pending 标记数(用于统计)。
+    std::size_t pendingDirtyCount() const { return tracker_.size(); }
 
     // 从 Tri-Dexel 全量重建所有显示网格(验收 #10)。
     void rebuildAll(const TriDexelModel& model);

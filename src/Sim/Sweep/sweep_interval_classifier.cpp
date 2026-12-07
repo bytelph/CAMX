@@ -77,9 +77,31 @@ bool isProfileConvex(const ToolProfile& profile, double turnTolerance) {
     return true;
 }
 
+bool isCollinearPosePath(const std::vector<ToolPose>& poses, double collinearEpsilon) {
+    if (poses.size() <= 2) return true;
+    const Vec3 a = poses.front().tipPosition;
+    const Vec3 b = poses.back().tipPosition;
+    const Vec3 d = b - a;
+    const double len = d.length();
+    if (len <= collinearEpsilon) {
+        for (const ToolPose& p : poses) {
+            if ((p.tipPosition - a).length() > collinearEpsilon) return false;
+        }
+        return true;
+    }
+    const Vec3 dir = d / len;
+    for (const ToolPose& p : poses) {
+        const Vec3 v = p.tipPosition - a;
+        const Vec3 perp = v - dir * v.dot(dir);
+        if (perp.length() > collinearEpsilon) return false;
+    }
+    return true;
+}
+
 SweepIntervalAnalysis analyzeSweepIntervals(const ToolProfile& profile,
                                             const std::vector<ToolPose>& poses,
-                                            double angleEpsilon) {
+                                            double angleEpsilon,
+                                            double collinearEpsilon) {
     SweepIntervalAnalysis analysis;
     analysis.profileConvex = isProfileConvex(profile);
 
@@ -97,8 +119,11 @@ SweepIntervalAnalysis analyzeSweepIntervals(const ToolProfile& profile,
         }
     }
 
-    analysis.singleIntervalProven =
-        analysis.profileConvex && analysis.orientationConstant && !poses.empty();
+    analysis.collinearPath = isCollinearPosePath(poses, collinearEpsilon);
+
+    analysis.singleIntervalProven = analysis.profileConvex &&
+                                    analysis.orientationConstant &&
+                                    analysis.collinearPath && !poses.empty();
 
     if (!analysis.profileConvex) {
         analysis.reason = "non-convex profile";
@@ -106,6 +131,8 @@ SweepIntervalAnalysis analyzeSweepIntervals(const ToolProfile& profile,
         analysis.reason = "empty pose set";
     } else if (!analysis.orientationConstant) {
         analysis.reason = "rotational motion";
+    } else if (!analysis.collinearPath) {
+        analysis.reason = "non-collinear tool path";
     }
     return analysis;
 }

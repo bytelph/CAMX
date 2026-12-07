@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -58,7 +59,7 @@ std::string shaderLog(GlProc& g, GLuint obj, bool isProgram) {
     return out;
 }
 
-GLuint compileProgram(GlProc& g, std::string* err) {
+GLuint compileProgram(GlProc& g, const char* vsSrc, const char* fsSrc, std::string* err) {
     const GLuint vs = g.createShader(GL_VERTEX_SHADER);
     const GLuint fs = g.createShader(GL_FRAGMENT_SHADER);
     if (vs == 0 || fs == 0) {
@@ -67,8 +68,6 @@ GLuint compileProgram(GlProc& g, std::string* err) {
         if (err) *err = "创建着色器失败";
         return 0;
     }
-    const GLchar* vsSrc = kSweepCorrectedVertexShader;
-    const GLchar* fsSrc = kSweepCorrectedFragmentShader;
     g.shaderSource(vs, 1, &vsSrc, nullptr);
     g.shaderSource(fs, 1, &fsSrc, nullptr);
     g.compileShader(vs);
@@ -105,23 +104,31 @@ GLuint compileProgram(GlProc& g, std::string* err) {
     return prog;
 }
 
-// 交错顶点:世界坐标(3×float)+ segId(int)+ instId(int)。stride = 20 字节。
+// 交错模板顶点:ToolLocal 坐标(3×float)+ segId(int)。stride = 16 字节。
 struct Vertex {
     float px = 0.0f, py = 0.0f, pz = 0.0f;
     std::int32_t segId = 0;
-    std::int32_t instId = 0;
 };
-static_assert(sizeof(Vertex) == 20, "Vertex 应为 20 字节(3 float + 2 int)");
+static_assert(sizeof(Vertex) == 16, "Vertex 应为 16 字节(3 float + 1 int)");
+
+constexpr std::size_t kInstanceFloats = 32; // mat4 pose + mat4 invPose
 
 } // namespace
 
 struct SweepGpuCorrectedSampler::Impl {
     WglContext ctx;
     bool available = false;
+    bool useSsbo = false;
     GLuint program = 0;
     GeometryTolerance tol;
     std::map<std::pair<int, int>, FboEntry> fboPool;
     std::string initError_;
+
+    // 持久模板/位姿缓冲。
+    GLuint templateVao = 0, templateVbo = 0;
+    GLuint instanceVbo = 0;
+    GLuint poseSsbo = 0;
+    SweepGpuStats lastStats;
 
     // uniform 位置
     GLint locPermU = -1, locPermV = -1, locDepthAxis = -1;
@@ -141,24 +148,24 @@ struct SweepGpuCorrectedSampler::Impl {
             initError_ = ctx.error();
             return;
         }
+        useSsbo = ctx.supportsSsbo();
         std::string err;
-        program = compileProgram(ctx.gl, &err);
+        program = compileProgram(
+            ctx.gl,
+            useSsbo ? kSweepCorrectedVertexShaderSsbo : kSweepCorrectedVertexShader,
+            useSsbo ? kSweepCorrectedFragmentShaderSsbo : kSweepCorrectedFragmentShader,
+            &err);
         if (program == 0) {
             available = false;
-            if (err.empty()) {
-                err = "着色器初始化失败";
-            }
+            if (err.empty()) err = "着色器初始化失败";
         } else {
             auto& g = ctx.gl;
-            // 显式绑定 UBO block → binding point(3.3 不支持 layout(binding=))。
             const GLuint segIdx = g.getUniformBlockIndex(program, "SegmentBlock");
-            const GLuint poseIdx = g.getUniformBlockIndex(program, "PoseBlock");
-            if (segIdx == GL_INVALID_INDEX || poseIdx == GL_INVALID_INDEX) {
+            if (segIdx == GL_INVALID_INDEX) {
                 available = false;
-                err = "未找到 UBO block(SegmentBlock/PoseBlock)";
+                err = "未找到 UBO block SegmentBlock";
             } else {
                 g.uniformBlockBinding(program, segIdx, 0);
-                g.uniformBlockBinding(program, poseIdx, 1);
                 locPermU = g.getUniformLocation(program, "uPermU");
                 locPermV = g.getUniformLocation(program, "uPermV");
                 locDepthAxis = g.getUniformLocation(program, "uDepthAxis");
@@ -174,6 +181,43 @@ struct SweepGpuCorrectedSampler::Impl {
                 locDepthMax = g.getUniformLocation(program, "uDepthMax");
                 locZSign = g.getUniformLocation(program, "uZSign");
                 locNumSegments = g.getUniformLocation(program, "uNumSegments");
+
+                g.genVertexArrays(1, &templateVao);
+                g.genBuffers(1, &templateVbo);
+                g.bindVertexArray(templateVao);
+                g.bindBuffer(GL_ARRAY_BUFFER, templateVbo);
+                g.enableVertexAttribArray(0);
+                g.vertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE,
+                                      static_cast<GLsizei>(sizeof(Vertex)),
+                                      reinterpret_cast<const void*>(0));
+                g.enableVertexAttribArray(1);
+                g.vertexAttribIPointer(1, 1, GL_INT, static_cast<GLsizei>(sizeof(Vertex)),
+                                       reinterpret_cast<const void*>(12));
+
+                if (useSsbo) {
+                    g.genBuffers(1, &poseSsbo);
+                } else {
+                    g.genBuffers(1, &instanceVbo);
+                    g.bindBuffer(GL_ARRAY_BUFFER, instanceVbo);
+                    const GLsizei stride = static_cast<GLsizei>(kInstanceFloats * sizeof(float));
+                    for (int c = 0; c < 4; ++c) {
+                        const GLuint loc = static_cast<GLuint>(2 + c);
+                        g.enableVertexAttribArray(loc);
+                        g.vertexAttribPointer(
+                            loc, 4, GL_FLOAT, GL_FALSE, stride,
+                            reinterpret_cast<const void*>(static_cast<std::size_t>(c) * 16));
+                        g.vertexAttribDivisor(loc, 1);
+                    }
+                    for (int c = 0; c < 4; ++c) {
+                        const GLuint loc = static_cast<GLuint>(6 + c);
+                        g.enableVertexAttribArray(loc);
+                        g.vertexAttribPointer(
+                            loc, 4, GL_FLOAT, GL_FALSE, stride,
+                            reinterpret_cast<const void*>(64 + static_cast<std::size_t>(c) * 16));
+                        g.vertexAttribDivisor(loc, 1);
+                    }
+                }
+                g.bindVertexArray(0);
             }
         }
         initError_ = err;
@@ -192,6 +236,10 @@ struct SweepGpuCorrectedSampler::Impl {
             destroyFbo(g, kv.second);
         }
         fboPool.clear();
+        if (templateVao != 0) g.deleteVertexArrays(1, &templateVao);
+        if (templateVbo != 0) g.deleteBuffers(1, &templateVbo);
+        if (instanceVbo != 0) g.deleteBuffers(1, &instanceVbo);
+        if (poseSsbo != 0) g.deleteBuffers(1, &poseSsbo);
         g.deleteProgram(program);
         program = 0;
         ctx.doneCurrent();
@@ -240,16 +288,21 @@ const std::string& SweepGpuCorrectedSampler::error() const {
     return impl_->initError_.empty() ? impl_->ctx.error() : impl_->initError_;
 }
 
+SweepGpuStats SweepGpuCorrectedSampler::stats() const { return impl_->lastStats; }
+
 SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGrid& modelGrid,
                                                   const Aabb& sweptAabb,
                                                   const ToolProfile& profile,
                                                   const ToolMesh& tool,
-                                                  const std::vector<ToolPose>& poses) {
+                                                  const std::vector<ToolPose>& poses,
+                                                  const SweepSubmitInfo& info) {
     const AxisProjection pr = axisProjection(axis);
     const SweepRoi roi = computeSweepRoi(axis, modelGrid, sweptAabb, 1e-3);
 
     SweepDepthResult res;
     res.axis = axis;
+    res.motionSegmentId = info.motionSegmentId;
+    res.triDexelBaseVersion = info.triDexelBaseVersion;
     res.u0 = roi.u0;
     res.v0 = roi.v0;
     res.width = roi.width;
@@ -264,8 +317,10 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
     res.rays.assign(npix, DexelIntervals{});
 
     const ToolProfileGpu gpuProfile = ToolProfileGpu::fromProfile(profile);
-    const bool overLimits = gpuProfile.segmentCount > ToolProfileGpu::kMaxSegments ||
-                            poses.size() > 64;
+    // 注意:fromProfile 会静默截断到 kMaxSegments,必须用原始 profile 判断上限。
+    const bool overLimits =
+        profile.segments.size() > static_cast<std::size_t>(ToolProfileGpu::kMaxSegments) ||
+        poses.size() > 64;
     if (!impl_->available || roi.width <= 0 || roi.height <= 0 || poses.empty() ||
         tool.mesh.vertices.empty() || tool.mesh.triangles.empty() || overLimits) {
         return res;
@@ -281,80 +336,65 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
     const std::size_t nt = mesh.triangles.size();
     const std::size_t np = poses.size();
 
-    // 每三角形的母线段 id:取该三角三个顶点所属母线段 id 的最大值(焊接边界点归属较早段,
-    // 故 strip 上方的段 id 更大 → max 即该 strip 的正确段)。
+    // 每三角形的母线段 id:取三个顶点所属段 id 的最大值(焊接边界点归属较早段)。
     std::vector<std::uint32_t> triSeg;
     triSeg.reserve(nt);
     for (const auto& t : mesh.triangles) {
         std::uint32_t s = 0;
-        for (int k = 0; k < 3; ++k) {
-            s = std::max(s, tool.vertexSegmentId[t[k]]);
-        }
+        for (int k = 0; k < 3; ++k) s = std::max(s, tool.vertexSegmentId[t[k]]);
         triSeg.push_back(s);
     }
 
-    // 组合顶点缓冲(逐三角形展开,无索引缓冲):同三角形三角点的 segId/instId 相同 → flat
-    // 插值一致。
+    // 模板顶点 = ToolLocal 位置 + 三角形段 id,逐三角形展开(同三角形三点段 id 相同)。
     std::vector<Vertex> verts;
-    verts.reserve(np * nt * 3);
-    for (std::size_t p = 0; p < np; ++p) {
-        const ToolPose& pose = poses[p];
-        const std::int32_t instId = static_cast<std::int32_t>(p);
-        for (std::size_t ti = 0; ti < nt; ++ti) {
-            const auto& t = mesh.triangles[ti];
-            const std::int32_t segId = static_cast<std::int32_t>(triSeg[ti]);
-            for (int k = 0; k < 3; ++k) {
-                const Vec3 w = pose.toolToWorld.transformPoint(mesh.vertices[t[k]]);
-                Vertex v;
-                v.px = static_cast<float>(w.x);
-                v.py = static_cast<float>(w.y);
-                v.pz = static_cast<float>(w.z);
-                v.segId = segId;
-                v.instId = instId;
-                verts.push_back(v);
-            }
+    verts.reserve(nt * 3);
+    for (std::size_t ti = 0; ti < nt; ++ti) {
+        const auto& t = mesh.triangles[ti];
+        const std::int32_t segId = static_cast<std::int32_t>(triSeg[ti]);
+        for (int k = 0; k < 3; ++k) {
+            const Vec3& v = mesh.vertices[t[k]];
+            verts.push_back({static_cast<float>(v.x), static_cast<float>(v.y),
+                             static_cast<float>(v.z), segId});
         }
     }
 
-    GLuint vbo = 0, vao = 0;
-    g.genBuffers(1, &vbo);
-    g.genVertexArrays(1, &vao);
-    g.bindVertexArray(vao);
-    g.bindBuffer(GL_ARRAY_BUFFER, vbo);
-    g.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(Vertex)),
-                 verts.data(), GL_STATIC_DRAW);
-    g.enableVertexAttribArray(0);
-    g.vertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(Vertex)),
-                          reinterpret_cast<const void*>(0));
-    g.enableVertexAttribArray(1);
-    g.vertexAttribIPointer(1, 1, GL_INT, static_cast<GLsizei>(sizeof(Vertex)),
-                           reinterpret_cast<const void*>(12));
-    g.enableVertexAttribArray(2);
-    g.vertexAttribIPointer(2, 1, GL_INT, static_cast<GLsizei>(sizeof(Vertex)),
-                           reinterpret_cast<const void*>(16));
+    g.bindVertexArray(impl_->templateVao);
+    g.bindBuffer(GL_ARRAY_BUFFER, impl_->templateVbo);
+    g.bufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(verts.size() * sizeof(Vertex)), verts.data(),
+                 GL_STREAM_DRAW);
 
-    // 母线段 std430 UBO(binding 0)。
+    // 实例数据:前向位姿 + 逆位姿(各 mat4,列主序)。
+    std::vector<float> poseData;
+    poseData.reserve(np * kInstanceFloats);
+    for (const ToolPose& pose : poses) {
+        float fwd[16];
+        float inv[16];
+        pose.toolToWorld.toColumnMajorFloat(fwd);
+        pose.toolToWorld.inverseRigid().toColumnMajorFloat(inv);
+        poseData.insert(poseData.end(), fwd, fwd + 16);
+        poseData.insert(poseData.end(), inv, inv + 16);
+    }
+    if (impl_->useSsbo) {
+        g.bindBuffer(GL_SHADER_STORAGE_BUFFER, impl_->poseSsbo);
+        g.bufferData(GL_SHADER_STORAGE_BUFFER,
+                     static_cast<GLsizeiptr>(poseData.size() * sizeof(float)),
+                     poseData.data(), GL_STREAM_DRAW);
+        g.bindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, impl_->poseSsbo);
+    } else {
+        g.bindBuffer(GL_ARRAY_BUFFER, impl_->instanceVbo);
+        g.bufferData(GL_ARRAY_BUFFER,
+                     static_cast<GLsizeiptr>(poseData.size() * sizeof(float)),
+                     poseData.data(), GL_STREAM_DRAW);
+    }
+
+    // 母线段 std140 UBO(binding 0)。
     GLuint segUbo = 0;
     g.genBuffers(1, &segUbo);
     g.bindBuffer(GL_UNIFORM_BUFFER, segUbo);
     g.bufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(sizeof(gpuProfile)), &gpuProfile,
                  GL_STATIC_DRAW);
     g.bindBufferBase(GL_UNIFORM_BUFFER, 0, segUbo);
-
-    // 位姿逆矩阵 UBO(binding 1):每姿态 16 float(列主序)。
-    std::vector<float> poseData;
-    poseData.reserve(np * 16);
-    for (const ToolPose& pose : poses) {
-        float m[16];
-        pose.toolToWorld.inverseRigid().toColumnMajorFloat(m);
-        poseData.insert(poseData.end(), m, m + 16);
-    }
-    GLuint poseUbo = 0;
-    g.genBuffers(1, &poseUbo);
-    g.bindBuffer(GL_UNIFORM_BUFFER, poseUbo);
-    g.bufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(poseData.size() * sizeof(float)),
-                 poseData.data(), GL_STATIC_DRAW);
-    g.bindBufferBase(GL_UNIFORM_BUFFER, 1, poseUbo);
 
     FboEntry& fbo = impl_->acquireFbo(g, roi.width, roi.height);
     g.bindFramebuffer(GL_FRAMEBUFFER, fbo.fbo);
@@ -383,23 +423,31 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
     glDisable(GL_BLEND);
 
     const float sentinel = static_cast<float>(SweepDepthResult::kNoDepth);
-    const GLsizei count = static_cast<GLsizei>(np * nt * 3);
+    const GLsizei count = static_cast<GLsizei>(verts.size());
+    const GLsizei instances = static_cast<GLsizei>(np);
 
     glClearColor(sentinel, sentinel, 0.0f, 0.0f);
     glClearDepth(1.0);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glColorMask(GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE);
     g.uniform1f(impl_->locZSign, 1.0f);
-    glDrawArrays(GL_TRIANGLES, 0, count);
+    g.drawArraysInstanced(GL_TRIANGLES, 0, count, instances);
 
     glClear(GL_DEPTH_BUFFER_BIT);
     glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
     g.uniform1f(impl_->locZSign, -1.0f);
-    glDrawArrays(GL_TRIANGLES, 0, count);
+    g.drawArraysInstanced(GL_TRIANGLES, 0, count, instances);
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glFlush();
     glFinish();
+
+    impl_->lastStats.templateVertexBytes = verts.size() * sizeof(Vertex);
+    impl_->lastStats.instanceCount = np;
+    impl_->lastStats.drawCalls = 2;
+    impl_->lastStats.instanced = true;
+    impl_->lastStats.ssboPath = impl_->useSsbo;
+    impl_->lastStats.submitCount = ++impl_->lastStats.submitCount;
 
     std::vector<float> buf(npix * 2);
     g.bindFramebuffer(GL_READ_FRAMEBUFFER, fbo.fbo);
@@ -420,7 +468,6 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
             ++oneSided;
         }
     }
-    // 单区间 GPU 路径:调用方已通过分类器证明输入为单区间。
     res.singleIntervalVerified = true;
     if (oneSided > 0) {
         res.warnings.push_back(
@@ -428,13 +475,9 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
             " GPU corrected readback pixels with only one depth bound (degenerate rasterization)");
     }
 
-    // 清理瞬态缓冲(FBO 复用)。
     g.bindFramebuffer(GL_FRAMEBUFFER, 0);
     g.bindVertexArray(0);
-    g.deleteBuffers(1, &vbo);
     g.deleteBuffers(1, &segUbo);
-    g.deleteBuffers(1, &poseUbo);
-    g.deleteVertexArrays(1, &vao);
     ctx.doneCurrent();
     return res;
 }

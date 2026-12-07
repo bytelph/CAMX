@@ -37,8 +37,8 @@ CAMX 是一款以 FreeCAD 为参考、基于 C++17 与 OpenCASCADE Technology (O
 | **显示层** | **AIS（OCCT 原生）** | 单视口独占，PBR + 光追 |
 | UI 框架 | Qt 6 | 与 OCCT 集成最好 |
 | 线性代数 | Eigen | 力模型、姿态、变换 |
-| 并行 | OpenMP / TBB | 刀路计算、仿真加速（OpenVDB 依赖 TBB） |
-| **切削仿真** | **OpenVDB** | 稀疏体素，3/5 轴统一材料去除 |
+| 并行 | OpenMP / TBB | 刀路计算、仿真加速 |
+| **切削仿真** | 待定 | 3/5 轴统一材料去除（重写方向未定） |
 | 压缩容器 | miniz / libzip | `.ccpj` 项目文件 |
 | 数据 | SQLite | 刀具库 |
 | 日志 | spdlog | 全链路可审计 |
@@ -158,7 +158,7 @@ void switchMode(DisplayMode m) {
 
 ### 5.3 切削仿真的显示（关键）
 
-AIS 的瓶颈不在 OpenVDB 的 CSG（快），而在**渲染回填**：OCCT 标准 AIS 路径无增量更新，几何一变即整个 VBO 全量重传，成本 ∝ 三角形数 × 帧率。
+AIS 的瓶颈不在 CSG（快），而在**渲染回填**：OCCT 标准 AIS 路径无增量更新，几何一变即整个 VBO 全量重传，成本 ∝ 三角形数 × 帧率。
 
 | 网格规模 | 更新频率 | AIS 表现 |
 |---|---|---|
@@ -179,7 +179,7 @@ class ISimStockView {
 - **Tier 1（起步）**：`AIS_Shape` 原地更新——只 Display 一次，每帧换三角化 + `Redisplay`。
 - **Tier 2（掉帧时升级）**：自定义 `AIS_InteractiveObject` 直管 `Graphic3d_Buffer`，绕过 BRep 三角化，直接灌顶点数组，仍在 AIS 体系内。
 
-原则：**先用 Tier 1 验证 OpenVDB 数据流和精度，实测掉帧再换 Tier 2，不预先过度优化。**
+原则：**先用 Tier 1 验证 仿真数据流和精度，实测掉帧再换 Tier 2，不预先过度优化。**
 
 ---
 
@@ -238,37 +238,15 @@ RAPID / COOLNT / ...            // 快移、冷却等
 
 分两层，难度差异大，务必分开规划。
 
-**A. 几何仿真（材料去除 / 碰撞 / 过切）—— 第一优先，采用 OpenVDB**
+**A. 几何仿真（材料去除 / 碰撞 / 过切）—— 第一优先**
 
-- 表示方式：**Level Set**（`FloatGrid` 存有符号距离场），表面平滑，需周期重归一化（`signedFloodFill` / `levelSetRebuild`）。
-- 体素尺寸 = 精度旋钮（建议 = 最小刀具直径 / 20~30）。
-
-```
-毛坯 BRep ──meshToVolume──▶ FloatGrid(stock)
-                              │
-每段刀路: 构造刀具扫掠体 ──meshToVolume──▶ FloatGrid(tool)
-                              │
-                     csgDifference(stock, tool)   ← 材料去除
-                              │
-                     周期性 levelSetRebuild
-                              │
-                    volumeToMesh ──▶ 三角网格 ──▶ 回填 AIS → Redisplay
-```
-
-```cpp
-openvdb::FloatGrid::Ptr stock =
-    openvdb::tools::meshToVolume<openvdb::FloatGrid>(stockMesh, xform);
-openvdb::tools::csgDifference(*stock, *toolSweptGrid);  // 减料
-std::vector<openvdb::Vec3s> pts;
-std::vector<openvdb::Vec4I> quads;
-openvdb::tools::volumeToMesh(*stock, pts, quads);       // 回网格
-```
+> 实现路线待定：原仿真内核已删除，重写方向后续确定。
 
 **刀具扫掠体构造**（不能每步盖章，会有空隙）：
 - 直线 GOTO 段：平底刀扫掠体 = 棱柱体 + 两端圆盘；球头刀 = 胶囊体，解析可构造。
 - 圆弧/5 轴段：扫掠包络算法，或"沿路径密集采样 + union"起步。
 
-**精度分层**：粗仿真（低体素）交互预览，精仿真（高体素）过切/余量判定。
+**精度分层**：粗仿真交互预览，精仿真过切/余量判定。
 
 **B. 物理仿真（切削力 / 变形 / 颤振）—— 研究级，分阶段**
 
@@ -350,7 +328,7 @@ project.ccpj  (ZIP 容器)
 ├─ Toolpaths/
 │    └─ op_01.cldata    —— CLData 刀路（JSON，含策略参数快照）
 ├─ Sim/
-│    └─ stock.vdb       —— OpenVDB 网格（仿真中间态，可选）
+│    └─ (仿真中间态，可选，格式待定)
 ├─ Post/
 │    └─ nc_01.gcode     —— 后处理输出（可选）
 ├─ ToolLib/
@@ -365,7 +343,6 @@ project.ccpj  (ZIP 容器)
 | BRep 几何 | 二进制 BREP | `BRepTools::Write/Read` |
 | 参数/元数据 | JSON | `nlohmann/json` |
 | 刀路 CLData | JSON | 结构化序列化（含参数快照，保证可复现） |
-| 仿真体素 | `.vdb` | `openvdb::io::File` |
 | 缩略图 | PNG | 存盘时从 AIS 视口截图 |
 
 原则：几何与参数分离（懒加载）、版本兼容（未知字段忽略）、增量保存（只写脏对象）、刀路可复现（参数快照）。
@@ -385,7 +362,7 @@ CAMX/
 │  ├─ Gui/           # Qt + AIS 单视口、选择、工作台、CamViewport
 │  ├─ Cam/           # CAM 内核：Job/Tool/Toolpath/CLData/Feature
 │  ├─ Cam/Strategy/  # 各策略实现（Pocket、Profile、Drill、Parallel…）
-│  ├─ Sim/           # 几何仿真(OpenVDB) + 物理仿真(力模型)
+│  ├─ Sim/           # 几何仿真 + 物理仿真(力模型)
 │  ├─ Prb/           # 在机测量：测头路径、宏生成、结果分析
 │  ├─ Post/          # 后处理：CLData→G代码 + 配置表
 │  ├─ ToolLib/       # 刀具库（SQLite）
@@ -405,7 +382,7 @@ CAMX/
 |---|---|---|
 | **M0 地基** | 骨架跑通 | OCCT+Qt+AIS 单视口、Document/UndoRedo、CMake、`.ccpj` 读写 |
 | **M1 2.5D CAM** | 最小可用 | 面铣/型腔/钻孔/轮廓 → CLData → 基础后处理 → 刀路预览 |
-| **M2 几何仿真** | 验证能力 | OpenVDB 材料去除 + 过切/碰撞检查 + 刀具库 |
+| **M2 几何仿真** | 验证能力 | 材料去除 + 过切/碰撞检查 + 刀具库 |
 | **M3 3D + PRB** | 扩展 | 3 轴曲面策略、清根残料、PRB 测量循环与结果对比 |
 | **M4 MCP + 智能** | 差异化 | MCP Server 接入 Claude/Codex、AI 辅助策略推荐 |
 | **M5 5 轴/物理** | 研究级 | 5 轴刀轴优化、力学模型、变形、机床仿真 |

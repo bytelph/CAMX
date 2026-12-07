@@ -1,6 +1,6 @@
 #include "Graphics/mesh_to_shape.h"
 
-#include "base/occ_handle.h"
+#include "Graphics/base/occ_handle.h"
 
 #include <BRep_Builder.hxx>
 #include <Poly_Triangle.hxx>

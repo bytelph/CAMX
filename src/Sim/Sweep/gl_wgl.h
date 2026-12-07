@@ -110,6 +110,9 @@ namespace camx::sim {
 #ifndef GL_WAIT_FAILED
 #define GL_WAIT_FAILED 0x911D
 #endif
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#endif
 
 // WGL_ARB_create_context 常量
 #define WGL_CONTEXT_MAJOR_VERSION_ARB 0x2091
@@ -158,6 +161,9 @@ struct GlProc {
     using PFNGLDISABLEVERTEXATTRIBARRAY = void(APIENTRY*)(GLuint);
     using PFNGLVERTEXATTRIBPOINTER = void(APIENTRY*)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
     using PFNGLVERTEXATTRIBIPOINTER = void(APIENTRY*)(GLuint, GLint, GLenum, GLsizei, const void*);
+    using PFNGLVERTEXATTRIBDIVISOR = void(APIENTRY*)(GLuint, GLuint);
+    using PFNGLDRAWELEMENTSINSTANCED = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*, GLsizei);
+    using PFNGLDRAWARRAYSINSTANCED = void(APIENTRY*)(GLenum, GLint, GLsizei, GLsizei);
     // framebuffer / renderbuffer
     using PFNGLGENFRAMEBUFFERS = void(APIENTRY*)(GLsizei, GLuint*);
     using PFNGLBINDFRAMEBUFFER = void(APIENTRY*)(GLenum, GLuint);
@@ -210,6 +216,9 @@ struct GlProc {
     PFNGLDISABLEVERTEXATTRIBARRAY disableVertexAttribArray = nullptr;
     PFNGLVERTEXATTRIBPOINTER vertexAttribPointer = nullptr;
     PFNGLVERTEXATTRIBIPOINTER vertexAttribIPointer = nullptr;
+    PFNGLVERTEXATTRIBDIVISOR vertexAttribDivisor = nullptr;
+    PFNGLDRAWELEMENTSINSTANCED drawElementsInstanced = nullptr;
+    PFNGLDRAWARRAYSINSTANCED drawArraysInstanced = nullptr;
     PFNGLGENFRAMEBUFFERS genFramebuffers = nullptr;
     PFNGLBINDFRAMEBUFFER bindFramebuffer = nullptr;
     PFNGLFRAMEBUFFERTEXTURE2D framebufferTexture2D = nullptr;
@@ -247,6 +256,10 @@ public:
 
     bool valid() const { return hglrc_ != nullptr; }
     const std::string& error() const { return error_; }
+    int contextMajor() const { return major_; }
+    int contextMinor() const { return minor_; }
+    // 4.3+ 才支持 std430 SSBO;否则位姿用 instanced 顶点属性上传。
+    bool supportsSsbo() const { return major_ > 4 || (major_ == 4 && minor_ >= 3); }
     bool makeCurrent();
     void doneCurrent();
 
@@ -255,7 +268,9 @@ public:
 private:
     HWND hwnd_ = nullptr;
     HDC hdc_ = nullptr;
-    HGLRC hglrc_ = nullptr; // 3.3 core 上下文
+    HGLRC hglrc_ = nullptr; // 4.3 或 3.3 core 上下文
+    int major_ = 0;
+    int minor_ = 0;
     std::string error_;
 };
 

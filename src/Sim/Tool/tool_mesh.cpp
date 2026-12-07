@@ -2,6 +2,8 @@
 
 #include "Sim/Common/mat4.h" // kPi
 
+#include <algorithm>
+
 #include <cmath>
 
 namespace camx::sim {
@@ -58,6 +60,26 @@ ToolMesh revolveProfile(const ToolProfile& profile, int angularSubdiv, int arcSu
 
     out.bounds = out.mesh.boundingBox();
     return out;
+}
+
+ToolMesh revolveProfileWithTolerance(const ToolProfile& profile, double chordTolerance) {
+    // 母线最大半径 → 方位离散;每段圆弧按自身半径与张角 → 母线离散。
+    double maxR = 0.0;
+    int arcSubdiv = 8;
+    for (const ProfileSegment& s : profile.segments) {
+        if (s.type == ProfileSegmentType::Line) {
+            maxR = std::max({maxR, s.r0, s.r1});
+        } else {
+            maxR = std::max({maxR, s.centerR + std::fabs(s.radius)});
+            const double span = std::fabs(s.endAngle - s.startAngle);
+            arcSubdiv = std::max(
+                arcSubdiv,
+                samplesForChord(std::fabs(s.radius), span, chordTolerance, 4, 128) - 1);
+        }
+    }
+    const int angular =
+        samplesForChord(maxR, 2.0 * kPi, chordTolerance, 24, 256);
+    return revolveProfile(profile, angular, arcSubdiv);
 }
 
 } // namespace camx::sim

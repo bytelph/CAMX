@@ -21,4 +21,8 @@ struct ToolMesh {
 // 绕 +Z 回转母线。angularSubdiv = 回转等分数;arcSubdiv = 圆弧段采样数。
 ToolMesh revolveProfile(const ToolProfile& profile, int angularSubdiv, int arcSubdiv);
 
+// 按弦高容差(mm)自动确定方位 / 圆弧离散:球头、圆角等圆弧部分的偏差不超过
+// chordTolerance。用于显示与 CPU 离散采样,避免固定 32/8 带来的棱面。
+ToolMesh revolveProfileWithTolerance(const ToolProfile& profile, double chordTolerance);
+
 } // namespace camx::sim

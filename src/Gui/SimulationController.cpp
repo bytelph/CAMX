@@ -1,391 +1,1169 @@
 #include "Gui/SimulationController.h"
 
-#include "Gui/SimulationEngine.h"
+#include "Gui/GraphicsViewport.h"
 
-#include "Sim/rotary.h"  // rotaryToDirection(五轴刀轴姿态)
+#include "Sim/Chunk/async_chunk_builder.h"
+#include "Sim/Chunk/chunk_manager.h"
+#include "Sim/Chunk/chunk_mapping.h"
+#include "Sim/Chunk/chunk_snapshot.h"
+#include "Sim/Common/dexel_axis.h"
+#include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Demo/three_axis_demo.h"
+#include "Sim/Dexel/dexel_grid.h"
+#include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Sweep/swept_volume_builder.h"
+#include "Sim/Tool/tool_factory.h"
+#include "Sim/Tool/tool_mesh.h"
+
+#include <QTimer>
 
 #include <algorithm>
-#include <cstdint>
+#include <cmath>
+#include <cstddef>
+#include <exception>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
+using namespace camx::sim;
+
+constexpr int kSegments = 60;
+constexpr int kThreeAxisSegmentsPerLine = 10;
+constexpr int kThreeAxisSegments = 2 * kThreeAxisSegmentsPerLine;
+constexpr int kBallHoleSegments = 12;
+constexpr double kChunkSize = 10.0; // mm
 constexpr double kPi = 3.14159265358979323846;
 
-// 停驻态高模分辨率:停驻时窄带叶子细分为 kDisplaySubdivN³ 微体素(播放中不用,保持粗模流畅)。
-// S 件 maxDepth=9(体素 0.39mm)→ 2 细分后微体素 0.195mm;再高会令 brick 数指数级膨胀(OOM/卡顿)。
-constexpr int kDisplaySubdivN = 2;
+// 五轴 S 件演示的毛坯尺寸(mm)。
+constexpr RectangularStockSpec kSStock{200.0, 80.0, 40.0};
 
-// 播放中的网格上传节流:worker 每步发布一帧,但布尔/MC 变快后帧率可能远超视口需要,
-// 这里把视口上传压到 ~30fps 上限(GUI 线程只做节流上传,不阻塞);单步/停驻/seek 不节流。
-constexpr auto kUploadInterval = std::chrono::milliseconds(33);
-
-using camx::sim::Instruction;
-using camx::sim::InstructionType;
-using camx::sim::TriMesh;
-using camx::sim::Vec3;
-using camx::sim::rotaryToDirection;
-
-// 立方体毛坯(mn 角 → mx 角),12 个三角形,绕向与 benchmark 一致。
-TriMesh makeBox(const Vec3& mn, const Vec3& mx) {
-    TriMesh m;
-    for (int i = 0; i < 8; ++i)
-        m.vertices.push_back({(i & 1) ? mx.x : mn.x, (i & 2) ? mx.y : mn.y,
-                              (i & 4) ? mx.z : mn.z});
-    auto face = [&](int a, int b, int c, int d) {
-        m.triangles.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
-        m.triangles.push_back({uint32_t(a), uint32_t(c), uint32_t(d)});
-    };
-    face(0, 1, 3, 2);  // z=mn
-    face(4, 6, 7, 5);  // z=mx
-    face(0, 4, 5, 1);  // y=mn
-    face(2, 3, 7, 6);  // y=mx
-    face(0, 2, 6, 4);  // x=mn
-    face(1, 5, 7, 3);  // x=mx
-    return m;
-}
-
-// 五轴刀路:Φ6 球头刀沿 +X 斜置(B 摆角 0→40°)铣一条斜槽(毛坯 116×102×46,切深到 z=40)。
-// 与 benchmark 的 make5AxisSweep(60, 40.0) 一致:刀轴在每段内按式 3-20(LERP)插值。
-std::vector<Instruction> make5AxisProgram() {
-    const double x0 = 10.0, x1 = 106.0;
-    const double y = 51.0;
-    const double zcut = 40.0;
-    const double tiltMax = 40.0 * kPi / 180.0;
-    const Vec3 dir0 = rotaryToDirection(0.0, 0.0, 0.0);  // +Z
-
-    std::vector<Instruction> prog;
-    prog.push_back({InstructionType::ChangeTool, {}, 0.0, 0});
-    prog.push_back({InstructionType::RapidMove, {{x0, y, 50.0}, dir0}, 0.0, -1});
-    prog.push_back({InstructionType::LinearInterp, {{x0, y, zcut}, dir0}, 0.0, -1});
-
-    const int nSeg = 60;
-    for (int i = 1; i <= nSeg; ++i) {
-        const double t = double(i) / double(nSeg);
-        const double x = x0 + (x1 - x0) * t;
-        const double b = tiltMax * t;
-        const Vec3 dir = rotaryToDirection(0.0, b, 0.0);
-        prog.push_back({InstructionType::LinearInterp, {{x, y, zcut}, dir}, 0.0, -1});
-    }
-
-    prog.push_back({InstructionType::RapidMove, {{x1, y, 50.0}, dir0}, 0.0, -1});
-    return prog;
-}
-
-// 经典 S 试件(S 件)五轴刀路:Φ6 球头刀沿 S 形中心线(一个完整正弦周期)铣曲面槽,
-// 刀轴随曲线斜率连续摆动(A 绕 X / B 绕 Y 各 ±20°)。毛坯 200x80x40,槽底 z=35。
-// 与 benchmark 的 make5AxisS(60) 一致,但为 GUI 流畅性用 maxDepth=7(体素 1.56mm)。
-std::vector<Instruction> makeSProgram() {
+// 真五轴 S 件中心线(一个完整正弦周期):刀尖沿 S 曲线,刀轴随斜率连续摆动。
+std::vector<ToolPose> makeSPoses(int segments) {
     const double x0 = 20.0, x1 = 180.0;
+    const double yCenter = 40.0, amp = 18.0;
+    const double zCut = 35.0;
     const double L = x1 - x0;
-    const double Yc = 40.0, Amp = 18.0;
-    const double zcut = 35.0;                       // 槽底(毛坯顶面 40)
-    const double k = 2.0 * kPi / L;                 // 一个完整 S
-    const Vec3 dir0 = rotaryToDirection(0.0, 0.0, 0.0);  // +Z
+    const double k = 2.0 * kPi / L;
 
-    std::vector<Instruction> prog;
-    prog.push_back({InstructionType::ChangeTool, {}, 0.0, 0});
-    prog.push_back({InstructionType::RapidMove, {{x0, Yc, 46.0}, dir0}, 0.0, -1});
-    prog.push_back({InstructionType::LinearInterp, {{x0, Yc, zcut}, dir0}, 0.0, -1});
-
-    const int nSeg = 60;
-    for (int i = 1; i <= nSeg; ++i) {
-        const double t = double(i) / double(nSeg);
+    std::vector<ToolPose> poses;
+    poses.reserve(static_cast<std::size_t>(segments) + 1);
+    for (int i = 0; i <= segments; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(segments);
         const double x = x0 + L * t;
-        const double y = Yc + Amp * std::sin(k * (x - x0));
-        const double a = -0.35 * std::cos(k * (x - x0));  // A 绕 X(Y 向倾角)
-        const double b =  0.35 * std::sin(k * (x - x0));  // B 绕 Y(X 向倾角)
-        const Vec3 dir = rotaryToDirection(a, b, 0.0);
-        prog.push_back({InstructionType::LinearInterp, {{x, y, zcut}, dir}, 0.0, -1});
+        const double y = yCenter + amp * std::sin(k * (x - x0));
+        const double a = -0.35 * std::cos(k * (x - x0)); // 绕 X 倾角
+        const double b = 0.35 * std::sin(k * (x - x0));  // 绕 Y 倾角
+        const Vec3 dir{std::sin(b) * std::cos(a), -std::sin(a),
+                       std::cos(a) * std::cos(b)};
+        poses.push_back(makeToolPose({x, y, zCut}, dir));
     }
+    return poses;
+}
 
-    prog.push_back({InstructionType::RapidMove, {{x1, Yc, 46.0}, dir0}, 0.0, -1});
-    return prog;
+// 合并所有非空 chunk 的前台网格为一个 TriMesh(世界坐标,索引平移)。
+TriMesh mergeVisible(const std::map<ChunkCoord, ChunkMesh>& visible) {
+    TriMesh out;
+    std::size_t verts = 0, tris = 0;
+    for (const auto& kv : visible) {
+        if (kv.second.empty() || kv.second.indices.size() % 3 != 0) continue;
+        verts += kv.second.vertices.size();
+        tris += kv.second.indices.size() / 3;
+    }
+    out.vertices.reserve(verts);
+    out.triangles.reserve(tris);
+
+    for (const auto& kv : visible) {
+        const ChunkMesh& cm = kv.second;
+        if (cm.empty() || cm.indices.size() % 3 != 0) continue;
+        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+        for (const MeshVertex& v : cm.vertices)
+            out.vertices.push_back(Vec3{v.px, v.py, v.pz});
+        for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
+            out.triangles.push_back({base + cm.indices[k], base + cm.indices[k + 1],
+                                     base + cm.indices[k + 2]});
+        }
+    }
+    return out;
+}
+
+// 指针版合并:回放时避免复制整张 Chunk 网格表(只引用缓存中的网格)。
+TriMesh mergeVisiblePtrs(const std::map<ChunkCoord, const ChunkMesh*>& visible) {
+    TriMesh out;
+    std::size_t verts = 0, tris = 0;
+    for (const auto& kv : visible) {
+        const ChunkMesh* cm = kv.second;
+        if (!cm || cm->empty() || cm->indices.size() % 3 != 0) continue;
+        verts += cm->vertices.size();
+        tris += cm->indices.size() / 3;
+    }
+    out.vertices.reserve(verts);
+    out.triangles.reserve(tris);
+
+    for (const auto& kv : visible) {
+        const ChunkMesh* cm = kv.second;
+        if (!cm || cm->empty() || cm->indices.size() % 3 != 0) continue;
+        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+        for (const MeshVertex& v : cm->vertices)
+            out.vertices.push_back(Vec3{v.px, v.py, v.pz});
+        for (std::size_t k = 0; k + 2 < cm->indices.size(); k += 3) {
+            out.triangles.push_back({base + cm->indices[k], base + cm->indices[k + 1],
+                                     base + cm->indices[k + 2]});
+        }
+    }
+    return out;
+}
+
+// 按三角形质心到刀尖折线的最近段号,给扫掠体每个三角形标注「第几步出现」,
+// 供动画/拖动回放时按帧截取扫掠体前段。
+std::vector<std::uint32_t> sweptTriangleSteps(const TriMesh& mesh,
+                                              const std::vector<ToolPose>& poses,
+                                              std::uint32_t stepOffset)
+{
+    std::vector<std::uint32_t> steps(mesh.triangles.size(), stepOffset + 1);
+    if (poses.size() < 2) return steps;
+
+    auto distSqToSegment = [](const Vec3& p, const Vec3& a, const Vec3& b) {
+        const double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+        const double apx = p.x - a.x, apy = p.y - a.y, apz = p.z - a.z;
+        const double len2 = abx * abx + aby * aby + abz * abz;
+        double t = 0.0;
+        if (len2 > 1e-18) {
+            t = (apx * abx + apy * aby + apz * abz) / len2;
+            t = std::clamp(t, 0.0, 1.0);
+        }
+        const double dx = a.x + abx * t - p.x;
+        const double dy = a.y + aby * t - p.y;
+        const double dz = a.z + abz * t - p.z;
+        return dx * dx + dy * dy + dz * dz;
+    };
+
+    for (std::size_t ti = 0; ti < mesh.triangles.size(); ++ti) {
+        const auto& tri = mesh.triangles[ti];
+        const Vec3& v0 = mesh.vertices[tri[0]];
+        const Vec3& v1 = mesh.vertices[tri[1]];
+        const Vec3& v2 = mesh.vertices[tri[2]];
+        const Vec3 centroid{(v0.x + v1.x + v2.x) / 3.0,
+                            (v0.y + v1.y + v2.y) / 3.0,
+                            (v0.z + v1.z + v2.z) / 3.0};
+
+        double best = 1e300;
+        std::size_t bestSeg = 0;
+        for (std::size_t i = 0; i + 1 < poses.size(); ++i) {
+            const double d = distSqToSegment(centroid, poses[i].tipPosition,
+                                             poses[i + 1].tipPosition);
+            if (d < best) {
+                best = d;
+                bestSeg = i;
+            }
+        }
+        steps[ti] = stepOffset + static_cast<std::uint32_t>(bestSeg + 1);
+    }
+    return steps;
+}
+
+// 把一把刀在一条刀路上的离散扫掠包络追加到 out(用于多刀场景合并显示)。
+void appendSweptEnvelope(TriMesh& out, const TriMesh& toolMesh,
+                         const std::vector<ToolPose>& poses) {
+    out.vertices.reserve(out.vertices.size() + toolMesh.vertices.size() * poses.size());
+    out.triangles.reserve(out.triangles.size() +
+                          toolMesh.triangles.size() * poses.size());
+    for (const ToolPose& pose : poses) {
+        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+        for (const Vec3& v : toolMesh.vertices)
+            out.vertices.push_back(pose.toolToWorld.transformPoint(v));
+        for (const auto& t : toolMesh.triangles)
+            out.triangles.push_back({base + t[0], base + t[1], base + t[2]});
+    }
+}
+
+void appendMesh(TriMesh& out, const TriMesh& in) {
+    const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+    out.vertices.insert(out.vertices.end(), in.vertices.begin(), in.vertices.end());
+    out.triangles.reserve(out.triangles.size() + in.triangles.size());
+    for (const auto& t : in.triangles) {
+        out.triangles.push_back({base + t[0], base + t[1], base + t[2]});
+    }
+}
+
+// 连续扫掠网格;构建失败时回退 61 个控制位姿的离散刀具拼接。
+TriMesh makeSweptEnvelope(const ToolProfile& profile, const ToolMesh& tool, double chordTol,
+                          const std::vector<ToolPose>& poses) {
+    SweptVolumeConfig cfg;
+    cfg.ringsPerSegment = 8;
+    cfg.angularSubdiv = 48;
+    cfg.chordTolerance = chordTol;
+    const SweptVolumeMesh sv = SweptVolumeBuilder(cfg).build(profile, poses);
+    if (!sv.fallbackRecommended && !sv.mesh.triangles.empty()) return sv.mesh;
+
+    TriMesh out;
+    appendSweptEnvelope(out, tool.mesh, poses);
+    return out;
 }
 
 } // namespace
 
-SimulationController::SimulationController(QObject* parent)
-    : QObject(parent)
+SimulationController::SimulationController(QObject* parent) : QObject(parent)
 {
+    m_tickTimer = new QTimer(this);
+    m_tickTimer->setInterval(200);
+    connect(m_tickTimer, &QTimer::timeout, this, &SimulationController::updateTiming);
 }
 
 SimulationController::~SimulationController()
 {
-    shutdownEngine();
+    m_cancel.store(true);
+    if (m_thread.joinable()) m_thread.join();
 }
 
 void SimulationController::setViewport(GraphicsViewport* viewport)
 {
-    if (m_viewport == viewport)
-        return;
+    if (m_viewport == viewport) return;
     m_viewport = viewport;
     emit viewportChanged();
 }
 
-void SimulationController::setStatus(const QString& s)
+void SimulationController::setStatus(const QString& text)
 {
-    if (m_status == s)
-        return;
-    m_status = s;
+    if (m_status == text) return;
+    m_status = text;
     emit statusChanged();
 }
 
-void SimulationController::setPlaySubdivide(bool on)
+void SimulationController::startTiming()
 {
-    if (m_playSubdivide == on)
-        return;
-    m_playSubdivide = on;
-    // 直接 atomic 写引擎,worker 播放循环逐段读取,无需排队即可在播放途中切换。
-    if (m_engine)
-        m_engine->setPlaySubdivide(on);
-    emit playSubdivideChanged();
+    m_clock.start();
+    m_elapsedSeconds = 0.0;
+    m_remainingSeconds = -1.0;
+    emit elapsedSecondsChanged();
+    emit remainingSecondsChanged();
+    m_tickTimer->start();
 }
 
-const camx::sim::Tool& SimulationController::activeTool() const
+void SimulationController::finishTiming()
 {
-    // 演示/单刀场景:所有切削段用同一把刀。真实多刀场景后续按 cuts[i].tool 逐段取。
-    return m_cuts.front().tool;
+    m_tickTimer->stop();
+    if (m_clock.isValid())
+        m_elapsedSeconds = static_cast<qreal>(m_clock.elapsed()) / 1000.0;
+    m_remainingSeconds = -1.0;
+    emit elapsedSecondsChanged();
+    emit remainingSecondsChanged();
 }
 
-void SimulationController::setup()
+void SimulationController::updateTiming()
 {
-    using namespace camx::sim;
-    SimOptions opt;
-    // 五轴演示:116×102×46 毛坯 + Φ6 球头刀(FL10),刀轴 B 摆角 0→40° 沿 +X 铣斜槽。
-    // 低分辨率 maxDepth=6(体素 116/64≈1.81mm)保证逐段「布尔 + marching cubes 重建」流畅。
-    // 刀轴插值用式 3-20 LERP(slerpDirections=false,论文默认)。
-    opt.maxDepth = 6;
-    opt.stepSize = 0.5;
-    opt.subdivN = 0;
-    opt.slerpDirections = false;
-    setupScenario(makeBox({0, 0, 0}, {116, 102, 46}),
-                  {makeTool(6.0, 3.0, 0.0, 10.0, 20.0)},
-                  make5AxisProgram(), opt);
-}
+    if (!m_clock.isValid()) return;
 
-void SimulationController::setupS()
-{
-    using namespace camx::sim;
-    SimOptions opt;
-    // 经典 S 试件五轴演示:200x80x40 毛坯 + Φ6 球头刀,沿 S 形中心线铣曲面槽,
-    // 刀轴 A/B 连续摆动(±20°)。maxDepth=9(体素 200/512≈0.39mm,幂次级最接近 0.5mm)
-    // 提分辨率以放大布尔/MC 负载,便于观察 CPU/GPU 占用(代价是逐段播放变慢)。
-    opt.maxDepth = 9;
-    opt.stepSize = 0.5;
-    opt.subdivN = 0;
-    opt.slerpDirections = false;
-    setupScenario(makeBox({0, 0, 0}, {200, 80, 40}),
-                  {makeTool(6.0, 3.0, 0.0, 10.0, 20.0)},
-                  makeSProgram(), opt);
-}
-
-bool SimulationController::setupScenario(const camx::sim::TriMesh& stock,
-                                         const std::vector<camx::sim::Tool>& tools,
-                                         const std::vector<camx::sim::Instruction>& program,
-                                         const camx::sim::SimOptions& opt)
-{
-    return initializeSimulation(stock, tools, program, opt);
-}
-
-bool SimulationController::initializeSimulation(const camx::sim::TriMesh& stock,
-                                                const std::vector<camx::sim::Tool>& tools,
-                                                const std::vector<camx::sim::Instruction>& program,
-                                                const camx::sim::SimOptions& opt)
-{
-    if (!m_viewport) {
-        setStatus(QStringLiteral("未绑定视口"));
-        m_ready = false;
-        emit readyChanged();
-        return false;
+    const qreal elapsed = static_cast<qreal>(m_clock.elapsed()) / 1000.0;
+    if (!qFuzzyCompare(elapsed + 1.0, m_elapsedSeconds + 1.0)) {
+        m_elapsedSeconds = elapsed;
+        emit elapsedSecondsChanged();
     }
 
-    m_stock = stock;
-    m_tools = tools;
-    m_program = program;
-    m_opt = opt;
+    // 进度过小时直线外推会剧烈跳动,2% 以上才给出估算。
+    qreal remaining = -1.0;
+    if (m_running && m_progress >= 0.02 && m_progress < 1.0)
+        remaining = elapsed * (1.0 - m_progress) / m_progress;
 
-    m_cuts = camx::sim::buildCutPath(m_tools, m_program, m_opt);
-    m_totalSteps = int(m_cuts.size());
-    if (m_totalSteps == 0) {
-        m_ready = false;
-        setStatus(QStringLiteral("刀路无切削段"));
-        emit totalStepsChanged();
-        emit readyChanged();
-        return false;
+    const bool wasKnown = m_remainingSeconds >= 0.0;
+    const bool isKnown = remaining >= 0.0;
+    if (wasKnown != isKnown ||
+        (isKnown && !qFuzzyCompare(remaining + 1.0, m_remainingSeconds + 1.0))) {
+        m_remainingSeconds = remaining;
+        emit remainingSecondsChanged();
     }
+}
 
-    // 重建 setup 场景前先停掉旧 worker(worker 独占八叉树,不能跨场景复用)。
-    shutdownEngine();
+void SimulationController::setDexelStep(qreal step)
+{
+    const qreal clamped = std::clamp(step, qreal(0.1), qreal(5.0));
+    if (qFuzzyCompare(m_dexelStep, clamped)) return;
+    m_dexelStep = clamped;
+    emit dexelStepChanged();
+}
 
-    // 初始化八叉树(GUI 线程一次性,~50ms),然后移交给 worker 线程独占。
-    camx::sim::OctreeStock octree;
-    octree.initialize(m_stock, m_opt.maxDepth, m_opt.errorK);
+void SimulationController::setFinalOnly(bool on)
+{
+    if (m_finalOnly == on) return;
+    m_finalOnly = on;
+    emit finalOnlyChanged();
+}
 
+void SimulationController::setShowSweptVolume(bool on)
+{
+    if (m_showSweptVolume == on) return;
+    m_showSweptVolume = on;
+    if (on)
+        updateSweptForStep(m_displayStep);
+    else if (m_viewport)
+        m_viewport->simulationClearSweptVolume();
+    emit showSweptVolumeChanged();
+}
+
+void SimulationController::runS()
+{
+    startScenario(Scenario::FiveAxisS);
+}
+
+void SimulationController::run3AxisDemo()
+{
+    startScenario(Scenario::ThreeAxisTwoLines);
+}
+
+void SimulationController::runBallHoleDemo()
+{
+    startScenario(Scenario::BallHole);
+}
+
+void SimulationController::startScenario(Scenario scenario)
+{
+    if (m_running) return;
+    if (m_thread.joinable()) m_thread.join();
+
+    m_cancel.store(false);
+    m_running = true;
     m_currentStep = 0;
-    m_playing = false;
-    m_pendingCommands = 0;
-    m_lastUpload = std::chrono::steady_clock::time_point{};  // epoch → 首帧必上传
-
-    m_engine = new SimulationEngine();
-    m_engine->handoff(m_stock, m_cuts, m_opt, std::move(octree), kDisplaySubdivN);
-    m_engine->setPlaySubdivide(m_playSubdivide);  // 重建引擎后恢复「播放中细分」选项状态
-
-    m_workerThread = std::make_unique<QThread>();
-    m_engine->moveToThread(m_workerThread.get());
-    QObject::connect(m_engine, &SimulationEngine::framePublished,
-                     this, &SimulationController::onWorkerFrame, Qt::QueuedConnection);
-    QObject::connect(m_engine, &SimulationEngine::playFinished,
-                     this, &SimulationController::onPlayFinished, Qt::QueuedConnection);
-    QObject::connect(m_engine, &SimulationEngine::commandDone,
-                     this, &SimulationController::onCommandDone, Qt::QueuedConnection);
-    QObject::connect(m_workerThread.get(), &QThread::finished,
-                     m_engine, &QObject::deleteLater);
-    m_workerThread->start();
-
-    // 初始帧:显示毛坯 + 刀具置于首个切削段起点。
-    m_viewport->simulationBegin(activeTool(), m_stock);
-    m_viewport->simulationMoveTool(m_cuts.front().from);
-
-    m_ready = true;
-    setStatus(QStringLiteral("就绪：%1 个切削段").arg(m_totalSteps));
-    emit totalStepsChanged();
+    m_progress = 0.0;
+    const bool threeAxis = scenario == Scenario::ThreeAxisTwoLines;
+    const bool ballHole = scenario == Scenario::BallHole;
+    m_totalSteps = threeAxis ? kThreeAxisSegments : (ballHole ? kBallHoleSegments : kSegments);
+    startTiming();
+    emit runningChanged();
     emit currentStepChanged();
-    emit playingChanged();
-    emit readyChanged();
-    return true;
-}
+    emit progressChanged();
+    emit totalStepsChanged();
+    setStatus(threeAxis   ? QStringLiteral("准备 3 轴双刀仿真…")
+              : ballHole ? QStringLiteral("准备球头刀竖直下刀仿真…")
+                         : QStringLiteral("准备五轴 S 件仿真…"));
+    m_sweptMesh.reset();
+    m_sweptTriangleSteps.reset();
+    // 新一轮仿真:丢弃上一轮的回放缓存。
+    m_seeking = false;
+    m_displayStep = 0;
+    m_timelineReady = false;
+    m_scrubBaseline.reset();
+    m_scrubFrames.clear();
+    m_seekTool.reset();
+    m_scrubAppliedStep = -1;
+    emit displayStepChanged();
+    emit scrubEnabledChanged();
+    if (m_viewport) m_viewport->simulationClear();
 
-void SimulationController::shutdownEngine()
-{
-    if (!m_workerThread)
-        return;
-    if (m_engine)
-        m_engine->requestStop();   // 打断可能仍在跑的播放循环
-    m_workerThread->quit();
-    m_workerThread->wait();        // 等 worker 事件循环退出;engine 由 finished→deleteLater 删除
-    m_engine = nullptr;
-    m_workerThread.reset();
-}
-
-void SimulationController::play()
-{
-    if (!m_ready) {
-        setup();
-        if (!m_ready)
-            return;
-    }
-    if (m_playing || m_pendingCommands > 0)
-        return;   // 已有命令在飞(含上一轮播放收尾),防重入竞态
-
-    m_playing = true;
-    emit playingChanged();
-    setStatus(QStringLiteral("播放中"));
-    ++m_pendingCommands;
-    m_engine->startPlay();   // 复位停止标志(直接 atomic,免排队)
-    QMetaObject::invokeMethod(m_engine, "cmdPlay", Qt::QueuedConnection);
+    const std::uint64_t gen = ++m_generation;
+    const double step = static_cast<double>(m_dexelStep);
+    const bool finalOnly = m_finalOnly;
+    m_thread = std::thread([this, gen, step, finalOnly, scenario] {
+        if (scenario == Scenario::ThreeAxisTwoLines)
+            this->runWorker3Axis(gen, step, finalOnly);
+        else if (scenario == Scenario::BallHole)
+            this->runWorkerBallHole(gen, step, finalOnly);
+        else
+            this->runWorkerS(gen, step, finalOnly);
+    });
 }
 
 void SimulationController::pause()
 {
-    if (!m_playing)
-        return;
-    m_playing = false;
-    emit playingChanged();
-    setStatus(QStringLiteral("已暂停"));
-    m_engine->requestStop();  // 打断播放循环(直接 atomic,免排队,否则排队命令会死锁)
-    ++m_pendingCommands;
-    QMetaObject::invokeMethod(m_engine, "cmdShowFine", Qt::QueuedConnection);  // 停驻高模
-}
-
-void SimulationController::stepForward()
-{
-    if (!m_ready) {
-        setup();
-        if (!m_ready)
-            return;
-    }
-    m_playing = false;
-    emit playingChanged();
-    m_engine->requestStop();  // 若正在播放,先打断
-    ++m_pendingCommands;
-    QMetaObject::invokeMethod(m_engine, "cmdStep", Qt::QueuedConnection, Q_ARG(int, 1));
-}
-
-void SimulationController::stepBackward()
-{
-    if (!m_ready)
-        return;
-    m_playing = false;
-    emit playingChanged();
-    m_engine->requestStop();
-    ++m_pendingCommands;
-    QMetaObject::invokeMethod(m_engine, "cmdStep", Qt::QueuedConnection, Q_ARG(int, -1));
+    if (!m_running) return;
+    m_cancel.store(true);
+    setStatus(QStringLiteral("暂停中…（当前运动段结束后停止）"));
 }
 
 void SimulationController::reset()
 {
-    m_playing = false;
-    emit playingChanged();
-    if (!m_ready)
-        return;
-    m_engine->requestStop();
-    ++m_pendingCommands;
-    QMetaObject::invokeMethod(m_engine, "cmdReset", Qt::QueuedConnection);
-    setStatus(QStringLiteral("已重置"));
+    m_cancel.store(true);
+    if (m_thread.joinable()) m_thread.join();
+    ++m_generation; // 丢弃任何仍在队列中的旧帧/状态
+
+    m_cancel.store(false);
+    m_running = false;
+    m_currentStep = 0;
+    m_progress = 0.0;
+    m_tickTimer->stop();
+    m_clock.invalidate();
+    m_elapsedSeconds = 0.0;
+    m_remainingSeconds = -1.0;
+    m_sweptMesh.reset();
+    m_sweptTriangleSteps.reset();
+    m_seeking = false;
+    m_displayStep = 0;
+    m_timelineReady = false;
+    m_scrubBaseline.reset();
+    m_scrubFrames.clear();
+    m_seekTool.reset();
+    m_scrubAppliedStep = -1;
+    setStatus(QString());
+    emit runningChanged();
+    emit currentStepChanged();
+    emit progressChanged();
+    emit elapsedSecondsChanged();
+    emit remainingSecondsChanged();
+    emit displayStepChanged();
+    emit scrubEnabledChanged();
+    if (m_viewport) m_viewport->simulationClear();
 }
 
-void SimulationController::seekTo(int step)
+void SimulationController::postStatus(std::uint64_t generation, const QString& text)
 {
-    if (!m_ready)
-        return;
-    // 进度条拖动会高频触发 onMoved:这里只做粗模快进(布尔重建),不叠加静态细分,
-    // 保持拖动流畅;真正「停驻」后(暂停/单步/播放结束)才显示高模。
-    m_playing = false;
-    emit playingChanged();
-    m_engine->requestStop();
-    ++m_pendingCommands;
-    QMetaObject::invokeMethod(m_engine, "cmdSeekTo", Qt::QueuedConnection, Q_ARG(int, step));
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, text] {
+            if (generation != m_generation.load()) return;
+            this->setStatus(text);
+        },
+        Qt::QueuedConnection);
 }
 
-void SimulationController::onWorkerFrame()
+void SimulationController::postProgress(std::uint64_t generation, int step, int total)
 {
-    if (!m_engine)
-        return;
-    const SimulationEngine::Frame f = m_engine->latestFrame();
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, step, total] {
+            if (generation != m_generation.load()) return;
+            m_currentStep = step;
+            m_totalSteps = total;
+            m_progress = total > 0 ? qreal(step) / qreal(total) : 0.0;
+            // 用户拖动回放后,不再让进度回写显示帧。
+            if (!m_seeking && m_displayStep != step) {
+                m_displayStep = step;
+                emit displayStepChanged();
+            }
+            if (!m_seeking && m_showSweptVolume)
+                updateSweptForStep(m_displayStep);
+            emit currentStepChanged();
+            emit totalStepsChanged();
+            emit progressChanged();
+        },
+        Qt::QueuedConnection);
+}
 
-    if (f.step != m_currentStep) {
-        m_currentStep = f.step;
-        emit currentStepChanged();
+void SimulationController::postFrame(std::uint64_t generation,
+                                     std::shared_ptr<const camx::sim::TriMesh> mesh,
+                                     bool fit)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, mesh = std::move(mesh), fit] {
+            if (generation != m_generation.load()) return;
+            if (!m_viewport || !mesh) return;
+            if (m_seeking) return; // 用户正在拖动回放,忽略实时帧
+            m_scrubAppliedStep = -1; // 实时帧覆盖了画面,下次 seek 必须重建
+            if (fit)
+                m_viewport->simulationBegin(*mesh);
+            else
+                m_viewport->simulationShowWorkpiece(*mesh);
+        },
+        Qt::QueuedConnection);
+}
+
+void SimulationController::postFinished(std::uint64_t generation, bool ok,
+                                        const QString& summary, bool paused)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, ok, summary, paused] {
+            if (generation != m_generation.load()) return;
+            m_running = false;
+            this->finishTiming();
+            emit runningChanged();
+            this->setStatus(summary);
+            if (paused) return;
+            if (ok)
+                emit simulationCompleted(summary);
+            else
+                emit simulationFailed(summary);
+        },
+        Qt::QueuedConnection);
+}
+
+void SimulationController::postToolMesh(
+    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, mesh = std::move(mesh)] {
+            if (generation != m_generation.load() || !m_viewport || !mesh) return;
+            if (m_seeking) return;
+            m_viewport->simulationSetToolMesh(*mesh);
+        },
+        Qt::QueuedConnection);
+}
+
+void SimulationController::postToolPose(std::uint64_t generation,
+                                        const camx::sim::ToolPose& pose)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, pose] {
+            if (generation != m_generation.load() || !m_viewport) return;
+            if (m_seeking) return;
+            m_viewport->simulationShowTool(pose);
+        },
+        Qt::QueuedConnection);
+}
+
+void SimulationController::postSweptVolume(
+    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,
+    std::shared_ptr<const std::vector<std::uint32_t>> triangleSteps)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, mesh = std::move(mesh),
+         triangleSteps = std::move(triangleSteps)] {
+            if (generation != m_generation.load() || !mesh) return;
+            m_sweptMesh = mesh;
+            m_sweptTriangleSteps = triangleSteps;
+            if (m_showSweptVolume)
+                updateSweptForStep(m_displayStep);
+        },
+        Qt::QueuedConnection);
+}
+
+void SimulationController::updateSweptForStep(int step)
+{
+    if (!m_showSweptVolume || !m_viewport) return;
+    if (!m_sweptMesh || !m_sweptTriangleSteps ||
+        m_sweptTriangleSteps->size() != m_sweptMesh->triangles.size()) {
+        // 没有缓存时保持为空;元数据不匹配则退回完整包络,避免画面空白。
+        if (m_sweptMesh && m_viewport)
+            m_viewport->simulationSetSweptVolume(*m_sweptMesh);
+        return;
     }
 
-    if (!m_viewport || !f.mesh)
-        return;
+    const camx::sim::TriMesh& full = *m_sweptMesh;
+    const std::vector<std::uint32_t>& tags = *m_sweptTriangleSteps;
+    const std::uint32_t shown =
+        static_cast<std::uint32_t>(std::max(0, step));
 
-    // 播放中节流上传;单步/停驻/seek 时 m_playing=false,立即上传(最终帧必达)。
-    const auto now = std::chrono::steady_clock::now();
-    const bool throttled = m_playing && (now - m_lastUpload) < kUploadInterval;
-    if (!throttled) {
-        m_viewport->simulationShowWorkpiece(*f.mesh, f.lodCluster);
-        m_viewport->simulationMoveTool(f.pose);
-        m_lastUpload = now;
+    camx::sim::TriMesh partial;
+    partial.vertices = full.vertices;
+    partial.triangles.reserve(full.triangles.size());
+    for (std::size_t i = 0; i < full.triangles.size(); ++i) {
+        if (tags[i] <= shown) partial.triangles.push_back(full.triangles[i]);
+    }
+
+    if (partial.triangles.empty())
+        m_viewport->simulationClearSweptVolume();
+    else
+        m_viewport->simulationSetSweptVolume(partial);
+}
+
+void SimulationController::postTimelineBegin(
+    std::uint64_t generation, std::shared_ptr<const ScrubBaseline> baseline,
+    std::shared_ptr<const ScrubFrame> first)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, baseline = std::move(baseline), first = std::move(first)] {
+            if (generation != m_generation.load() || !baseline || !first) return;
+            m_scrubBaseline = baseline;
+            m_scrubFrames.clear();
+            m_scrubFrames.push_back(*first);
+            m_timelineReady = true;
+            emit scrubEnabledChanged();
+        },
+        Qt::QueuedConnection);
+}
+
+void SimulationController::postTimelineStep(
+    std::uint64_t generation, int step,
+    std::shared_ptr<std::vector<ScrubChangedChunk>> changed,
+    const camx::sim::ToolPose& pose,
+    std::shared_ptr<const camx::sim::TriMesh> toolMesh)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, step, changed = std::move(changed), pose,
+         toolMesh = std::move(toolMesh)] {
+            if (generation != m_generation.load() || !m_timelineReady || !changed) return;
+            // 帧必须严格按 1,2,3… 到达(同一 worker 线程按序投递);乱序则丢弃。
+            if (step <= 0 || static_cast<std::size_t>(step) != m_scrubFrames.size()) return;
+            ScrubFrame f;
+            f.changed = std::move(*changed);
+            f.pose = pose;
+            f.toolMesh = toolMesh;
+            m_scrubFrames.push_back(std::move(f));
+            emit scrubEnabledChanged();
+        },
+        Qt::QueuedConnection);
+}
+
+std::shared_ptr<const SimulationController::ScrubBaseline>
+SimulationController::makeScrubBaseline(
+    const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const
+{
+    auto baseline = std::make_shared<ScrubBaseline>();
+    for (const auto& kv : visible)
+        baseline->emplace(kv.first, std::make_shared<const ChunkMesh>(kv.second));
+    return baseline;
+}
+
+std::shared_ptr<const SimulationController::ScrubFrame>
+SimulationController::makeScrubFrame(
+    const camx::sim::ToolPose& pose,
+    std::shared_ptr<const camx::sim::TriMesh> toolMesh) const
+{
+    auto frame = std::make_shared<ScrubFrame>();
+    frame->pose = pose;
+    frame->toolMesh = std::move(toolMesh);
+    return frame;
+}
+
+void SimulationController::seek(int step)
+{
+    if (!scrubEnabled()) return;
+
+    const int maxStep = static_cast<int>(m_scrubFrames.size()) - 1;
+    const int target = std::clamp(step, 0, maxStep);
+    if (target == m_scrubAppliedStep) return; // 同一帧不重复重建
+
+    // 用户接管画面:后续 worker 实时帧不再覆盖;若仍在运行则请求暂停。
+    m_seeking = true;
+    if (m_running) pause();
+
+    if (target != m_displayStep) {
+        m_displayStep = target;
+        emit displayStepChanged();
+    }
+    applyScrubFrame(target);
+}
+
+void SimulationController::applyScrubFrame(int step)
+{
+    if (!m_timelineReady || !m_scrubBaseline || !m_viewport) return;
+
+    const int maxStep = static_cast<int>(m_scrubFrames.size()) - 1;
+    const int n = std::clamp(step, 0, maxStep);
+
+    // 基线 + 第 1..n 段的变化,得到该帧的可见 Chunk 集合(只存指针,不复制网格)。
+    std::map<ChunkCoord, const ChunkMesh*> visible;
+    for (const auto& kv : *m_scrubBaseline) visible.emplace(kv.first, kv.second.get());
+    for (int i = 1; i <= n; ++i) {
+        for (const ScrubChangedChunk& c : m_scrubFrames[static_cast<std::size_t>(i)].changed)
+            visible[c.coord] = c.mesh.get();
+    }
+
+    const ScrubFrame& frame = m_scrubFrames[static_cast<std::size_t>(n)];
+    // 3 轴双刀场景会换刀:只有刀具模板真的变了才重新上传。
+    if (frame.toolMesh && frame.toolMesh != m_seekTool) {
+        m_viewport->simulationSetToolMesh(*frame.toolMesh);
+        m_seekTool = frame.toolMesh;
+    }
+
+    m_viewport->simulationShowWorkpiece(mergeVisiblePtrs(visible));
+    m_viewport->simulationShowTool(frame.pose);
+    updateSweptForStep(n);
+    m_scrubAppliedStep = n;
+}
+
+void SimulationController::rebuildDirty(
+    const TriDexelModel& model, ChunkManager& chunks,
+    std::map<ChunkCoord, ChunkMesh>& visible,
+    std::vector<ScrubChangedChunk>* changed)
+{
+    const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
+    for (const ChunkRebuildRequest& req : reqs) {
+        // 高分辨率(0.1/0.2 mm)下单个 Chunk 也可能较慢:允许暂停尽快生效。
+        if (m_cancel.load()) return;
+        const ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
+        const ChunkMesh mesh = chunks.rebuild(snap);
+        const PublishResult pr = chunks.publish(req.coord, mesh, snap.sourceVersion);
+        if (pr == PublishResult::Accepted) {
+            visible[req.coord] = mesh;
+            if (changed) {
+                changed->push_back(ScrubChangedChunk{
+                    req.coord, std::make_shared<const ChunkMesh>(mesh)});
+            }
+        }
+        chunks.markUploaded(req.coord, snap.sourceVersion);
     }
 }
 
-void SimulationController::onPlayFinished()
+void SimulationController::rebuildDirtyParallel(
+    const TriDexelModel& model, ChunkManager& chunks,
+    std::map<ChunkCoord, ChunkMesh>& visible)
 {
-    --m_pendingCommands;
-    if (m_playing) {
-        // 自然播完(非手动暂停/单步/seek/reset):停驻高模。
-        m_playing = false;
-        emit playingChanged();
-        setStatus(QStringLiteral("仿真完成"));
-        ++m_pendingCommands;
-        QMetaObject::invokeMethod(m_engine, "cmdShowFine", Qt::QueuedConnection);
+    const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
+    if (reqs.empty()) return;
+
+    const unsigned hc = std::thread::hardware_concurrency();
+    const int workers = static_cast<int>(
+        std::min<unsigned>(8u, std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
+    // 有界队列:细分辨率快照较大,限制在途数量,避免内存按 Chunk 数线性膨胀。
+    const std::size_t pending =
+        std::min<std::size_t>(32, std::max<std::size_t>(1, reqs.size()));
+
+    AsyncChunkBuilder builder(
+        [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+        AsyncChunkConfig{workers, pending});
+
+    std::size_t collected = 0;
+    auto publishOne = [&](ChunkBuildOutput& out) {
+        ++collected;
+        if (!out.ok) {
+            chunks.markFailed(out.coord);
+            return;
+        }
+        const PublishResult pr = chunks.publish(out.coord, out.mesh, out.sourceVersion);
+        if (pr == PublishResult::Accepted) visible[out.coord] = std::move(out.mesh);
+        chunks.markUploaded(out.coord, out.sourceVersion);
+    };
+
+    // 生产者-消费者:快照按需创建,队列满时 submit 阻塞,内存只保留有界在途任务。
+    for (const ChunkRebuildRequest& req : reqs) {
+        if (m_cancel.load()) {
+            builder.stop();
+            return;
+        }
+        if (!builder.submit(chunks.createSnapshot(model, req.coord))) {
+            builder.stop();
+            return;
+        }
+        for (ChunkBuildOutput& out : builder.tryCollect()) publishOne(out);
     }
-    // 手动打断时 m_playing 已 false,对应方法已自行排队后续命令(如 cmdShowFine/cmdStep)。
+    while (collected < reqs.size()) {
+        for (ChunkBuildOutput& out : builder.waitCollect(50)) publishOne(out);
+        if (m_cancel.load()) {
+            builder.stop();
+            return;
+        }
+    }
 }
 
-void SimulationController::onCommandDone()
+void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep,
+                                      bool finalOnly)
 {
-    --m_pendingCommands;
+    try {
+        postStatus(generation, QStringLiteral("准备毛坯（Tri-Dexel %1 mm）…")
+                                   .arg(dexelStep));
+        TriDexelModel model = makeSolidStock(kSStock, dexelStep);
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
+                            GeometryTolerance{});
+
+        std::map<ChunkCoord, ChunkMesh> visible;
+        // 所有 Chunk 先标记为待重建(最终结果模式也必须在结束时重建整个毛坯表面)。
+        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        if (!finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：0/%1 段").arg(kSegments), true);
+                return;
+            }
+        }
+
+        const ToolProfile profile = makeBallEndProfile(6.0, 20.0);
+        const ToolMesh tool = revolveProfileWithTolerance(profile, 0.005);
+        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+        const std::vector<ToolPose> poses = makeSPoses(kSegments);
+
+        // 扫掠包络只与控制位姿有关,构建一次并缓存;开关决定是否显示。
+        const std::shared_ptr<const TriMesh> swept = std::make_shared<const TriMesh>(
+            makeSweptEnvelope(profile, tool, std::clamp(dexelStep / 50.0, 0.002, 0.008),
+                              poses));
+        const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
+            sweptTriangleSteps(*swept, poses, 0));
+
+        if (!finalOnly) {
+            // 刀具模板只上传一次;之后每段只更新位姿。首帧与毛坯一起显示。
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, poses.front());
+            postSweptVolume(generation, swept, sweptSteps);
+            // 回放缓存:第 0 帧 = 未加工的毛坯。
+            postTimelineBegin(generation, makeScrubBaseline(visible),
+                              makeScrubFrame(poses.front(), toolPtr));
+        }
+        postProgress(generation, 0, kSegments);
+
+        MotionSegmentOptions opts;
+        opts.interpolation.maxLinearStep = 1.0;
+        opts.interpolation.maxAngularStep = 0.05;
+        opts.useGpu = true;
+        // 连续扫掠网格精度跟随 Dexel 步长(2–8 μm 弦高)。
+        opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        for (int i = 0; i < kSegments; ++i) {
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段").arg(i).arg(kSegments),
+                             true);
+                return;
+            }
+            postStatus(generation, QStringLiteral("S 件加工中：第 %1/%2 段…")
+                                       .arg(i + 1)
+                                       .arg(kSegments));
+
+            const MotionSegmentResult r =
+                proc.process(model, profile, tool, poses[static_cast<std::size_t>(i)],
+                             poses[static_cast<std::size_t>(i) + 1],
+                             static_cast<std::uint64_t>(i + 1), &chunks);
+            if (r.status != MotionSegmentStatus::Applied) {
+                postFinished(generation, false,
+                             QStringLiteral("第 %1 段失败：%2")
+                                 .arg(i + 1)
+                                 .arg(QString::fromStdString(r.message)),
+                             false);
+                return;
+            }
+
+            if (!finalOnly) {
+                std::vector<ScrubChangedChunk> changed;
+                rebuildDirty(model, chunks, visible, &changed);
+                postFrame(generation,
+                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                postToolPose(generation, poses[static_cast<std::size_t>(i) + 1]);
+                postTimelineStep(
+                    generation, i + 1,
+                    std::make_shared<std::vector<ScrubChangedChunk>>(std::move(changed)),
+                    poses[static_cast<std::size_t>(i) + 1], toolPtr);
+            }
+            postProgress(generation, i + 1, kSegments);
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段")
+                                 .arg(i + 1)
+                                 .arg(kSegments),
+                             true);
+                return;
+            }
+        }
+
+        if (finalOnly) {
+            // 运行期间不刷新中间帧;结束时一次重建全部待更新 Chunk 并显示最终结果。
+            rebuildDirtyParallel(model, chunks, visible);
+            postToolMesh(generation, std::make_shared<const TriMesh>(tool.mesh));
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, poses.back());
+            postSweptVolume(generation, swept, sweptSteps);
+        }
+
+        postFinished(generation, true,
+                     QStringLiteral("S 件仿真完成：%1 段，最终版本 v%2")
+                         .arg(kSegments)
+                         .arg(static_cast<qulonglong>(model.version)),
+                     false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
+}
+
+void SimulationController::runWorker3Axis(std::uint64_t generation, double dexelStep,
+                                          bool finalOnly)
+{
+    try {
+        postStatus(generation, QStringLiteral("准备毛坯（Tri-Dexel %1 mm）…")
+                                   .arg(dexelStep));
+
+        ThreeAxisTwoLineDemo demo =
+            buildThreeAxisTwoLineDemo(dexelStep, kThreeAxisSegmentsPerLine);
+        TriDexelModel& model = demo.stock;
+
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible;
+        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        if (!finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：0/%1 段").arg(kThreeAxisSegments),
+                             true);
+                return;
+            }
+        }
+
+        const ToolMesh flatTool = revolveProfileWithTolerance(demo.flatOp.profile, 0.005);
+        const ToolMesh ballTool = revolveProfileWithTolerance(demo.ballOp.profile, 0.005);
+        const auto flatToolPtr = std::make_shared<const TriMesh>(flatTool.mesh);
+        const auto ballToolPtr = std::make_shared<const TriMesh>(ballTool.mesh);
+
+        // 两把刀的扫掠包络合并为一个网格,并记录每个三角形的出现步序(平底刀 1..10,
+        // 球头刀 11..20),供动画/回放按帧截取前段。
+        TriMesh sweptMesh;
+        std::vector<std::uint32_t> sweptStepTags;
+        {
+            SweptVolumeConfig cfg;
+            cfg.ringsPerSegment = 8;
+            cfg.angularSubdiv = 48;
+            SweptVolumeBuilder builder(cfg);
+
+            TriMesh flatMesh;
+            const SweptVolumeMesh flatSwept =
+                builder.build(demo.flatOp.profile, demo.flatOp.poses);
+            if (!flatSwept.fallbackRecommended && !flatSwept.mesh.triangles.empty())
+                flatMesh = flatSwept.mesh;
+            else
+                appendSweptEnvelope(flatMesh, flatTool.mesh, demo.flatOp.poses);
+            const std::vector<std::uint32_t> flatSteps =
+                sweptTriangleSteps(flatMesh, demo.flatOp.poses, 0);
+            appendMesh(sweptMesh, flatMesh);
+            sweptStepTags.insert(sweptStepTags.end(), flatSteps.begin(), flatSteps.end());
+
+            TriMesh ballMesh;
+            const SweptVolumeMesh ballSwept =
+                builder.build(demo.ballOp.profile, demo.ballOp.poses);
+            if (!ballSwept.fallbackRecommended && !ballSwept.mesh.triangles.empty())
+                ballMesh = ballSwept.mesh;
+            else
+                appendSweptEnvelope(ballMesh, ballTool.mesh, demo.ballOp.poses);
+            const std::vector<std::uint32_t> ballSteps = sweptTriangleSteps(
+                ballMesh, demo.ballOp.poses, kThreeAxisSegmentsPerLine);
+            appendMesh(sweptMesh, ballMesh);
+            sweptStepTags.insert(sweptStepTags.end(), ballSteps.begin(), ballSteps.end());
+        }
+        const auto swept = std::make_shared<const TriMesh>(std::move(sweptMesh));
+        const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
+            std::move(sweptStepTags));
+
+        if (!finalOnly) {
+            postToolMesh(generation, flatToolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.flatOp.poses.front());
+            postSweptVolume(generation, swept, sweptSteps);
+            postTimelineBegin(generation, makeScrubBaseline(visible),
+                              makeScrubFrame(demo.flatOp.poses.front(), flatToolPtr));
+        }
+        postProgress(generation, 0, kThreeAxisSegments);
+
+        MotionSegmentOptions opts;
+        opts.interpolation.maxLinearStep = 1.0;
+        opts.interpolation.maxAngularStep = 0.05;
+        opts.useGpu = true;
+        // 连续扫掠网格精度跟随 Dexel 步长(2–8 μm 弦高)。
+        opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        int completed = 0;
+        std::uint64_t segmentId = 0;
+
+        auto runOperation = [&](const DemoOperation& op, const ToolMesh& tool,
+                                const std::shared_ptr<const TriMesh>& toolPtr,
+                                const QString& name, bool switchTool) -> bool {
+            if (!finalOnly && switchTool) {
+                // 换刀:模板网格与首个位姿一起切换,避免球头刀停在上一把刀的位置。
+                postToolMesh(generation, toolPtr);
+                postToolPose(generation, op.poses.front());
+            }
+            for (std::size_t i = 0; i + 1 < op.poses.size(); ++i) {
+                if (m_cancel.load()) {
+                    postFinished(generation, true,
+                                 QStringLiteral("已暂停：%1/%2 段")
+                                     .arg(completed)
+                                     .arg(kThreeAxisSegments),
+                                 true);
+                    return false;
+                }
+                postStatus(generation,
+                           QStringLiteral("3 轴双刀：%1 第 %2/%3 段…")
+                               .arg(name)
+                               .arg(completed + 1)
+                               .arg(kThreeAxisSegments));
+
+                const MotionSegmentResult r =
+                    proc.process(model, op.profile, tool, op.poses[i], op.poses[i + 1],
+                                 ++segmentId, &chunks);
+                if (r.status != MotionSegmentStatus::Applied) {
+                    postFinished(generation, false,
+                                 QStringLiteral("%1 第 %2 段失败：%3")
+                                     .arg(name)
+                                     .arg(i + 1)
+                                     .arg(QString::fromStdString(r.message)),
+                                 false);
+                    return false;
+                }
+
+                ++completed;
+                if (!finalOnly) {
+                    std::vector<ScrubChangedChunk> changed;
+                    rebuildDirty(model, chunks, visible, &changed);
+                    postFrame(generation,
+                              std::make_shared<const TriMesh>(mergeVisible(visible)),
+                              false);
+                    postToolPose(generation, op.poses[i + 1]);
+                    postTimelineStep(
+                        generation, completed,
+                        std::make_shared<std::vector<ScrubChangedChunk>>(std::move(changed)),
+                        op.poses[i + 1], toolPtr);
+                }
+                postProgress(generation, completed, kThreeAxisSegments);
+                if (m_cancel.load()) {
+                    postFinished(generation, true,
+                                 QStringLiteral("已暂停：%1/%2 段")
+                                     .arg(completed)
+                                     .arg(kThreeAxisSegments),
+                                 true);
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        if (!runOperation(demo.flatOp, flatTool, flatToolPtr, QStringLiteral("平底刀"), false))
+            return;
+        if (!runOperation(demo.ballOp, ballTool, ballToolPtr, QStringLiteral("球头刀"), true))
+            return;
+
+        if (finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            postToolMesh(generation, ballToolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.ballOp.poses.back());
+            postSweptVolume(generation, swept, sweptSteps);
+        }
+
+        postFinished(generation, true,
+                     QStringLiteral("3 轴双刀仿真完成：平底刀/球头刀各 1 条直线槽，"
+                                    "%1 段，最终版本 v%2")
+                         .arg(kThreeAxisSegments)
+                         .arg(static_cast<qulonglong>(model.version)),
+                     false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
+}
+
+void SimulationController::runWorkerBallHole(std::uint64_t generation, double dexelStep,
+                                             bool finalOnly)
+{
+    try {
+        postStatus(generation,
+                   QStringLiteral("准备毛坯（Tri-Dexel %1 mm）…").arg(dexelStep));
+
+        BallHoleDemo demo =
+            buildBallHoleDemo(dexelStep, kBallHoleSegments);
+        TriDexelModel& model = demo.stock;
+
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible;
+        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        if (!finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：0/%1 段").arg(kBallHoleSegments), true);
+                return;
+            }
+        }
+
+        const ToolMesh tool =
+            revolveProfileWithTolerance(demo.op.profile, 0.005);
+        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+
+        // 连续扫掠体:螺旋轨迹用高斯映射连续包络,避免离散位姿残留。
+        TriMesh sweptMesh;
+        {
+            SweptVolumeConfig cfg;
+            cfg.ringsPerSegment = 8;
+            cfg.angularSubdiv = 48;
+            cfg.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+            const SweptVolumeMesh swept =
+                SweptVolumeBuilder(cfg).build(demo.op.profile, demo.op.poses);
+            if (!swept.fallbackRecommended && !swept.mesh.triangles.empty())
+                appendMesh(sweptMesh, swept.mesh);
+            else
+                appendSweptEnvelope(sweptMesh, tool.mesh, demo.op.poses);
+        }
+        const auto swept = std::make_shared<const TriMesh>(std::move(sweptMesh));
+        const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
+            sweptTriangleSteps(*swept, demo.op.poses, 0));
+
+        if (!finalOnly) {
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.op.poses.front());
+            postSweptVolume(generation, swept, sweptSteps);
+            postTimelineBegin(generation, makeScrubBaseline(visible),
+                              makeScrubFrame(demo.op.poses.front(), toolPtr));
+        }
+        postProgress(generation, 0, kBallHoleSegments);
+
+        MotionSegmentOptions opts;
+        opts.interpolation.maxLinearStep = 0.5;
+        opts.interpolation.maxAngularStep = 0.05;
+        opts.useGpu = true;
+        opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        int completed = 0;
+        std::uint64_t segmentId = 0;
+        for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段")
+                                 .arg(completed)
+                                 .arg(kBallHoleSegments),
+                             true);
+                return;
+            }
+            postStatus(generation,
+                       QStringLiteral("球头刀竖直下刀：第 %1/%2 段…")
+                           .arg(completed + 1)
+                           .arg(kBallHoleSegments));
+
+            const MotionSegmentResult r =
+                proc.process(model, demo.op.profile, tool, demo.op.poses[i],
+                             demo.op.poses[i + 1], ++segmentId, &chunks);
+            if (r.status != MotionSegmentStatus::Applied) {
+                postFinished(generation, false,
+                             QStringLiteral("第 %1 段失败：%2")
+                                 .arg(i + 1)
+                                 .arg(QString::fromStdString(r.message)),
+                             false);
+                return;
+            }
+
+            ++completed;
+            if (!finalOnly) {
+                std::vector<ScrubChangedChunk> changed;
+                rebuildDirty(model, chunks, visible, &changed);
+                postFrame(generation,
+                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                postToolPose(generation, demo.op.poses[i + 1]);
+                postTimelineStep(
+                    generation, completed,
+                    std::make_shared<std::vector<ScrubChangedChunk>>(std::move(changed)),
+                    demo.op.poses[i + 1], toolPtr);
+            }
+            postProgress(generation, completed, kBallHoleSegments);
+        }
+
+        if (finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.op.poses.back());
+            postSweptVolume(generation, swept, sweptSteps);
+        }
+
+        postFinished(generation, true,
+                     QStringLiteral("球头刀竖直下刀完成：x=20、y=20 固定，刀尖 z 18→14，"
+                                    "%1 段，最终版本 v%2")
+                         .arg(kBallHoleSegments)
+                         .arg(static_cast<qulonglong>(model.version)),
+                     false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
 }

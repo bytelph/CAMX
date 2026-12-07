@@ -50,6 +50,11 @@ inline void axisDepthExtent(const DexelGrid& grid, double& dMin, double& dMax) {
 // fullDepthMin/fullDepthMax:该方向整个网格的材料深度范围(用于空区间射线的保守回退)。
 inline Aabb changedRayWorldAabb(const ChangedDexelRay& ray, const DexelGrid& grid,
                                 double fullDepthMin, double fullDepthMax) {
+    // 布尔差已给出「实际移除材料」的世界 AABB:直接使用,避免用剩余材料范围漏掉
+    // 被切除区域(尤其整条射线被切空 / 角部切除)。
+    if (!ray.changedBounds.empty()) {
+        return ray.changedBounds;
+    }
     const AxisProjection pr = axisProjection(ray.axis);
     const double u = grid.uMin + static_cast<double>(ray.u) * grid.du;
     const double v = grid.vMin + static_cast<double>(ray.v) * grid.dv;

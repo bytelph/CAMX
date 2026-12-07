@@ -1,6 +1,7 @@
 #include "Sim/Surface/dexel_surface_reconstructor.h"
 
 #include "Sim/Common/dexel_axis.h"
+#include "Sim/Surface/prism_overlap_resolver.h"
 #include "Sim/Sweep/dexel_projection.h"
 
 #include <algorithm>
@@ -33,9 +34,7 @@ Vec3 unproject(double u, double v, double depth, const AxisProjection& pr) {
 }
 
 // 一个待焊接的 cap 面片(三个世界坐标顶点;法向在焊接后按绕向重算)。
-struct RawTri {
-    Vec3 a, b, c;
-};
+using RawTri = PrismTriangle;
 
 // 单个单元格四角区间按「顶(end)」或「底(begin)」端点深度聚类,生成 cap 面片。
 //
@@ -108,8 +107,9 @@ struct AxisPatch {
 
 // 单方向:生成全部 cap 面片,并按法线可靠性筛选(|dot(n, dir)| >= cosThreshold)。
 // 面片法向与采样方向近似垂直(坡度大 / 竖直边缘)时丢弃,由其余两向互补(§9.5)。
+// clipBounds 非空时只保留质心在盒内的面片,避免 Chunk 重建生成/解析整块毛坯的面。
 AxisPatch buildAxisPatch(const DexelGrid& grid, DexelAxis axis, double cosThreshold,
-                         double matchEps) {
+                         double matchEps, const Aabb* clipBounds) {
     AxisPatch patch;
     const AxisProjection pr = axisProjection(axis);
     const Vec3 dir = axisDir(axis);
@@ -134,6 +134,10 @@ AxisPatch buildAxisPatch(const DexelGrid& grid, DexelAxis axis, double cosThresh
         const double len = n.length();
         if (len <= 1e-24) continue;
         if (std::fabs(n.dot(dir) / len) < cosThreshold) continue;
+        if (clipBounds != nullptr) {
+            const Vec3 centroid = (t.a + t.b + t.c) / 3.0;
+            if (!clipBounds->contains(centroid)) continue;
+        }
         kept.push_back(t);
     }
     patch.tris.swap(kept);
@@ -200,7 +204,7 @@ ReconstructionResult DexelSurfaceReconstructor::reconstructAxis(const DexelGrid&
     const double matchEps =
         std::max(cfg_.intervalMatchEpsilon, cfg_.matchSlopeTolerance * std::max(grid.du, grid.dv));
     const AxisPatch patch =
-        buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps);
+        buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps, nullptr);
     r.mesh = weldAndDedupe(patch.tris, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
     if (patch.ambiguous > 0) {
         r.warnings.push_back(std::string(axisName(axis)) + " 向 " +
@@ -210,21 +214,39 @@ ReconstructionResult DexelSurfaceReconstructor::reconstructAxis(const DexelGrid&
 }
 
 ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel& model) const {
+    return reconstruct(model, nullptr);
+}
+
+ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel& model,
+                                                            const Aabb* clipBounds) const {
     std::vector<RawTri> all;
     std::size_t totalAmbiguous = 0;
+    int contributingAxes = 0;
     for (DexelAxis axis : kAllAxes) {
         const DexelGrid& grid = model.grid(axis);
         if (grid.uCount < 2 || grid.vCount < 2) continue;
         const double matchEps = std::max(cfg_.intervalMatchEpsilon,
                                          cfg_.matchSlopeTolerance * std::max(grid.du, grid.dv));
         const AxisPatch patch =
-            buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps);
+            buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps,
+                           clipBounds);
+        if (!patch.tris.empty()) ++contributingAxes;
         all.insert(all.end(), patch.tris.begin(), patch.tris.end());
         totalAmbiguous += patch.ambiguous;
     }
 
     ReconstructionResult r;
-    r.mesh = weldAndDedupe(all, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
+    // 单方向补片的 cap 面片位于各自网格单元内,互不重叠;只有跨方向合并后才可能
+    // 出现共面部分重叠。单轴时直接焊接,避免对每个 Chunk 做 O(n²) 重叠解析。
+    std::vector<RawTri> faces = std::move(all);
+    if (contributingAxes > 1) {
+        const OverlapResolveResult resolved =
+            resolvePrismOverlaps(faces, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
+        faces = resolved.faces;
+        r.warnings.insert(r.warnings.end(), resolved.warnings.begin(),
+                          resolved.warnings.end());
+    }
+    r.mesh = weldAndDedupe(faces, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
     if (totalAmbiguous > 0) {
         r.warnings.push_back("共 " + std::to_string(totalAmbiguous) +
                              " 处簇内同一射线含多个区间端点(复杂拓扑,取首端点)");

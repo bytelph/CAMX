@@ -10,6 +10,7 @@
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Sweep/analytic_sweep_depth_sampler.h"
+#include "Sim/Sweep/sweep_gpu.h"
 #include "Sim/Sweep/sweep_gpu_corrected.h"
 #include "Sim/Sweep/swept_aabb.h"
 #include "Sim/Tool/tool_factory.h"
@@ -94,6 +95,24 @@ int main() {
     if (!gpu.available()) {
         std::printf("SKIP: GPU 不可用(%s)\n", gpu.error().c_str());
         return 0;
+    }
+
+    // ================= 提交元数据填充(设计 §7) =================
+    {
+        const ToolProfile profile = makeFlatEndProfile(10.0, 20.0);
+        const ToolMesh tool = revolveProfile(profile, 32, 8);
+        const std::vector<ToolPose> poses{makeToolPose({0, 0, 0}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+        const DexelGrid grid = makeZGrid(-5.0, 11, 1.0, -5.0, 11, 1.0);
+
+        const SweepDepthResult g = gpu.sample(DexelAxis::Z, grid, swept, profile, tool, poses,
+                                              SweepSubmitInfo{42, 7});
+        CHECK(g.motionSegmentId == 42);
+        CHECK(g.triDexelBaseVersion == 7);
+        // 默认参数保持元数据为零。
+        const SweepDepthResult d = gpu.sample(DexelAxis::Z, grid, swept, profile, tool, poses);
+        CHECK(d.motionSegmentId == 0);
+        CHECK(d.triDexelBaseVersion == 0);
     }
 
     // ================= 平底刀单刀位(平面,应近精确) =================

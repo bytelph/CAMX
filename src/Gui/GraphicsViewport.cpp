@@ -11,9 +11,6 @@
 #include "Graphics/mesh_to_shape.h"
 #include "Graphics/opengl_utils.h"
 
-#include "Sim/simulation.h"
-#include "Sim/mesh_lod.h"   // decimateMesh（优化 #4：渲染线程视口 LOD）
-
 #include <AIS_DisplayMode.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_Trihedron.hxx>
@@ -44,8 +41,13 @@
 #include <Graphic3d_ZLayerId.hxx>
 #include <Geom_Axis2Placement.hxx>
 #include <gp.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
 #include <NCollection_Vec2.hxx>
+#include <MeshVS_Drawer.hxx>
+#include <MeshVS_DrawerAttribute.hxx>
 #include <MeshVS_Mesh.hxx>
 #include <MeshVS_SelectionModeFlags.hxx>
 #include <OpenGl_Context.hxx>
@@ -106,6 +108,34 @@ Mayo::OccHandle<Graphic3d_GraphicDriver> createQmlGraphicsDriver()
     return driver;
 }
 
+Quantity_Color rgbColor(int r, int g, int b)
+{
+    return Quantity_Color(r / 255.0, g / 255.0, b / 255.0, Quantity_TOC_RGB);
+}
+
+// 把仿真工件拆成「原始毛坯表面」与「切削后新表面」两组三角形：三顶点都落在初始毛坯
+// 包围盒 6 个表面平面上的面视为毛坯表面，其余（槽壁/槽底等）视为切削表面。
+void splitStockAndCutTris(const camx::sim::TriMesh& mesh, const camx::sim::Aabb& stockBox,
+                          double eps, camx::sim::TriMesh& stock, camx::sim::TriMesh& cut)
+{
+    auto isNear = [eps](double a, double b) { return std::abs(a - b) <= eps; };
+    auto onStockSurface = [&stockBox, &isNear](const camx::sim::Vec3& p) {
+        return isNear(p.x, stockBox.min.x) || isNear(p.x, stockBox.max.x) ||
+               isNear(p.y, stockBox.min.y) || isNear(p.y, stockBox.max.y) ||
+               isNear(p.z, stockBox.min.z) || isNear(p.z, stockBox.max.z);
+    };
+
+    stock.vertices = mesh.vertices;
+    cut.vertices = mesh.vertices;
+    stock.triangles.reserve(mesh.triangles.size());
+    for (const auto& tri : mesh.triangles) {
+        const bool onStock = onStockSurface(mesh.vertices[tri[0]]) &&
+                             onStockSurface(mesh.vertices[tri[1]]) &&
+                             onStockSurface(mesh.vertices[tri[2]]);
+        (onStock ? stock : cut).triangles.push_back(tri);
+    }
+}
+
 // 把 QML 拾取模式映射为 AIS/MeshVS 的选择模式。
 // AIS_Shape（实体）：AIS_Shape::SelectionMode(TopAbs_*)（0=体/整形状，4=面，2=边，1=点）。
 // MeshVS_Mesh（STL 等网格）：MeshVS_SMF_Mesh/Node/Link/Face（体/点/边/面）。
@@ -135,71 +165,6 @@ int pickSelectionMode(const Mayo::GraphicsObjectPtr& object, GraphicsViewport::P
     }
 
     return -1;
-}
-
-// 由刀具回转母线(Sim::Tool.profile)构建 OCCT 刀具实体:母线放在 (r,z)→(X,Z) 平面(Y=0),
-// 首尾闭合后绕 Z 轴旋转 360°。刀尖在原点、刀轴沿 +Z,与 Sim 内核的刀具坐标系一致。
-TopoDS_Shape buildToolShape(const camx::sim::Tool& tool)
-{
-    if (tool.profile.empty())
-        return TopoDS_Shape();
-
-    BRepBuilderAPI_MakeWire wireBuilder;
-    for (const camx::sim::ToolSegment& seg : tool.profile) {
-        const gp_Pnt p0(seg.p0.x, 0.0, seg.p0.y);
-        const gp_Pnt p1(seg.p1.x, 0.0, seg.p1.y);
-
-        if (seg.isArc() && seg.radius > 1e-12) {
-            const gp_Pnt center(seg.center.x, 0.0, seg.center.y);
-            // 圆弧中点(圆弧角 < 180°):p0/p1 相对圆心的单位向量角平分线方向。
-            // 用三点 GC_MakeArcOfCircle 消除 gp_Circ 参数方向歧义,精确复现论文 A1 圆角。
-            gp_Vec v0(center, p0);
-            gp_Vec v1(center, p1);
-            const double l0 = v0.Magnitude();
-            const double l1 = v1.Magnitude();
-            if (l0 < 1e-12 || l1 < 1e-12) {
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-                continue;
-            }
-            v0 /= l0;
-            v1 /= l1;
-            gp_Vec bisector = v0 + v1;
-            if (bisector.Magnitude() < 1e-12) {
-                // 直径对点(180°,此处不会发生):兜底按直线
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-                continue;
-            }
-            bisector.Normalize();
-            const gp_Pnt pmid = center.Translated(bisector.Multiplied(seg.radius));
-
-            GC_MakeArcOfCircle arcMaker(p0, pmid, p1);
-            if (arcMaker.IsDone())
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(arcMaker.Value()).Edge());
-            else
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-        }
-        else {
-            wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-        }
-    }
-
-    // 闭合母线:从轮廓终点 (0, L) 沿旋转轴回到原点 (0, 0)
-    if (!tool.profile.empty()) {
-        const gp_Pnt last(tool.profile.back().p1.x, 0.0, tool.profile.back().p1.y);
-        const gp_Pnt origin(0.0, 0.0, 0.0);
-        if (last.SquareDistance(origin) > 1e-18)
-            wireBuilder.Add(BRepBuilderAPI_MakeEdge(last, origin).Edge());
-    }
-
-    if (!wireBuilder.IsDone())
-        return TopoDS_Shape();
-
-    const TopoDS_Wire wire = wireBuilder.Wire();
-    BRepPrimAPI_MakeRevol revolver(wire, gp_Ax1(gp::Origin(), gp::DZ()),
-                                   2.0 * 3.14159265358979323846);
-    if (!revolver.IsDone())
-        return TopoDS_Shape();
-    return revolver.Shape();
 }
 
 } // namespace
@@ -242,12 +207,15 @@ public:
         viewport->m_input->pendingPickMode = -1;      // 消费待切换拾取模式请求
         viewport->m_input->pendingGridVisible = -1;   // 消费待切换网格显示请求
         viewport->m_input->pendingOriginVisible = -1; // 消费待切换坐标系显示请求
-        viewport->m_input->pendingMesh.reset();       // 消费待显示的仿真网格请求
-        viewport->m_input->pendingSimTool.reset();        // 消费待构建刀具形状请求
-        viewport->m_input->pendingSimWorkpiece.reset();   // 消费待显示工件网格请求
-        viewport->m_input->pendingSimToolPose.reset();    // 消费待应用刀具位姿请求
-        viewport->m_input->pendingSimFit = false;         // 消费首次 FitAll 请求
-        viewport->m_input->pendingSimClear = false;       // 消费清除仿真显示请求
+        viewport->m_input->pendingSimSmooth = -1;     // 消费待切换毛坯着色模式请求
+        // 仿真帧已拷贝进 m_input，清空源侧待处理字段（渲染线程在本帧消费）
+        viewport->m_input->pendingSimWorkpiece.reset();
+        viewport->m_input->pendingSimToolMesh.reset();
+        viewport->m_input->pendingSimToolPose.reset();
+        viewport->m_input->pendingSimSweptVolume.reset();
+        viewport->m_input->pendingSimSweptClear = false;
+        viewport->m_input->pendingSimFit = false;
+        viewport->m_input->pendingSimClear = false;
     }
 
     void render() override
@@ -299,43 +267,47 @@ public:
             m_input.pendingOriginVisible = -1;
         }
 
-        // 处理「显示仿真重建网格」请求：TriMesh → OCCT 形状 → 替换当前显示几何
-        if (m_input.pendingMesh) {
-            this->setShape(Mayo::shapeFromTriMesh(*m_input.pendingMesh));
-            m_input.pendingMesh.reset();
-        }
-
-        // 处理 D4 切削动画请求（刀具形状 / 工件网格 / 刀具位姿 / 清除）
+        // 仿真工件显示（独立于导入模型）：清除 → 替换网格 → 首帧 FitAll。
         if (m_input.pendingSimClear) {
             this->clearSimulation();
             m_input.pendingSimClear = false;
         }
-        if (m_input.pendingSimTool) {
-            this->setSimulationTool(*m_input.pendingSimTool);
-            m_input.pendingSimTool.reset();
+        // 毛坯着色模式切换:用上一帧网格重新创建显示对象(不改变仿真状态)。
+        if (m_input.pendingSimSmooth >= 0) {
+            const bool smooth = m_input.pendingSimSmooth != 0;
+            m_input.pendingSimSmooth = -1;
+            if (smooth != m_simSmoothShading) {
+                m_simSmoothShading = smooth;
+                if (m_lastSimWorkpiece)
+                    this->rebuildWorkpieceShapes(*m_lastSimWorkpiece);
+            }
         }
-        if (m_input.pendingSimWorkpiece) {
-            // 优化 #4:播放/拖动帧带 LOD 聚类尺寸,渲染线程(有富余)在此抽稀,worker 不背这笔成本。
-            if (m_input.pendingSimLodCluster > 0.0) {
-                const camx::sim::TriMesh lod = camx::sim::decimateMesh(
-                    *m_input.pendingSimWorkpiece, m_input.pendingSimLodCluster);
-                this->setSimulationWorkpiece(lod);
-            } else {
-                this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece);
-            }
-            const bool fit = m_input.pendingSimFit;
-            m_input.pendingSimWorkpiece.reset();
-            m_input.pendingSimLodCluster = 0.0;
-            m_input.pendingSimFit = false;
-            if (fit) {
-                m_view->FitAll(0.1, false);
-                m_view->ZFitAll();
-            }
-            m_view->Invalidate();
+        if (m_input.pendingSimToolMesh) {
+            this->setSimulationTool(*m_input.pendingSimToolMesh);
+            m_input.pendingSimToolMesh.reset();
         }
         if (m_input.pendingSimToolPose) {
             this->setSimulationToolPose(*m_input.pendingSimToolPose);
             m_input.pendingSimToolPose.reset();
+        }
+        if (m_input.pendingSimSweptClear) {
+            this->clearSimulationSweptVolume();
+            m_input.pendingSimSweptClear = false;
+        }
+        if (m_input.pendingSimSweptVolume) {
+            this->setSimulationSweptVolume(*m_input.pendingSimSweptVolume);
+            m_input.pendingSimSweptVolume.reset();
+        }
+        if (m_input.pendingSimWorkpiece) {
+            m_lastSimWorkpiece = m_input.pendingSimWorkpiece; // 供着色模式切换时重建
+            this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece,
+                                         m_input.pendingSimFit);
+            if (m_input.pendingSimFit) {
+                m_view->FitAll(0.1, false);
+                m_view->ZFitAll();
+                m_input.pendingSimFit = false;
+            }
+            m_input.pendingSimWorkpiece.reset();
         }
 
         this->applyNavigation();
@@ -496,82 +468,170 @@ private:
         m_currentObjects.push_back(object);
     }
 
-    // —— D4 仿真显示对象（与 m_currentObjects 分离管理，不影响导入/导出/显示模式）——
-
-    // 构建并加入刀具 AIS 形状（着色为黄铜色，区别于灰色工件）。
-    void setSimulationTool(const camx::sim::Tool& tool)
+    // —— 仿真工件/刀具显示（独立于 m_currentObjects，不影响导入/导出/显示模式）——
+    // 刀具模板网格只设置一次;位姿每段更新。
+    void setSimulationTool(const camx::sim::TriMesh& mesh)
     {
         if (!m_simTool.IsNull()) {
             m_scene->eraseObject(m_simTool);
             m_simTool = Mayo::GraphicsObjectPtr();
         }
-
-        const TopoDS_Shape shape = buildToolShape(tool);
-        if (shape.IsNull())
-            return;
-
-        // 刀具是 BRep 实体(AIS_Shape),createDisplayObject 会关闭自动三角化并期望
-        // 显示对象创建前已预三角化;这里补上,否则着色显示无三角剖分而退化为线框。
-        Mayo::meshShape(shape);
-
-        m_simTool = Mayo::createDisplayObject(shape);
-        if (m_simTool.IsNull())
-            return;
-
-        const auto aisShape = Mayo::OccHandle<AIS_Shape>::DownCast(m_simTool);
-        if (!aisShape.IsNull()) {
-            aisShape->SetColor(Quantity_Color(0.86f, 0.55f, 0.14f, Quantity_TOC_RGB));
-            aisShape->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NOM_BRASS));
-        }
-        m_scene->addObject(m_simTool);
-    }
-
-    // 替换工件显示网格（不 FitAll，保留相机，供逐段切除后刷新）。
-    void setSimulationWorkpiece(const camx::sim::TriMesh& mesh)
-    {
-        if (!m_simWorkpiece.IsNull()) {
-            m_scene->eraseObject(m_simWorkpiece);
-            m_simWorkpiece = Mayo::GraphicsObjectPtr();
-        }
-
         const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
-        if (shape.IsNull())
+        if (shape.IsNull()) {
+            m_view->Invalidate();
             return;
-
-        m_simWorkpiece = Mayo::createDisplayObject(shape);
-        if (!m_simWorkpiece.IsNull())
-            m_scene->addObject(m_simWorkpiece);
+        }
+        m_simTool = Mayo::createDisplayObject(shape);
+        if (!m_simTool.IsNull()) {
+            if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(m_simTool)) {
+                ais->SetColor(Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB));
+                ais->SetDisplayMode(AIS_Shaded);
+            }
+            m_scene->addObject(m_simTool);
+        }
         m_view->Invalidate();
     }
 
-    // 把刀具移动到指定位姿：局部 +Z（刀轴）对齐 direction、刀尖对齐 position。
-    void setSimulationToolPose(const camx::sim::Posture& pose)
+    // 半透明扫掠体:独立 AIS_Shape,Topmost 层(可透过毛坯看到),黄色。
+    void setSimulationSweptVolume(const camx::sim::TriMesh& mesh)
     {
-        if (m_simTool.IsNull())
+        this->clearSimulationSweptVolume();
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
             return;
-        const gp_Pnt tip(pose.position.x, pose.position.y, pose.position.z);
-        const gp_Dir dir(pose.direction.x, pose.direction.y, pose.direction.z);
+        }
+        Mayo::OccHandle<AIS_Shape> ais = new AIS_Shape(shape);
+        ais->SetColor(rgbColor(0xFF, 0xD4, 0x00)); // #FFD400 黄色
+        ais->SetTransparency(0.78);
+        ais->SetDisplayMode(AIS_Shaded);
+        ais->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        m_simSwept = ais;
+        m_scene->addObject(m_simSwept);
+        m_view->Invalidate();
+    }
+
+    void clearSimulationSweptVolume()
+    {
+        if (!m_simSwept.IsNull()) {
+            m_scene->eraseObject(m_simSwept);
+            m_simSwept = Mayo::GraphicsObjectPtr();
+        }
+        m_view->Invalidate();
+    }
+
+    // 把刀具(刀尖在原点、刀轴 +Z)摆放到位姿:局部 XOY → (刀尖, 刀轴)。
+    void setSimulationToolPose(const camx::sim::ToolPose& pose)
+    {
+        if (m_simTool.IsNull()) return;
+        const gp_Pnt tip(pose.tipPosition.x, pose.tipPosition.y, pose.tipPosition.z);
+        const gp_Dir dir(pose.toolAxis.x, pose.toolAxis.y, pose.toolAxis.z);
         gp_Trsf trsf;
-        // 刀具 AIS 形状按「刀尖在原点、刀轴 +Z」构建，这里把该局部坐标系
-        // (原点 +Z) 对齐到位姿坐标系 (刀尖 tip、刀轴 dir)。SetDisplacement 做的是
-        // 「把 From 坐标系的各轴/原点映射到 To 坐标系」，正是刚性摆放；SetTransformation
-        // 是坐标换算(向量部分互为逆),会把刀具摆到 -tip 的镜像位置。
         trsf.SetDisplacement(gp::XOY(), gp_Ax3(tip, dir));
         m_scene->setObjectTransformation(m_simTool, trsf);
         m_view->Invalidate();
     }
 
-    // 清除仿真显示对象（刀具 + 工件）。
-    void clearSimulation()
+    // 创建一个仿真工件显示对象。smooth=true 时用 AIS_Shape + 平滑着色 + 默认材质
+    //（与扫掠体同款，带高光）；否则走 MeshVS_Mesh + 哑光材质。
+    Mayo::GraphicsObjectPtr createSimulationShape(const camx::sim::TriMesh& mesh,
+                                                  const Quantity_Color& color, bool smooth)
     {
-        if (!m_simTool.IsNull()) {
-            m_scene->eraseObject(m_simTool);
-            m_simTool = Mayo::GraphicsObjectPtr();
+        if (mesh.triangles.empty())
+            return Mayo::GraphicsObjectPtr();
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull())
+            return Mayo::GraphicsObjectPtr();
+
+        Mayo::GraphicsObjectPtr object;
+        if (smooth) {
+            auto ais = new AIS_Shape(shape);
+            ais->SetColor(color);
+            ais->SetDisplayMode(AIS_Shaded);
+            object = ais;
+        } else {
+            object = Mayo::createDisplayObject(shape);
+            // 三角网格面(无几何曲面)由 createDisplayObject 转为 MeshVS_Mesh,颜色在
+            // drawer 上设置;若为 AIS_Shape 则走 SetColor。
+            if (auto meshvs = Mayo::OccHandle<MeshVS_Mesh>::DownCast(object)) {
+                meshvs->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, color);
+                meshvs->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
+            } else if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(object)) {
+                ais->SetColor(color);
+                ais->SetDisplayMode(AIS_Shaded);
+            }
         }
+        if (!object.IsNull())
+            m_scene->addObject(object);
+        return object;
+    }
+
+    void eraseSimulationWorkpiece()
+    {
         if (!m_simWorkpiece.IsNull()) {
             m_scene->eraseObject(m_simWorkpiece);
             m_simWorkpiece = Mayo::GraphicsObjectPtr();
         }
+        if (!m_simWorkpieceCut.IsNull()) {
+            m_scene->eraseObject(m_simWorkpieceCut);
+            m_simWorkpieceCut = Mayo::GraphicsObjectPtr();
+        }
+    }
+
+    void setSimulationWorkpiece(const camx::sim::TriMesh& mesh, bool isInitial)
+    {
+        // 首帧（未加工毛坯）的包围盒作为「原始毛坯表面」基准，后续帧沿用。
+        if (isInitial || !m_simStockBoundsValid) {
+            m_simStockBounds = mesh.boundingBox();
+            m_simStockBoundsValid = !mesh.vertices.empty() && !mesh.triangles.empty();
+        }
+        this->rebuildWorkpieceShapes(mesh);
+    }
+
+    // 按当前着色模式（哑光 / 光滑）重建工件显示对象，不改变仿真状态。
+    void rebuildWorkpieceShapes(const camx::sim::TriMesh& mesh)
+    {
+        this->eraseSimulationWorkpiece();
+
+        const Quantity_Color stockColor = rgbColor(0x0A, 0xAE, 0xEE); // #0AAEEE 毛坯
+        const Quantity_Color cutColor = rgbColor(0x60, 0x83, 0xD6);   // #6083D6 切削面
+
+        if (!m_simStockBoundsValid) {
+            m_simWorkpiece =
+                createSimulationShape(mesh, stockColor, m_simSmoothShading);
+            m_view->Invalidate();
+            return;
+        }
+
+        // 容差取包围盒对角线的 1e-5（至少 1e-6 mm），吸收网格顶点的浮点误差。
+        const camx::sim::Vec3 extent{
+            m_simStockBounds.max.x - m_simStockBounds.min.x,
+            m_simStockBounds.max.y - m_simStockBounds.min.y,
+            m_simStockBounds.max.z - m_simStockBounds.min.z};
+        const double diag = std::sqrt(extent.x * extent.x + extent.y * extent.y +
+                                      extent.z * extent.z);
+        const double eps = std::max(1e-6, 1e-5 * diag);
+
+        camx::sim::TriMesh stockMesh;
+        camx::sim::TriMesh cutMesh;
+        splitStockAndCutTris(mesh, m_simStockBounds, eps, stockMesh, cutMesh);
+
+        m_simWorkpiece = createSimulationShape(stockMesh, stockColor, m_simSmoothShading);
+        m_simWorkpieceCut = createSimulationShape(cutMesh, cutColor, m_simSmoothShading);
+        m_view->Invalidate();
+    }
+
+    void clearSimulation()
+    {
+        this->clearSimulationSweptVolume();
+        this->eraseSimulationWorkpiece();
+        m_lastSimWorkpiece.reset();
+        m_simStockBoundsValid = false;
+        if (!m_simTool.IsNull()) {
+            m_scene->eraseObject(m_simTool);
+            m_simTool = Mayo::GraphicsObjectPtr();
+        }
+        m_view->Invalidate();
     }
 
     // 替换当前显示的几何为指定 shape：按网格型/实体型创建对应的 AIS 显示对象，
@@ -1270,11 +1330,17 @@ private:
     TopoDS_Shape m_currentShape;                                // 原始几何（供导出）
     Mayo::OccHandle<TDocStd_Document> m_document;               // 当前 STEP/IGES 的 XCAF 文档（保活供着色）
     std::vector<Mayo::GraphicsObjectPtr> m_currentObjects;      // AIS 显示对象（AIS_Shape / MeshVS_Mesh / XCAFPrs_AISObject）
+    Mayo::GraphicsObjectPtr m_simWorkpiece;                     // 仿真工件（独立于导入模型）
+    Mayo::GraphicsObjectPtr m_simWorkpieceCut;                  // 仿真工件切削表面（异色）
+    Mayo::GraphicsObjectPtr m_simTool;                          // 仿真刀具（独立于导入模型）
+    Mayo::GraphicsObjectPtr m_simSwept;                         // 扫掠体（半透明透视）
+    camx::sim::Aabb m_simStockBounds{};                         // 首帧毛坯包围盒（区分原始表面）
+    bool m_simStockBoundsValid = false;
+    std::shared_ptr<const camx::sim::TriMesh> m_lastSimWorkpiece; // 最近一帧网格（切着色模式用）
+    bool m_simSmoothShading = false;                              // 当前毛坯着色模式（默认哑光）
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
-    Mayo::GraphicsObjectPtr m_simTool;            // D4 仿真刀具 AIS 形状（独立于导入模型）
-    Mayo::GraphicsObjectPtr m_simWorkpiece;       // D4 仿真工件 AIS 网格（独立于导入模型）
     QSize m_size;
     bool m_initFailed = false;
     bool m_viewCubeHit = false;
@@ -1451,6 +1517,62 @@ void GraphicsViewport::setOriginVisible(bool on)
     update();
 }
 
+void GraphicsViewport::setSimulationSmoothShading(bool on)
+{
+    // 仿真毛坯着色模式：只改写渲染线程的显示对象，不改变仿真数据。
+    if (m_simSmoothShading == on) return;
+    m_simSmoothShading = on;
+    m_input->pendingSimSmooth = on ? 1 : 0;
+    emit simulationSmoothShadingChanged();
+    update();
+}
+
+void GraphicsViewport::simulationBegin(const camx::sim::TriMesh& initialMesh)
+{
+    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(initialMesh);
+    m_input->pendingSimFit = true;
+    m_input->pendingSimClear = false;
+    update();
+}
+
+void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationSetToolMesh(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingSimToolMesh = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationShowTool(const camx::sim::ToolPose& pose)
+{
+    m_input->pendingSimToolPose = std::make_shared<camx::sim::ToolPose>(pose);
+    update();
+}
+
+void GraphicsViewport::simulationSetSweptVolume(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingSimSweptVolume = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationClearSweptVolume()
+{
+    m_input->pendingSimSweptClear = true;
+    m_input->pendingSimSweptVolume.reset();
+    update();
+}
+
+void GraphicsViewport::simulationClear()
+{
+    m_input->pendingSimClear = true;
+    m_input->pendingSimWorkpiece.reset();
+    update();
+}
+
 void GraphicsViewport::importFile(const QUrl& url)
 {
     const QString path = url.toLocalFile();
@@ -1474,92 +1596,6 @@ void GraphicsViewport::exportFile(const QUrl& url)
     setExportStatus(QStringLiteral("正在导出：%1 …").arg(QFileInfo(path).fileName()));
     m_input->exportPath = path;
     update();   // 触发渲染线程在 synchronize() 中读取并写文件
-}
-
-void GraphicsViewport::runSimulationDemo()
-{
-    using namespace camx::sim;
-
-    // —— 几何仿真演示：20×20×20 毛坯 + φ4 平底铣刀 + 一道沿 +X 的槽 ——
-    // 用最小组装的三角网格当毛坯（与 test_simulation.cpp 同款立方体），走完整
-    // 「毛坯 + 刀路 → 逐段切除 → marching cubes 重建 → 视口显示」闭环。
-    auto makeCube = [](const Vec3& mn, const Vec3& mx) {
-        TriMesh m;
-        for (int i = 0; i < 8; ++i)
-            m.vertices.push_back({(i & 1) ? mx.x : mn.x,
-                                  (i & 2) ? mx.y : mn.y,
-                                  (i & 4) ? mx.z : mn.z});
-        auto face = [&](int a, int b, int c, int d) {
-            m.triangles.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
-            m.triangles.push_back({uint32_t(a), uint32_t(c), uint32_t(d)});
-        };
-        face(0, 1, 3, 2);  // z=0
-        face(4, 6, 7, 5);  // z=1
-        face(0, 4, 5, 1);  // y=0
-        face(2, 3, 7, 6);  // y=1
-        face(0, 2, 6, 4);  // x=0
-        face(1, 5, 7, 3);  // x=1
-        return m;
-    };
-
-    const TriMesh stock = makeCube({0, 0, 0}, {20, 20, 20});
-    const std::vector<Tool> tools = {makeTool(4.0, 0.0, 0.0, 20.0, 20.0)};
-
-    // 刀路：换刀 → 快移到槽起点上方 → 下刀（切入 6mm）→ 沿 +X 铣槽 → 抬刀
-    const std::vector<Instruction> program = {
-        {InstructionType::ChangeTool, {}, 0.0, 0},
-        {InstructionType::RapidMove, {{5, 10, 26}, {0, 0, 1}}, 0.0, -1},
-        {InstructionType::LinearInterp, {{5, 10, 14}, {0, 0, 1}}, 0.0, -1},
-        {InstructionType::LinearInterp, {{15, 10, 14}, {0, 0, 1}}, 0.0, -1},
-        {InstructionType::RapidMove, {{15, 10, 26}, {0, 0, 1}}, 0.0, -1},
-    };
-
-    SimOptions opt;
-    opt.maxDepth = 6;      // 八叉树最大深度（每维 2^6=64 体素），足够呈现清晰的槽
-    opt.stepSize = 0.5;
-    opt.subdivN = 2;       // 静态细分：窄带叶子再细分 2×2×2，得到更细腻的工件表面
-
-    // 同步运行（演示规模下 < 数百 ms）。后续优化（P7 层次剔除 / Dexel）再移入后台线程。
-    SimResult result = simulate(stock, tools, program, opt);
-    if (result.mesh.vertices.empty()) {
-        setImportStatus(QStringLiteral("仿真未生成网格"));
-        return;
-    }
-
-    const int triCount = int(result.mesh.triangles.size());
-    m_input->pendingMesh = std::make_shared<camx::sim::TriMesh>(std::move(result.mesh));
-    update();   // 触发渲染线程在 synchronize()/render() 中消费并显示
-
-    setImportStatus(QStringLiteral("仿真完成：%1 个三角形").arg(triCount));
-}
-
-void GraphicsViewport::simulationBegin(const camx::sim::Tool& tool,
-                                       const camx::sim::TriMesh& initialMesh)
-{
-    m_input->pendingSimTool = std::make_shared<camx::sim::Tool>(tool);
-    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(initialMesh);
-    m_input->pendingSimFit = true;
-    update();
-}
-
-void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh,
-                                               double lodCluster)
-{
-    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
-    m_input->pendingSimLodCluster = lodCluster;
-    update();
-}
-
-void GraphicsViewport::simulationMoveTool(const camx::sim::Posture& pose)
-{
-    m_input->pendingSimToolPose = std::make_shared<camx::sim::Posture>(pose);
-    update();
-}
-
-void GraphicsViewport::simulationClear()
-{
-    m_input->pendingSimClear = true;
-    update();
 }
 
 void GraphicsViewport::mousePressEvent(QMouseEvent* event)

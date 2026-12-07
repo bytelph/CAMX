@@ -23,7 +23,8 @@ struct SweepIntervalAnalysis {
     bool singleIntervalProven = false;
     bool profileConvex = false;
     bool orientationConstant = false;
-    std::string reason; // 第一个失败原因;证明成功时为空。
+    bool collinearPath = false; // 刀尖路径共线(凸体沿直线 Minkowski 和仍凸)
+    std::string reason;         // 第一个失败原因;证明成功时为空。
 };
 
 // 回转母线凸性:把母线按弧段细分后与轴闭合成多边形,统一为正向绕序后,
@@ -31,10 +32,14 @@ struct SweepIntervalAnalysis {
 // 退化输入(点数 < 3 或面积为 0)返回 false。
 bool isProfileConvex(const ToolProfile& profile, double turnTolerance = 1e-9);
 
-// 仅对 ToolPoseInterpolator 生成的一段位姿集有效。
-// 所有 toolAxis 与首姿态夹角 <= angleEpsilon 视为姿态不变。
+// 刀尖位置是否共线(到首尾连线的垂距 <= collinearEpsilon);零长度路径视为共线。
+bool isCollinearPosePath(const std::vector<ToolPose>& poses,
+                         double collinearEpsilon = 1e-6);
+
+// 仅对一段位姿集有效:凸母线 + 姿态不变 + 刀尖路径共线才证明单区间。
 SweepIntervalAnalysis analyzeSweepIntervals(const ToolProfile& profile,
                                             const std::vector<ToolPose>& poses,
-                                            double angleEpsilon = 1e-6);
+                                            double angleEpsilon = 1e-6,
+                                            double collinearEpsilon = 1e-6);
 
 } // namespace camx::sim

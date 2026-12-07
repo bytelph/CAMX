@@ -38,6 +38,11 @@ struct DepthCompare {
     int coverMismatch = 0;
 };
 
+bool allRaysEmpty(const SweepDepthResult& r) {
+    return std::all_of(r.rays.begin(), r.rays.end(),
+                       [](const camx::sim::DexelIntervals& iv) { return iv.empty(); });
+}
+
 DepthCompare compareDepth(const SweepDepthResult& a, const SweepDepthResult& b) {
     DepthCompare s;
     if (a.width != b.width || a.height != b.height) {
@@ -132,6 +137,35 @@ int main() {
     CHECK(s1.fboCreateCount == 1);   // 同一 ROI 复用 FBO,不重复创建
     CHECK(s1.fboAcquireCount == 5);
     CHECK(s1.fboCurrentBytes > 0);
+
+    // ============ 提交元数据与过期结果丢弃(设计 §7) ============
+    {
+        const SweepSubmitInfo info{42, 7};
+
+        // 提交时 baseVersion=7;以当前版本 8 完成 → 过期,丢弃读回。
+        SweepAsync a = gpu.submit(DexelAxis::Z, grid, swept, tool, poses, info);
+        CHECK(a.pboSlot >= 0);
+        CHECK(a.result.motionSegmentId == 42);
+        CHECK(a.result.triDexelBaseVersion == 7);
+        CHECK(!gpu.complete(a, ~0ull, 8));
+        CHECK(a.result.rays.size() == static_cast<std::size_t>(a.result.width) * a.result.height);
+        CHECK(allRaysEmpty(a.result));
+        CHECK(!a.result.warnings.empty());
+        CHECK(a.result.warnings.back() == "stale readback discarded");
+
+        // 同一版本完成 → 接受,且与同步 sample() 结果一致。
+        SweepAsync b = gpu.submit(DexelAxis::Z, grid, swept, tool, poses, info);
+        CHECK(gpu.complete(b, ~0ull, 7));
+        CHECK(b.result.motionSegmentId == 42);
+        CHECK(b.result.triDexelBaseVersion == 7);
+        const SweepDepthResult ref = gpu.sample(DexelAxis::Z, grid, swept, tool, poses, info);
+        CHECK(ref.motionSegmentId == 42);
+        CHECK(ref.triDexelBaseVersion == 7);
+        const DepthCompare c = compareDepth(b.result, ref);
+        CHECK(c.bothCovered > 0);
+        CHECK(c.coverMismatch == 0);
+        CHECK(c.maxErr < 1e-9);
+    }
 
     return camx::test::reportAndExit();
 }

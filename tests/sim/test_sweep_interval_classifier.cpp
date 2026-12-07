@@ -47,6 +47,24 @@ int main() {
     CHECK(a.singleIntervalProven);
     CHECK(a.reason.empty());
 
+    // ---- 常姿态但刀尖路径折线 → 不可证明(凸体沿直线扫掠才保凸) ----
+    const std::vector<ToolPose> straight{makeToolPose({0, 0, 0}, {0, 0, 1}),
+                                         makeToolPose({5, 0, 0}, {0, 0, 1}),
+                                         makeToolPose({10, 0, 0}, {0, 0, 1})};
+    const auto s = analyzeSweepIntervals(p, straight);
+    CHECK(s.orientationConstant);
+    CHECK(s.collinearPath);
+    CHECK(s.singleIntervalProven);
+
+    const std::vector<ToolPose> bent{makeToolPose({0, 0, 0}, {0, 0, 1}),
+                                     makeToolPose({5, 5, 0}, {0, 0, 1}),
+                                     makeToolPose({10, 0, 0}, {0, 0, 1})};
+    const auto q = analyzeSweepIntervals(p, bent);
+    CHECK(q.orientationConstant);
+    CHECK(!q.collinearPath);
+    CHECK(!q.singleIntervalProven);
+    CHECK(q.reason == "non-collinear tool path");
+
     // ---- 姿态变化(五轴)→ 不可证明 ----
     const std::vector<ToolPose> tilted{makeToolPose({0, 0, 0}, {0, 0, 1}),
                                        makeToolPose({0, 0, 0}, {1, 0, 0})};

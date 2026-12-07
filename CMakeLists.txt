@@ -12,7 +12,6 @@ set(CMAKE_AUTOUIC ON)
 
 # 模块开关（后续按需打开）
 option(CAMX_WITH_OCCT    "构建 OpenCASCADE 几何内核与 AIS 渲染" ON)
-option(CAMX_WITH_OPENVDB "构建 OpenVDB 切削仿真" OFF)
 option(CAMX_BUILD_TESTS  "构建单元测试" OFF)
 
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 QuickLayouts OpenGL QuickDialogs2)
@@ -22,9 +21,6 @@ if(CAMX_WITH_OCCT)
     set(OpenCASCADE_DIR "D:/OCCT/OCCT-install-release/cmake"
         CACHE PATH "OpenCASCADE 安装目录（含 OpenCASCADEConfig.cmake）")
     find_package(OpenCASCADE REQUIRED)
-endif()
-if(CAMX_WITH_OPENVDB)
-    find_package(OpenVDB REQUIRED)
 endif()
 
 add_subdirectory(src)

@@ -42,17 +42,69 @@ ApplicationWindow {
         mainViewport.exportFile(url)
     }
 
+    // 秒数 → 紧凑时间文本：<60 s 显示一位小数；再大显示 m:ss / h:mm:ss。
+    function formatSeconds(sec) {
+        if (!isFinite(sec) || sec < 0)
+            return ""
+        if (sec < 60)
+            return sec.toFixed(1) + " s"
+        var m = Math.floor(sec / 60)
+        var s = Math.floor(sec % 60)
+        if (m < 60)
+            return m + ":" + (s < 10 ? "0" + s : s)
+        var h = Math.floor(m / 60)
+        m = m % 60
+        return h + ":" + (m < 10 ? "0" + m : m) + ":" + (s < 10 ? "0" + s : s)
+    }
+
     // 「刀具库」：打开模态刀具库对话框（Ribbon 的「文件/配置」或「配置」页按钮调用）
     function openToolLibrary() {
         toolLibraryDialog.open()
     }
 
-    // 仿真控制器：每个文档窗口一个，绑定到本窗口的原生 OCCT 视口，
-    // 由「仿真/几何仿真」与视口底部播放条驱动（播放/暂停/单步/重置）。
-    SimulationController {
-        id: simController
-        viewport: mainViewport.gfxViewport
+    // —— 「仿真」页动作：转发给本窗口的 SimulationController ——
+    function runSDemo() {
+        simulation.runS()
     }
+    function run3AxisDemo() {
+        simulation.run3AxisDemo()
+    }
+    function runBallHoleDemo() {
+        simulation.runBallHoleDemo()
+    }
+    function pauseSimulation() {
+        simulation.pause()
+    }
+    function resetSimulation() {
+        simulation.reset()
+    }
+    // 「仿真 → 精度」：修改 Dexel 步长（下次运行生效）。
+    function setSimulationResolution(step) {
+        simulation.dexelStep = step
+    }
+    // 「仿真 → 结果」：切换“只显示最终结果 / 逐段动画”（下次运行生效）。
+    function setSimulationFinalOnly(on) {
+        simulation.finalOnly = on
+    }
+    // 「仿真 → 扫掠」：显示/隐藏刀具扫掠体（半透明透视）。
+    function setSimulationSweptVolume(on) {
+        simulation.showSweptVolume = on
+    }
+
+    // 「仿真 → 毛坯」：哑光 / 光滑着色切换（仅影响显示，不改仿真数据）。
+    function setSimulationSmoothShading(on) {
+        if (mainViewport.gfxViewport)
+            mainViewport.gfxViewport.simulationSmoothShading = on
+    }
+
+    // 供 Ribbon 精度选择器/结果开关读取的只读镜像。
+    readonly property real simulationResolution: simulation.dexelStep
+    readonly property bool simulationRunning: simulation.running
+    readonly property bool simulationFinalOnly: simulation.finalOnly
+    readonly property bool simulationSweptVolume: simulation.showSweptVolume
+    readonly property bool simulationSmoothShading: mainViewport.gfxViewport
+                                                    ? mainViewport.gfxViewport.simulationSmoothShading
+                                                    : false
 
     // 主内容区：用显式锚点纵向堆叠（而非 ColumnLayout）。中央视口区直接锚在 ribbon 底部，
     // ribbon 收起/展开的高度动画会同步带动 3D 视口与项目树平滑向上填满 / 向下回缩，
@@ -64,7 +116,6 @@ ApplicationWindow {
         anchors.right: parent.right
         target: root
         viewport: mainViewport
-        simController: simController
     }
 
     StatusBar {
@@ -89,16 +140,6 @@ ApplicationWindow {
         Viewport {
             id: mainViewport
             anchors.fill: parent
-        }
-
-        // 仿真播放控制条：悬浮在视口底部中央（就绪后自动显示）
-        SimulationBar {
-            id: simulationBar
-            controller: simController
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
-            z: 10
         }
 
         // 消息通知气泡：悬浮在 3D 视口顶部（ribbon 正下方），像手机推送一样弹出
@@ -150,6 +191,130 @@ ApplicationWindow {
             anchors.leftMargin: 12
             anchors.bottomMargin: 12
             width: 260
+        }
+
+        // 仿真状态浮层：视口左下角，显示当前段/总段与进度条。
+        Rectangle {
+            id: simOverlay
+            visible: simulation.running || simulation.status !== ""
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 12
+            anchors.bottomMargin: 12
+            width: 360
+            height: 84
+            radius: 8
+            color: "#f7ffffff"
+            border.color: Theme.borderLight
+            border.width: 1
+            z: 150
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 4
+
+                Text {
+                    width: parent.width
+                    text: simulation.status
+                    color: Theme.text
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                    elide: Text.ElideRight
+                }
+
+                // 可拖动回放进度条：位置 = 当前显示帧。拖动时暂停实时仿真并同步视口。
+                // 自绘（而非 Slider）：本项目使用原生样式，控件不支持自定义 background/handle。
+                Item {
+                    id: scrub
+                    width: parent.width
+                    height: 18
+
+                    readonly property real frac: Math.max(0, Math.min(1,
+                        simulation.displayStep / Math.max(1, simulation.totalSteps)))
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        height: 4
+                        radius: 2
+                        color: Theme.borderLight
+
+                        Rectangle {
+                            width: scrub.frac * parent.width
+                            height: parent.height
+                            radius: 2
+                            color: Theme.accent
+                            Behavior on width { NumberAnimation { duration: 120 } }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 12
+                        height: 12
+                        radius: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: scrub.frac * (scrub.width - width)
+                        color: mouse.pressed ? Theme.accent : Theme.bg
+                        border.color: Theme.accent
+                        border.width: 1.5
+                    }
+
+                    MouseArea {
+                        id: mouse
+                        anchors.fill: parent
+                        anchors.topMargin: -6
+                        anchors.bottomMargin: -6
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        enabled: simulation.scrubEnabled
+
+                        function stepAt(px) {
+                            return Math.round(Math.max(0, Math.min(1, px / width))
+                                              * simulation.totalSteps)
+                        }
+                        onPressed: function(m) { simulation.seek(stepAt(m.x)) }
+                        onPositionChanged: function(m) {
+                            if (pressed)
+                                simulation.seek(stepAt(m.x))
+                        }
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    text: {
+                        var t = simulation.displayStep + " / " + simulation.totalSteps + " 段 · "
+                              + simulation.dexelStep.toFixed(1) + " mm"
+                        if (simulation.running || simulation.elapsedSeconds > 0)
+                            t += " · 用时 " + formatSeconds(simulation.elapsedSeconds)
+                        if (simulation.running && simulation.remainingSeconds >= 0)
+                            t += " · 剩余约 " + formatSeconds(simulation.remainingSeconds)
+                        return t
+                    }
+                    color: Theme.textDim
+                    font.pixelSize: 10
+                    font.family: Theme.fontFamily
+                    elide: Text.ElideRight
+                }
+            }
+        }
+    }
+
+    // 仿真控制器（每窗口一个）：worker 线程跑内核，经 queued invoke 刷新视口。
+    SimulationController {
+        id: simulation
+        viewport: mainViewport.gfxViewport
+    }
+
+    // 仿真完成/失败 → 顶部 toast。
+    Connections {
+        target: simulation
+        function onSimulationCompleted(summary) {
+            toastLayer.push("success", "仿真完成", summary)
+        }
+        function onSimulationFailed(message) {
+            toastLayer.push("error", "仿真失败", message)
         }
     }
 

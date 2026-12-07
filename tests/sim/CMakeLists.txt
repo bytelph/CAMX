@@ -95,6 +95,86 @@ add_executable(test_sim_sweep_result_validation
 )
 target_link_libraries(test_sim_sweep_result_validation PRIVATE camx_sim)
 
+add_executable(test_sim_changed_region
+    test_changed_region.cpp
+)
+target_link_libraries(test_sim_changed_region PRIVATE camx_sim)
+
+add_executable(test_sim_motion_segment_processor
+    test_motion_segment_processor.cpp
+)
+target_link_libraries(test_sim_motion_segment_processor PRIVATE camx_sim)
+
+add_executable(test_sim_sweep_axis_xyz
+    test_sweep_axis_xyz.cpp
+)
+target_link_libraries(test_sim_sweep_axis_xyz PRIVATE camx_sim)
+
+add_executable(test_sim_async_chunk_builder
+    test_async_chunk_builder.cpp
+)
+target_link_libraries(test_sim_async_chunk_builder PRIVATE camx_sim)
+
+add_executable(test_sim_sweep_tool_types
+    test_sweep_tool_types.cpp
+)
+target_link_libraries(test_sim_sweep_tool_types PRIVATE camx_sim)
+
+add_executable(test_sim_sweep_five_axis
+    test_sweep_five_axis.cpp
+)
+target_link_libraries(test_sim_sweep_five_axis PRIVATE camx_sim)
+
+add_executable(test_sim_prism_overlap_resolver
+    test_prism_overlap_resolver.cpp
+)
+target_link_libraries(test_sim_prism_overlap_resolver PRIVATE camx_sim)
+
+add_executable(test_sim_sweep_instancing
+    test_sweep_instancing.cpp
+)
+target_link_libraries(test_sim_sweep_instancing PRIVATE camx_sim)
+
+add_executable(test_sim_swept_volume_builder
+    test_swept_volume_builder.cpp
+)
+target_link_libraries(test_sim_swept_volume_builder PRIVATE camx_sim)
+
+add_executable(test_sim_swept_mesh_depth_sampler
+    test_swept_mesh_depth_sampler.cpp
+)
+target_link_libraries(test_sim_swept_mesh_depth_sampler PRIVATE camx_sim)
+
+add_executable(test_sim_sweep_batch
+    test_sweep_batch.cpp
+)
+target_link_libraries(test_sim_sweep_batch PRIVATE camx_sim)
+
+add_executable(test_sim_three_axis_demo
+    test_three_axis_demo.cpp
+)
+target_link_libraries(test_sim_three_axis_demo PRIVATE camx_sim)
+
+add_executable(test_sim_ball_hole_demo
+    test_ball_hole_demo.cpp
+)
+target_link_libraries(test_sim_ball_hole_demo PRIVATE camx_sim)
+
+add_executable(bench_sweep_error
+    bench_sweep_error.cpp
+)
+target_link_libraries(bench_sweep_error PRIVATE camx_sim)
+
+add_executable(bench_chunk_size
+    bench_chunk_size.cpp
+)
+target_link_libraries(bench_chunk_size PRIVATE camx_sim)
+
+add_executable(bench_s_pipeline
+    bench_s_pipeline.cpp
+)
+target_link_libraries(bench_s_pipeline PRIVATE camx_sim)
+
 if(MSVC)
     foreach(t
         test_sim_dexel_interval
@@ -115,7 +195,23 @@ if(MSVC)
         test_sim_fbo_pool
         test_sim_sweep_async
         test_sim_sweep_interval_classifier
-        test_sim_sweep_result_validation)
+        test_sim_sweep_result_validation
+        test_sim_changed_region
+        test_sim_motion_segment_processor
+        test_sim_sweep_axis_xyz
+        test_sim_async_chunk_builder
+        test_sim_sweep_tool_types
+        test_sim_sweep_five_axis
+        test_sim_prism_overlap_resolver
+        test_sim_sweep_instancing
+        test_sim_swept_volume_builder
+        test_sim_swept_mesh_depth_sampler
+        test_sim_sweep_batch
+        test_sim_three_axis_demo
+        test_sim_ball_hole_demo
+        bench_sweep_error
+        bench_chunk_size
+        bench_s_pipeline)
         target_compile_options(${t} PRIVATE /utf-8)
     endforeach()
 endif()
@@ -141,3 +237,18 @@ add_test(NAME sim.sweep_interval_classifier
          COMMAND test_sim_sweep_interval_classifier)
 add_test(NAME sim.sweep_result_validation
          COMMAND test_sim_sweep_result_validation)
+add_test(NAME sim.changed_region COMMAND test_sim_changed_region)
+add_test(NAME sim.motion_segment_processor COMMAND test_sim_motion_segment_processor)
+add_test(NAME sim.sweep_axis_xyz COMMAND test_sim_sweep_axis_xyz)
+add_test(NAME sim.async_chunk_builder COMMAND test_sim_async_chunk_builder)
+add_test(NAME sim.sweep_tool_types COMMAND test_sim_sweep_tool_types)
+add_test(NAME sim.sweep_five_axis COMMAND test_sim_sweep_five_axis)
+add_test(NAME sim.prism_overlap_resolver COMMAND test_sim_prism_overlap_resolver)
+add_test(NAME sim.sweep_instancing COMMAND test_sim_sweep_instancing)
+add_test(NAME sim.swept_volume_builder COMMAND test_sim_swept_volume_builder)
+add_test(NAME sim.swept_mesh_depth_sampler COMMAND test_sim_swept_mesh_depth_sampler)
+add_test(NAME sim.sweep_batch COMMAND test_sim_sweep_batch)
+add_test(NAME sim.three_axis_demo COMMAND test_sim_three_axis_demo)
+add_test(NAME sim.ball_hole_demo COMMAND test_sim_ball_hole_demo)
+add_test(NAME sim.bench_sweep_error COMMAND bench_sweep_error)
+add_test(NAME sim.bench_chunk_size COMMAND bench_chunk_size)

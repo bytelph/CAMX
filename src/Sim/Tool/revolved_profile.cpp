@@ -38,6 +38,22 @@ void ProfileSegment::sample(std::vector<Vec2>& out, int arcSubdiv) const {
     }
 }
 
+int samplesForChord(double radius, double spanRad, double chordTolerance, int minSamples,
+                    int maxSamples) {
+    if (minSamples < 2) minSamples = 2;
+    if (maxSamples < minSamples) maxSamples = minSamples;
+    if (!(spanRad > 0.0)) return minSamples;
+    if (!(chordTolerance > 0.0) || !(radius > 0.0)) return maxSamples;
+    const double ratio = 1.0 - chordTolerance / radius;
+    if (ratio <= -1.0) return minSamples;
+    const double step = 2.0 * std::acos(ratio <= -1.0 ? -1.0 : ratio); // 单步张角上界
+    if (!(step > 1e-9)) return maxSamples;
+    const int n = static_cast<int>(std::ceil(spanRad / step)) + 1;
+    if (n < minSamples) return minSamples;
+    if (n > maxSamples) return maxSamples;
+    return n;
+}
+
 Generatrix buildGeneratrix(const ToolProfile& profile, int arcSubdiv) {
     Generatrix g;
     const double weld = 1e-9; // 相邻重复点焊接容差(浮点误差)

@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "Sim/sim_types.h"
+#include "Sim/Common/sim_types.h"
 
 #include <TopoDS_Shape.hxx>
 
