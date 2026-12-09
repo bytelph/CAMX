@@ -1,0 +1,43 @@
+#pragma once
+
+// GPU 回转母线解析修正采样器(技术方案 §7.3 / 论文 §4.2.1 的轮廓修正,Phase 3)。
+//
+// 在 Phase 2 的 GPU 深度采样管线基础上,把母线段参数(std430 UBO)与每个位姿的逆矩阵
+// 上传到着色器,片元着色器对回转母线段做解析求交,消除离散网格的弦误差。输出与 CPU
+// 参考 AnalyticSweepDepthSampler 对照(§7.5),二者只在 float 精度内一致。
+
+#include "Sim/Common/geometry_tolerance.h"
+#include "Sim/NC/tool_pose.h"
+#include "Sim/Sweep/sweep_depth_result.h"
+#include "Sim/Sweep/sweep_roi.h"
+#include "Sim/Tool/revolved_profile.h"
+#include "Sim/Tool/tool_mesh.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace camx::sim {
+
+class SweepGpuCorrectedSampler {
+public:
+    SweepGpuCorrectedSampler();
+    ~SweepGpuCorrectedSampler();
+
+    SweepGpuCorrectedSampler(const SweepGpuCorrectedSampler&) = delete;
+    SweepGpuCorrectedSampler& operator=(const SweepGpuCorrectedSampler&) = delete;
+
+    bool available() const;
+    const std::string& error() const;
+
+    // 与 AnalyticSweepDepthSampler::sample 相同签名;GPU 不可用返回全 kNoDepth 空结果。
+    SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid, const Aabb& sweptAabb,
+                            const ToolProfile& profile, const ToolMesh& tool,
+                            const std::vector<ToolPose>& poses);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace camx::sim

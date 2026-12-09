@@ -23,7 +23,6 @@
         <file>qml/TreeRow.qml</file>
         <file>qml/Viewport.qml</file>
         <file>qml/OccViewport.qml</file>
-        <file>qml/SimulationBar.qml</file>
         <file>qml/DisplayModeSelector.qml</file>
         <file>qml/PickModeSelector.qml</file>
         <file>qml/DisplayToggles.qml</file>

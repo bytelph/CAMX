@@ -12,7 +12,7 @@
 - CMake ≥ 3.21
 - Qt 6.x（Widgets）
 - MSVC 2019/2022 或 MinGW（C++17）
-- 可选：OpenCASCADE（`-DCAMX_WITH_OCCT=ON`）、OpenVDB（`-DCAMX_WITH_OPENVDB=ON`）
+- 可选：OpenCASCADE（`-DCAMX_WITH_OCCT=ON`）
 
 ## 构建（Windows）
 

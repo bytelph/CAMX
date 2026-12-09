@@ -5,14 +5,12 @@
 #include <QtQml>
 
 #include "Gui/SystemTheme.h"
+#include "Gui/ToolLibraryController.h"
 #include "Gui/WindowController.h"
 
 #ifdef CAMX_HAS_OCCT
 #  include "Gui/GraphicsViewport.h"
-#  include "Gui/SimulationController.h"
 #  include "Gui/qtopengl_utils.h"
-#  include <QTimer>
-#  include <QWindow>
 #endif
 
 int main(int argc, char** argv) {
@@ -37,6 +35,9 @@ int main(int argc, char** argv) {
     // 系统主题（浅色/深色）检测，暴露给 QML
     auto* systemTheme = new SystemTheme(&app);
 
+    // 刀具库桥（全局刀具库读写，内核在 src/ToolLib）
+    auto* toolLibrary = new ToolLibraryController(&app);
+
     // 深色主题单例（QML 中以 Theme.xxx 访问）
     qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/qml/Theme.qml")),
                              "CAMX.Theme", 1, 0, "Theme");
@@ -52,13 +53,12 @@ int main(int argc, char** argv) {
 #ifdef CAMX_HAS_OCCT
     // OCCT AIS 视口（QQuickFramebufferObject）
     qmlRegisterType<GraphicsViewport>("CAMX.Graphics", 1, 0, "GraphicsViewport");
-    // 仿真控制器（D4 视口切削动画：播放/暂停/单步/重置）
-    qmlRegisterType<SimulationController>("CAMX.Simulation", 1, 0, "SimulationController");
 #endif
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("WindowController", windowController);
     engine.rootContext()->setContextProperty("SystemTheme", systemTheme);
+    engine.rootContext()->setContextProperty("ToolLib", toolLibrary);
 #ifdef CAMX_HAS_OCCT
     engine.rootContext()->setContextProperty("occAvailable", true);
 #else
@@ -76,24 +76,6 @@ int main(int argc, char** argv) {
                      },
                      Qt::QueuedConnection);
     engine.load(url);
-
-#ifdef CAMX_HAS_OCCT
-    // --demo-s:启动后自动运行 S 件案例(测试/演示钩子)。等窗口与 GL 视口就绪后触发
-    // setupS + play,便于无交互地跑通「布尔 + 重建」并截图核对 S 形槽。正常启动不加此参数。
-    if (QCoreApplication::arguments().contains(QStringLiteral("--demo-s"))) {
-        QTimer::singleShot(1500, &app, []() {
-            // 主文档窗口由 Main.qml 的 WindowManager.openNewWindow() 动态创建(非 engine
-            // 根对象),SimulationController 是 ApplicationWindow 的子对象,故遍历顶层窗口查找。
-            for (QWindow* w : QGuiApplication::topLevelWindows()) {
-                if (auto* ctrl = w->findChild<SimulationController*>()) {
-                    ctrl->setupS();
-                    ctrl->play();
-                    break;
-                }
-            }
-        });
-    }
-#endif
 
     return app.exec();
 }

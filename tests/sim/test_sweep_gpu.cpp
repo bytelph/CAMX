@@ -1,139 +1,168 @@
-// M5.1 GPU 路线单元测试:TriDexel 五轴扫掠体 OpenGL 表面建模采样(论文 4.2.1)。
-// 验收:GPU 实例化渲染 + 深度测试采样(sampleSweptDepthGpu / SweepGpuBackend::sampleSweptDepth)
-//       与 CPU 参考 sampleSweptDepthCpu 在 float 容差内一致(同为面片深度,未矫正)。
-// 无 GPU / 驱动不支持 4.3 核心上下文时 graceful skip(不判失败,CPU 路径仍是生产路径)。
-// 运行:cmake --build build --target test_sim_sweep_gpu,或 ctest -R sim.sweep_gpu。
+// Phase 2 单元测试:GPU 扫掠深度采样 vs CPU 参考采样(技术方案 §6.5、§17.2)。
+// 二者使用同一份离散刀具网格 / 位姿 / ROI,应在容差内逐像素一致。
+// 无 GL 3.3 可用时优雅跳过(返回 0),不使测试失败。
+//
+// 边界说明:采样网格恰好落在回转体轮廓(例如球头刀赤道 r=D/2)上的射线,CPU 的
+// Möller 求交(带 1e-9 容差)与 GPU 光栅化 top-left 规则对「顶点恰在射线上」判定不同,
+// 造成约一个圆弧采样步长的深度差(病态/边界像素)。故深度比较用中位数 / 90 分位,
+// 而非最大误差(与母线 GPU 修正测试的病态处理一致)。
 
-#include "Sim/gpu/sweep_gpu.h"
-#include "Sim/sim_types.h"
-#include "Sim/tool_profile.h"
-#include "Sim/tri_dexel.h"
-#include "Sim/tri_dexel_sweep.h"
+#include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Dexel/dexel_grid.h"
+#include "Sim/NC/tool_pose.h"
+#include "Sim/Sweep/sweep_depth_sampler.h"
+#include "Sim/Sweep/sweep_gpu.h"
+#include "Sim/Sweep/swept_aabb.h"
+#include "Sim/Tool/tool_factory.h"
+#include "Sim/Tool/tool_mesh.h"
+#include "test_runner.h"
 
+#include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <vector>
 
 namespace {
 
-int g_failures = 0;
-int g_checks = 0;
+using camx::sim::DexelGrid;
+using camx::sim::SweepDepthResult;
+using camx::sim::ToolMesh;
+using camx::sim::ToolPose;
 
-void check(bool cond, const char* file, int line, const char* expr) {
-    ++g_checks;
-    if (!cond) {
-        ++g_failures;
-        std::printf("FAIL %s:%d: %s\n", file, line, expr);
-    }
+DexelGrid makeZGrid(double uMin, double uCount, double du, double vMin, double vCount,
+                    double dv) {
+    DexelGrid g;
+    g.configure(static_cast<int>(uCount), static_cast<int>(vCount), uMin, vMin, du, dv);
+    return g;
 }
 
-void checkNear(double a, double b, double tol, const char* file, int line,
-               const char* ea, const char* eb) {
-    ++g_checks;
-    if (std::fabs(a - b) > tol) {
-        ++g_failures;
-        std::printf("FAIL %s:%d: |%s-%s| = |%.6f-%.6f| > %.1e\n", file, line, ea, eb, a, b, tol);
-    }
-}
+// 比较 GPU 与 CPU 结果:深度误差(对二者均有覆盖的像素)收集后统计中位数 / 90 分位。
+struct CompareStat {
+    double maxDepthErr = 0.0;
+    double medianDepthErr = 0.0;
+    double p90DepthErr = 0.0;
+    int coverMismatch = 0;
+    int bothCovered = 0;
+};
 
-camx::sim::TriMesh makeCube(const camx::sim::Vec3& mn, const camx::sim::Vec3& mx) {
-    using namespace camx::sim;
-    TriMesh m;
-    for (int i = 0; i < 8; ++i)
-        m.vertices.push_back({(i & 1) ? mx.x : mn.x, (i & 2) ? mx.y : mn.y,
-                              (i & 4) ? mx.z : mn.z});
-    auto face = [&](int a, int b, int c, int d) {
-        m.triangles.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
-        m.triangles.push_back({uint32_t(a), uint32_t(c), uint32_t(d)});
-    };
-    face(0, 1, 3, 2); face(4, 6, 7, 5); face(0, 4, 5, 1);
-    face(2, 3, 7, 6); face(0, 2, 6, 4); face(1, 5, 7, 3);
-    return m;
+CompareStat compare(const SweepDepthResult& g, const SweepDepthResult& c) {
+    CompareStat s;
+    if (g.width != c.width || g.height != c.height) {
+        s.maxDepthErr = 1e30;
+        s.medianDepthErr = 1e30;
+        s.p90DepthErr = 1e30;
+        s.coverMismatch = 1 << 30;
+        return s;
+    }
+    std::vector<double> errs;
+    const std::size_t n = static_cast<std::size_t>(g.width) * g.height;
+    for (std::size_t i = 0; i < n; ++i) {
+        const int px = static_cast<int>(i % g.width);
+        const int py = static_cast<int>(i / g.width);
+        const bool gc = g.hasCoverage(px, py);
+        const bool cc = c.hasCoverage(px, py);
+        if (gc != cc) {
+            ++s.coverMismatch;
+            continue;
+        }
+        if (!gc) {
+            continue;
+        }
+        ++s.bothCovered;
+        errs.push_back(std::fabs(static_cast<double>(g.bottom[i]) -
+                                 static_cast<double>(c.bottom[i])));
+        errs.push_back(std::fabs(static_cast<double>(g.top[i]) -
+                                 static_cast<double>(c.top[i])));
+    }
+    if (errs.empty()) {
+        return s;
+    }
+    std::sort(errs.begin(), errs.end());
+    s.maxDepthErr = errs.back();
+    const std::size_t medIdx = errs.size() / 2;
+    s.medianDepthErr = errs[medIdx];
+    const std::size_t p90Idx = std::min(errs.size() - 1, errs.size() * 9 / 10);
+    s.p90DepthErr = errs[p90Idx];
+    return s;
 }
 
 } // namespace
 
-#define CHECK(c) check((c), __FILE__, __LINE__, #c)
-#define CHECK_NEAR(a, b, tol) checkNear((a), (b), (tol), __FILE__, __LINE__, #a, #b)
-
 int main() {
     using namespace camx::sim;
-    using namespace camx::sim::gpu;
 
-    // 平底圆柱垂直下插(与 test_tri_dexel_sweep 用例 8 相同)。
-    const TriMesh cube = makeCube({0, 0, 0}, {10, 10, 10});
-    TriDexelModel model;
-    model.init(cube, 20);  // ul=0.5
+    const GeometryTolerance tol;
 
-    const Tool tool = makeTool(4.0, 0.0, 0.0, 10.0, 10.0);  // r=2, z 0..10
-    const Posture last{{5, 5, 10}, {0, 0, 1}};   // 刀尖 z=10
-    const Posture target{{5, 5, 5}, {0, 0, 1}};  // 下插到 z=5
-
-    SweepGpuBackend gpu;
-    std::printf("GPU sweep backend available: %s\n", gpu.available() ? "YES" : "NO");
+    camx::sim::SweepGpuSampler gpu;
     if (!gpu.available()) {
-        std::printf("  (no GL 4.3 context / shader compile failed -> skip, CPU reference remains production path)\n");
-        std::printf("0 checks, 0 failures (SKIPPED)\n");
+        std::printf("SKIP: GPU 不可用(%s)\n", gpu.error().c_str());
         return 0;
     }
 
-    const SweptDepth cpu = sampleSweptDepthCpu(tool, last, target, model, Dir::Z, 2.0);
-    const SweptDepth gd = gpu.sampleSweptDepth(tool, last, target, model, Dir::Z, 2.0);
+    // ================= 平底刀单刀位(平面,应近精确) =================
+    {
+        const ToolMesh tool = revolveProfile(makeFlatEndProfile(10.0, 20.0), 32, 8);
+        const std::vector<ToolPose> poses{makeToolPose({0, 0, 0}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+        const DexelGrid grid = makeZGrid(-5.0, 11, 1.0, -5.0, 11, 1.0);
 
-    CHECK(cpu.w() > 0 && cpu.h() > 0);
-    CHECK(gd.w() == cpu.w() && gd.h() == cpu.h());
+        const SweepDepthResult c =
+            SweepDepthSampler(tol).sample(DexelAxis::Z, grid, swept, tool, poses);
+        const SweepDepthResult g = gpu.sample(DexelAxis::Z, grid, swept, tool, poses);
 
-    // 1) 覆盖统计对比(非空格数 / hbot 最小 / htop 最大)。
-    auto stats = [](const SweptDepth& sd, std::size_t& n, double& hbMin, double& htMax) {
-        n = 0; hbMin = 1e30; htMax = -1e30;
-        for (int b = 0; b < sd.h(); ++b)
-            for (int a = 0; a < sd.w(); ++a) {
-                if (sd.empty(a, b)) continue;
-                ++n;
-                const auto [hb, ht] = sd.at(a, b);
-                hbMin = std::min(hbMin, hb);
-                htMax = std::max(htMax, ht);
-            }
-    };
-    std::size_t nCpu = 0, nGpu = 0;
-    double hbCpu = 0, htCpu = 0, hbGpu = 0, htGpu = 0;
-    stats(cpu, nCpu, hbCpu, htCpu);
-    stats(gd, nGpu, hbGpu, htGpu);
+        const CompareStat s = compare(g, c);
+        std::printf("[flat] max=%.3g med=%.3g p90=%.3g coverMismatch=%d bothCovered=%d\n",
+                    s.maxDepthErr, s.medianDepthErr, s.p90DepthErr, s.coverMismatch,
+                    s.bothCovered);
+        CHECK(s.bothCovered > 0);
+        CHECK(s.maxDepthErr < 1e-3);
+        CHECK(s.coverMismatch * 10 < s.bothCovered);
+    }
 
-    CHECK(nCpu > 0 && nGpu > 0);
-    // 覆盖面积基本一致。圆盘周界为 24 边形,顶点恰落在格点上时,GPU 光栅化
-    // (top-left 规则)与 CPU 精确射线-三角求交在边界格上的归属可能不同——
-    // 该差异与下方 border-mismatch 是同一现象(这里允许 ±4 格)。
-    CHECK(std::abs(long(nCpu) - long(nGpu)) <= 4);
-    CHECK_NEAR(hbCpu, hbGpu, 0.05);   // 底 = 目标刀尖 z=5
-    CHECK_NEAR(htCpu, htGpu, 0.05);   // 顶 = 起始刀尖 + 刀长 = 20
-    std::printf("  coverage: cpu=%zu gpu=%zu | hbot cpu=%.3f gpu=%.3f | htop cpu=%.3f gpu=%.3f\n",
-                nCpu, nGpu, hbCpu, hbGpu, htCpu, htGpu);
+    // ================= 球头刀单刀位(曲面,边界像素病态) =================
+    {
+        const ToolMesh tool = revolveProfile(makeBallEndProfile(10.0, 20.0), 64, 64);
+        const std::vector<ToolPose> poses{makeToolPose({0, 0, 0}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+        const DexelGrid grid = makeZGrid(-5.0, 11, 1.0, -5.0, 11, 1.0);
 
-    // 2) 逐格对比(两者皆非空的格子):取最大绝对误差。
-    double maxHb = 0.0, maxHt = 0.0;
-    std::size_t compared = 0, mismatch = 0;
-    for (int b = 0; b < cpu.h(); ++b)
-        for (int a = 0; a < cpu.w(); ++a) {
-            const bool eCpu = cpu.empty(a, b);
-            const bool eGpu = gd.empty(a, b);
-            if (eCpu && eGpu) continue;
-            if (eCpu != eGpu) { ++mismatch; continue; }  // 边界覆盖差异,单独计数
-            ++compared;
-            const auto [hb1, ht1] = cpu.at(a, b);
-            const auto [hb2, ht2] = gd.at(a, b);
-            maxHb = std::max(maxHb, std::fabs(hb1 - hb2));
-            maxHt = std::max(maxHt, std::fabs(ht1 - ht2));
-        }
-    CHECK(compared > 0);
-    CHECK_NEAR(maxHb, 0.0, 0.05);   // 逐格 hbot 一致(float 容差)
-    CHECK_NEAR(maxHt, 0.0, 0.05);   // 逐格 htop 一致
-    // 边界覆盖差异应极少(圆盘周界 24 边形离散,允许少量格)。
-    CHECK(mismatch <= 8);
-    std::printf("  cell-wise: compared=%zu max|dHb|=%.5f max|dHt|=%.5f border-mismatch=%zu\n",
-                compared, maxHb, maxHt, mismatch);
+        const SweepDepthResult c =
+            SweepDepthSampler(tol).sample(DexelAxis::Z, grid, swept, tool, poses);
+        const SweepDepthResult g = gpu.sample(DexelAxis::Z, grid, swept, tool, poses);
 
-    std::printf("%d checks, %d failures\n", g_checks, g_failures);
-    return g_failures == 0 ? 0 : 1;
+        const CompareStat s = compare(g, c);
+        std::printf("[ball] max=%.3g med=%.3g p90=%.3g coverMismatch=%d bothCovered=%d\n",
+                    s.maxDepthErr, s.medianDepthErr, s.p90DepthErr, s.coverMismatch,
+                    s.bothCovered);
+        CHECK(s.bothCovered > 0);
+        // 内部像素应近精确;仅轮廓边界像素可有一个圆弧步长(≈0.123)的误差。
+        CHECK(s.medianDepthErr < 1e-3);
+        CHECK(s.p90DepthErr < 1e-2);
+        CHECK(s.maxDepthErr < 0.15);
+        CHECK(s.coverMismatch * 10 < s.bothCovered);
+    }
+
+    // ================= 平底刀扫掠(两刀位并集,平面,应近精确) =================
+    {
+        const ToolMesh tool = revolveProfile(makeFlatEndProfile(10.0, 20.0), 32, 8);
+        const std::vector<ToolPose> poses{
+            makeToolPose({0, 0, 0}, {0, 0, 1}),
+            makeToolPose({10, 0, 0}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+        const DexelGrid grid = makeZGrid(-5.0, 21, 1.0, -5.0, 11, 1.0);
+
+        const SweepDepthResult c =
+            SweepDepthSampler(tol).sample(DexelAxis::Z, grid, swept, tool, poses);
+        const SweepDepthResult g = gpu.sample(DexelAxis::Z, grid, swept, tool, poses);
+
+        const CompareStat s = compare(g, c);
+        std::printf("[swept] max=%.3g med=%.3g p90=%.3g coverMismatch=%d bothCovered=%d\n",
+                    s.maxDepthErr, s.medianDepthErr, s.p90DepthErr, s.coverMismatch,
+                    s.bothCovered);
+        CHECK(s.bothCovered > 0);
+        CHECK(s.maxDepthErr < 1e-3);
+        CHECK(s.coverMismatch * 10 < s.bothCovered);
+    }
+
+    return camx::test::reportAndExit();
 }

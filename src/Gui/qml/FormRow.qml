@@ -10,6 +10,9 @@ Item {
     property string placeholder: ""
     property int labelWidth: 62
 
+    // 输入框结束编辑（回车 / 失焦）时发出，供外部回写参数。
+    signal editingFinished()
+
     implicitHeight: 26
     width: parent ? parent.width : 0
 
@@ -42,6 +45,7 @@ Item {
         leftPadding: 8
         rightPadding: 8
         selectByMouse: true
+        onEditingFinished: row.editingFinished()
 
         background: Rectangle {
             radius: 3

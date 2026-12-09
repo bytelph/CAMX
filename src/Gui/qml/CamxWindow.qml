@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Window
 import CAMX.Theme 1.0
 import CAMX.NotificationManager 1.0
-import CAMX.Simulation 1.0
 
 // 单个 CAMX 文档窗口：由 WindowManager 在同一进程内动态创建（「新建项目」即再开一个）。
 // 每个窗口拥有独立的 ribbon / 3D 视口 / 状态栏 / 项目树与无边框窗口控制。
@@ -42,16 +41,19 @@ ApplicationWindow {
         mainViewport.exportFile(url)
     }
 
+    // —— 项目数据（M0 占位）——
+    // 刀具库的「装配列表」属于当前项目，而不是全局配置：
+    //   * 新建窗口 = 新建项目 → 首次打开刀具库为空（不再回退到示例库 / 全局存档）
+    //   * 同一窗口内关闭再打开刀具库 → 数据保留
+    //   * .ccpj 读写尚未实现，因此项目状态先由窗口对象持有；接入文档模块后
+    //     保存/打开项目时序列化 / 恢复本属性即可。
+    // 注意：不要再写 %APPDATA%/CAMX/CAMX/tool_library.json——那是「全局刀具库」，
+    // 若与项目列表共用会让所有窗口共享同一份装配数据。
+    property var projectToolLibrary: ({ assemblies: [], equipSeq: 0 })
+
     // 「刀具库」：打开模态刀具库对话框（Ribbon 的「文件/配置」或「配置」页按钮调用）
     function openToolLibrary() {
         toolLibraryDialog.open()
-    }
-
-    // 仿真控制器：每个文档窗口一个，绑定到本窗口的原生 OCCT 视口，
-    // 由「仿真/几何仿真」与视口底部播放条驱动（播放/暂停/单步/重置）。
-    SimulationController {
-        id: simController
-        viewport: mainViewport.gfxViewport
     }
 
     // 主内容区：用显式锚点纵向堆叠（而非 ColumnLayout）。中央视口区直接锚在 ribbon 底部，
@@ -64,7 +66,6 @@ ApplicationWindow {
         anchors.right: parent.right
         target: root
         viewport: mainViewport
-        simController: simController
     }
 
     StatusBar {
@@ -89,16 +90,6 @@ ApplicationWindow {
         Viewport {
             id: mainViewport
             anchors.fill: parent
-        }
-
-        // 仿真播放控制条：悬浮在视口底部中央（就绪后自动显示）
-        SimulationBar {
-            id: simulationBar
-            controller: simController
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
-            z: 10
         }
 
         // 消息通知气泡：悬浮在 3D 视口顶部（ribbon 正下方），像手机推送一样弹出

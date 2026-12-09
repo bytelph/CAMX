@@ -1,17 +1,19 @@
 set(GUI_HEADERS
     WindowController.h
     SystemTheme.h
+    ToolLibraryController.h
 )
 
 set(GUI_SOURCES
     WindowController.cpp
     SystemTheme.cpp
+    ToolLibraryController.cpp
 )
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）
 if(CAMX_WITH_OCCT)
-    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h SimulationController.h SimulationEngine.h)
-    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp SimulationController.cpp SimulationEngine.cpp)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h)
+    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp)
 endif()
 
 add_library(camx_gui STATIC ${GUI_SOURCES} ${GUI_HEADERS} qml.qrc)
@@ -25,11 +27,17 @@ target_link_libraries(camx_gui PUBLIC
     Qt6::QuickLayouts
     Qt6::OpenGL
     Qt6::QuickDialogs2
+    camx_toollib
 )
+
+# 源码 / 注释为 UTF-8（含中文）；显式 /utf-8，避免 GBK 代码页破坏词法。
+if(MSVC)
+    target_compile_options(camx_gui PUBLIC /utf-8)
+endif()
 
 # OCCT 渲染（camx_graphics 的 PUBLIC 依赖会透传 OCCT include/lib 与链接库）
 if(CAMX_WITH_OCCT)
-    target_link_libraries(camx_gui PUBLIC camx_graphics camx_sim)
+    target_link_libraries(camx_gui PUBLIC camx_graphics)
     # 供 main.cpp 条件编译（OCCT 视口注册 / platformSetup）
     target_compile_definitions(camx_gui PUBLIC CAMX_HAS_OCCT)
 endif()

@@ -8,16 +8,13 @@
 #include "Graphics/graphics_shape_reader.h"
 #include "Graphics/graphics_shape_writer.h"
 #include "Graphics/graphics_utils.h"
-#include "Graphics/mesh_to_shape.h"
 #include "Graphics/opengl_utils.h"
-
-#include "Sim/simulation.h"
-#include "Sim/mesh_lod.h"   // decimateMesh（优化 #4：渲染线程视口 LOD）
 
 #include <AIS_DisplayMode.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_Trihedron.hxx>
 #include <AIS_ViewCube.hxx>
+#include <Aspect_GradientFillMethod.hxx>
 #include <Aspect_GridDrawMode.hxx>
 #include <Aspect_GridType.hxx>
 #include <Aspect_NeutralWindow.hxx>
@@ -26,6 +23,8 @@
 #include <Aspect_TypeOfHighlightMethod.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -56,9 +55,16 @@
 #include <Prs3d_ShadingAspect.hxx>
 #include <Prs3d_TypeOfHighlight.hxx>
 #include <Quantity_Color.hxx>
+#include <Standard_Failure.hxx>
 #include <StdSelect_ViewerSelector3d.hxx>
 #include <TDocStd_Document.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <TopLoc_Location.hxx>
 #include <V3d_TypeOfOrientation.hxx>
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
@@ -137,69 +143,404 @@ int pickSelectionMode(const Mayo::GraphicsObjectPtr& object, GraphicsViewport::P
     return -1;
 }
 
-// 由刀具回转母线(Sim::Tool.profile)构建 OCCT 刀具实体:母线放在 (r,z)→(X,Z) 平面(Y=0),
-// 首尾闭合后绕 Z 轴旋转 360°。刀尖在原点、刀轴沿 +Z,与 Sim 内核的刀具坐标系一致。
-TopoDS_Shape buildToolShape(const camx::sim::Tool& tool)
+} // namespace
+
+// ---------------------------------------------------------------------------
+// 刀具三维模型生成（刀具库「3D 窗口」预览）
+// ---------------------------------------------------------------------------
+// 刀具轴线沿 Z、刀尖朝下（-Z）。在 XZ 半平面（x≥0）拼出外轮廓，绕 Z 轴回转成实体。
+// 尺寸为毫米，采用与 QML ToolParamsPanel 默认参数一致的示意值。
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// 直线边（XZ 平面内，y=0）。退化输入（两点重合/非法坐标）会让 OCCT 抛 Standard_Failure；
+// 渲染线程无上层捕获会直接 terminate，这里兜底返回空边，由 revolveEdges 统一判定。
+TopoDS_Edge lineEdge(double x0, double z0, double x1, double z1)
 {
-    if (tool.profile.empty())
+    try {
+        return BRepBuilderAPI_MakeEdge(gp_Pnt(x0, 0.0, z0), gp_Pnt(x1, 0.0, z1)).Edge();
+    } catch (const Standard_Failure&) {
+        return TopoDS_Edge();
+    }
+}
+
+// 圆弧边（三点定弧，XZ 平面内）。三点共线/退化时 GC_MakeArcOfCircle 抛异常，同样兜底。
+TopoDS_Edge arcEdge(const gp_Pnt& p1, const gp_Pnt& p2, const gp_Pnt& p3)
+{
+    try {
+        return BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(p1, p2, p3).Value()).Edge();
+    } catch (const Standard_Failure&) {
+        return TopoDS_Edge();
+    }
+}
+
+// 把闭合轮廓边拼成 wire → 平面 face → 绕 Z 轴整周回转成实体。
+// 任一环节失败（空边、wire/face/revol 构造不完成）都返回空 shape，绝不抛异常上抛渲染线程。
+TopoDS_Shape revolveEdges(const std::vector<TopoDS_Edge>& edges)
+{
+    try {
+        if (edges.empty())
+            return TopoDS_Shape();
+
+        BRepBuilderAPI_MakeWire wireMaker;
+        for (const auto& e : edges) {
+            if (e.IsNull())
+                return TopoDS_Shape();   // 有退化/失败边 → 轮廓不完整
+            wireMaker.Add(e);
+        }
+        if (!wireMaker.IsDone())
+            return TopoDS_Shape();
+
+        BRepBuilderAPI_MakeFace faceMaker(wireMaker.Wire());
+        if (!faceMaker.IsDone())
+            return TopoDS_Shape();
+
+        BRepPrimAPI_MakeRevol revol(
+            faceMaker.Face(),
+            gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)),
+            2.0 * kPi);
+        if (!revol.IsDone())
+            return TopoDS_Shape();
+
+        return revol.Shape();
+    } catch (const Standard_Failure&) {
         return TopoDS_Shape();
+    }
+}
 
-    BRepBuilderAPI_MakeWire wireBuilder;
-    for (const camx::sim::ToolSegment& seg : tool.profile) {
-        const gp_Pnt p0(seg.p0.x, 0.0, seg.p0.y);
-        const gp_Pnt p1(seg.p1.x, 0.0, seg.p1.y);
+// 刀具预览零件：一个回转体 + 材质 + 平面底色 + 透明度。
+struct ToolPart {
+    TopoDS_Shape shape;
+    Graphic3d_MaterialAspect material;
+    Quantity_Color color;     // 平面底色（经 SetColor → InteriorColor，与材质扩散色一致，仅兜底）
+    double transparency;
+};
 
-        if (seg.isArc() && seg.radius > 1e-12) {
-            const gp_Pnt center(seg.center.x, 0.0, seg.center.y);
-            // 圆弧中点(圆弧角 < 180°):p0/p1 相对圆心的单位向量角平分线方向。
-            // 用三点 GC_MakeArcOfCircle 消除 gp_Circ 参数方向歧义,精确复现论文 A1 圆角。
-            gp_Vec v0(center, p0);
-            gp_Vec v1(center, p1);
-            const double l0 = v0.Magnitude();
-            const double l1 = v1.Magnitude();
-            if (l0 < 1e-12 || l1 < 1e-12) {
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-                continue;
-            }
-            v0 /= l0;
-            v1 /= l1;
-            gp_Vec bisector = v0 + v1;
-            if (bisector.Magnitude() < 1e-12) {
-                // 直径对点(180°,此处不会发生):兜底按直线
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-                continue;
-            }
-            bisector.Normalize();
-            const gp_Pnt pmid = center.Translated(bisector.Multiplied(seg.radius));
+// 金属金色材质：暖金扩散色 + 暖色强高光 + 高光亮度，营造金属光泽。
+// 关键点：必须从命名材质（NOM_GOLD，物理材质 Graphic3d_MATERIAL_PHYSIC）构造，再改各颜色分量。
+// 直接用默认构造 Graphic3d_MaterialAspect m; 得到的是 ASPECT 类型材质，其 DiffuseColor 会被
+// 渲染器忽略（颜色改走 InteriorColor），导致 SetDiffuseColor(金色) 完全无效、渲染成默认灰——
+// 这正是之前「金不像金、银像灰」的根因。
+// 注意：不能再设自发光（Emissive），自发光会把表面打平成「柠檬黄」，破坏金属质感。
+Graphic3d_MaterialAspect metalGold()
+{
+    Graphic3d_MaterialAspect m(Graphic3d_NOM_GOLD);
+    m.SetAmbientColor(Quantity_Color(0.22, 0.14, 0.02, Quantity_TOC_RGB));
+    m.SetDiffuseColor(Quantity_Color(0.85, 0.62, 0.06, Quantity_TOC_RGB));
+    m.SetSpecularColor(Quantity_Color(1.00, 0.85, 0.40, Quantity_TOC_RGB));
+    m.SetEmissiveColor(Quantity_Color(0.00, 0.00, 0.00, Quantity_TOC_RGB));
+    m.SetShininess(0.85f);
+    return m;
+}
 
-            GC_MakeArcOfCircle arcMaker(p0, pmid, p1);
-            if (arcMaker.IsDone())
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(arcMaker.Value()).Edge());
-            else
-                wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-        }
-        else {
-            wireBuilder.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
-        }
+// 金属银色材质：中性灰扩散色 + 纯白强高光 + 高光亮度，营造金属光泽；无自发光。
+Graphic3d_MaterialAspect metalSilver()
+{
+    Graphic3d_MaterialAspect m(Graphic3d_NOM_SILVER);
+    m.SetAmbientColor(Quantity_Color(0.18, 0.20, 0.23, Quantity_TOC_RGB));
+    m.SetDiffuseColor(Quantity_Color(0.55, 0.58, 0.63, Quantity_TOC_RGB));
+    m.SetSpecularColor(Quantity_Color(1.00, 1.00, 1.00, Quantity_TOC_RGB));
+    m.SetEmissiveColor(Quantity_Color(0.00, 0.00, 0.00, Quantity_TOC_RGB));
+    m.SetShininess(0.90f);
+    return m;
+}
+
+// 金属深灰材质：刀柄专用。深灰扩散色 + 较弱高光（避免过亮反光），整体呈深灰金属。
+Graphic3d_MaterialAspect metalDarkGray()
+{
+    Graphic3d_MaterialAspect m(Graphic3d_NOM_STEEL);
+    m.SetAmbientColor(Quantity_Color(0.08, 0.09, 0.10, Quantity_TOC_RGB));
+    m.SetDiffuseColor(Quantity_Color(0.30, 0.32, 0.35, Quantity_TOC_RGB));
+    m.SetSpecularColor(Quantity_Color(0.45, 0.48, 0.52, Quantity_TOC_RGB));
+    m.SetEmissiveColor(Quantity_Color(0.00, 0.00, 0.00, Quantity_TOC_RGB));
+    m.SetShininess(0.60f);
+    return m;
+}
+
+// 从 QML 传入的参数映射（toolParams JS 对象 → QVariantMap）读取数值，缺省/非法时回退默认值。
+double paramValue(const QVariantMap& params, const char* key, double def)
+{
+    bool ok = false;
+    const double d = params.value(QString::fromLatin1(key)).toDouble(&ok);
+    return ok ? d : def;
+}
+
+TopoDS_Shape makeToolShape(const QString& kind)
+{
+    // 默认尺寸（mm，示意值，与 ToolParamsPanel 默认参数一致）
+    const double fluteR = 5.0;    // 刃部半径（D10 → R5）
+    const double ballR  = 5.0;    // 球头半径
+    const double LC     = 30.0;   // 刃部长度
+    const double LT     = 100.0;  // 刀具总长
+    const double shankR = 5.0;    // 刀杆半径（DB=0 → 与刃部同径）
+
+    std::vector<TopoDS_Edge> edges;
+
+    if (kind == "ball") {
+        // 球头立铣刀：半球刀尖 + 圆柱刃部/刀杆
+        edges = {
+            lineEdge(0.0, LT, shankR, LT),
+            lineEdge(shankR, LT, shankR, 0.0),
+            arcEdge(gp_Pnt(shankR, 0.0, 0.0),
+                    gp_Pnt(ballR * 0.70710678, 0.0, -ballR * 0.70710678),
+                    gp_Pnt(0.0, 0.0, -ballR)),
+            lineEdge(0.0, -ballR, 0.0, LT)
+        };
+    }
+    else if (kind == "drill") {
+        // 钻头：锥尖 + 圆柱
+        const double tipH = shankR * 0.6;   // 顶角约 118°
+        edges = {
+            lineEdge(0.0, LT, shankR, LT),
+            lineEdge(shankR, LT, shankR, 0.0),
+            lineEdge(shankR, 0.0, 0.0, -tipH),
+            lineEdge(0.0, -tipH, 0.0, LT)
+        };
+    }
+    else if (kind == "taper") {
+        // 锥度立铣刀：刀杆 + 锥台刃部
+        const double tipR = fluteR * 0.6;
+        edges = {
+            lineEdge(0.0, LT, shankR, LT),
+            lineEdge(shankR, LT, shankR, LC),
+            lineEdge(shankR, LC, tipR, 0.0),
+            lineEdge(tipR, 0.0, 0.0, 0.0),
+            lineEdge(0.0, 0.0, 0.0, LT)
+        };
+    }
+    else if (kind == "holder_param" || kind == "holder_coord") {
+        // 刀柄：法兰 + 锥柄（阶梯圆柱）
+        const double flangeR = 12.5;   // 法兰半径（D25）
+        const double bodyR   = 7.5;    // 刀柄体半径（D15）
+        const double flangeH = 6.0;    // 法兰高度
+        const double bodyH   = 20.0;   // 刀柄体高度
+        const double top = flangeH + bodyH;
+        edges = {
+            lineEdge(0.0, top, flangeR, top),
+            lineEdge(flangeR, top, flangeR, bodyH),
+            lineEdge(flangeR, bodyH, bodyR, bodyH),
+            lineEdge(bodyR, bodyH, bodyR, 0.0),
+            lineEdge(bodyR, 0.0, 0.0, 0.0),
+            lineEdge(0.0, 0.0, 0.0, top)
+        };
+    }
+    else if (kind == "probe_ball" || kind == "renishaw") {
+        // 测头：探杆 + 球头
+        const double stemR = 1.5;
+        const double tipR  = 3.0;
+        edges = {
+            lineEdge(0.0, LT, stemR, LT),
+            lineEdge(stemR, LT, stemR, tipR),
+            lineEdge(stemR, tipR, tipR, tipR),
+            arcEdge(gp_Pnt(tipR, 0.0, tipR),
+                    gp_Pnt(tipR * 0.70710678, 0.0, tipR - tipR * 0.70710678),
+                    gp_Pnt(0.0, 0.0, 0.0)),
+            lineEdge(0.0, 0.0, 0.0, LT)
+        };
+    }
+    else {
+        // 平底立铣刀 / 其余类型：圆柱体（通用兜底，保证 3D 窗口始终有模型可显示）
+        edges = {
+            lineEdge(0.0, LT, shankR, LT),
+            lineEdge(shankR, LT, shankR, 0.0),
+            lineEdge(shankR, 0.0, 0.0, 0.0),
+            lineEdge(0.0, 0.0, 0.0, LT)
+        };
     }
 
-    // 闭合母线:从轮廓终点 (0, L) 沿旋转轴回到原点 (0, 0)
-    if (!tool.profile.empty()) {
-        const gp_Pnt last(tool.profile.back().p1.x, 0.0, tool.profile.back().p1.y);
-        const gp_Pnt origin(0.0, 0.0, 0.0);
-        if (last.SquareDistance(origin) > 1e-18)
-            wireBuilder.Add(BRepBuilderAPI_MakeEdge(last, origin).Edge());
+    return revolveEdges(edges);
+}
+
+// 球头立铣刀（球头刀）：切削部（金色）= 半球刀尖 + 圆柱刃部；刀杆（银色）= 上段圆柱。
+// 尺寸由参数 D（直径）/ LC（刃长）/ LT（总长）/ DB（刀杆直径）决定；球头半径 = D/2。
+// 非刃部（刀杆）按 mode 区分：0/2 = 笔直单段直杆（DB），1 = 台阶两段（D1/L1 + D2/L2）。
+std::vector<ToolPart> makeBallMillParts(const QVariantMap& params)
+{
+    const double D  = paramValue(params, "D", 10.0);
+    const double LC = paramValue(params, "LC", 30.0);
+    const double LT = paramValue(params, "LT", 100.0);
+    const double B  = paramValue(params, "B", 0.0);                       // 锥度：刃部顶径 = D + B
+    const double DB = paramValue(params, "DB", 0.0);
+    const int    mode = static_cast<int>(paramValue(params, "mode", 0.0));
+    const double D1 = paramValue(params, "D1", 0.0);
+    const double L1 = paramValue(params, "L1", 0.0);
+    const double D2 = paramValue(params, "D2", 0.0);
+    const double L2 = paramValue(params, "L2", 0.0);
+
+    const double fluteR    = std::max(D / 2.0, 0.1);                      // 刃部底半径 D/2（球头）
+    const double fluteTopR = std::max((D + B) / 2.0, 0.1);                // 刃部顶半径 (D+B)/2（B>0 时锥面）
+    const double ballR  = fluteR;                                         // 球头半径 = D/2
+    const double LCt = std::max(LC, 0.5);                                 // 刃长（防退化）
+    const double LTt = std::max(LT, LCt + 0.5);                           // 总长（须大于刃长）
+
+    std::vector<ToolPart> parts;
+
+    // 切削部（金色）：刃部（B>0 时锥面，顶径 D+B；B=0 时圆柱）+ 底部半球，z ∈ [-ballR, LCt]
+    parts.push_back({ revolveEdges({
+            lineEdge(0.0, LCt, fluteTopR, LCt),                           // 顶面（半径 (D+B)/2）
+            lineEdge(fluteTopR, LCt, fluteR, 0.0),                        // 侧面（顶 (D+B)/2 → 底 D/2，锥面/圆柱）
+            arcEdge(gp_Pnt(fluteR, 0.0, 0.0),
+                    gp_Pnt(ballR * 0.70710678, 0.0, -ballR * 0.70710678),
+                    gp_Pnt(0.0, 0.0, -ballR)),
+            lineEdge(0.0, -ballR, 0.0, LCt)
+        }), metalGold(),
+        Quantity_Color(0.85, 0.62, 0.06, Quantity_TOC_RGB), 0.0 });
+
+    // 非刃部（刀杆，银色）：台阶模式 = 刃部顶 → D1 连接圆 → 主杆段(D2) 三段连续回转；
+    // 其余（笔直/坐标化）= 单段直杆（DB，DB=0 时与刃部同径）。
+    //
+    // 台阶参数语义（自刀尖 z=0 向上量起，均为绝对高度，非段长）：
+    //   D  = 刃部直径；D1 = 中间连接圆直径；D2 = 主杆段直径
+    //   L1 = D1 圆离刀尖高度；L2 = 主杆段(D2)下端面离刀尖高度
+    // 中间连接面（刃部顶 LC → D1 圆 L1 → 主杆段底 L2）用单条连续轮廓回转：
+    // 直线边回转后是锥面（两端半径相等时是圆柱面），端面连续不断开。旧版用独立柱体
+    // 堆叠会在 L1<L2 时留缝隙，且单「台阶肩」轮廓在 D1==D2 时零长边退化会崩溃。
+    if (mode == 1 && D1 > 0.0 && D2 > 0.0) {
+        const double r0 = fluteTopR;                           // 刃部顶半径 (D+B)/2（锥度后连接面从这里起）
+        const double r1 = std::max(D1 / 2.0, 0.1);             // 中间连接圆半径 D1/2
+        const double r2 = std::max(D2 / 2.0, 0.1);             // 主杆段半径 D2/2
+        const double zF   = LCt;                               // 刃部顶
+        const double z1   = std::max(L1, zF + 0.5);            // D1 圆高度（须高于刃部顶）
+        const double z2   = std::max(L2, z1 + 0.5);            // 主杆段下端面（须高于 D1 圆）
+        const double zTop = std::max(LTt, z2 + 0.5);           // 主杆段顶（须高于底）
+
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, zF, r0, zF),      // 下端面（刃部顶，与切削部顶面重合）
+                lineEdge(r0, zF, r1, z1),       // 下锥面（D → D1）
+                lineEdge(r1, z1, r2, z2),       // 上锥面（D1 → D2）
+                lineEdge(r2, z2, r2, zTop),     // 主杆段圆柱侧面
+                lineEdge(r2, zTop, 0.0, zTop),  // 主杆段顶面
+                lineEdge(0.0, zTop, 0.0, zF)    // 轴线
+            }), metalSilver(),
+            Quantity_Color(0.55, 0.58, 0.63, Quantity_TOC_RGB), 0.0 });
+    } else {
+        const double shankR = DB > 0.0 ? std::max(DB / 2.0, 0.1) : fluteTopR; // 刀杆半径（DB=0 同刃部顶径）
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, LCt, shankR, LCt),
+                lineEdge(shankR, LCt, shankR, LTt),
+                lineEdge(shankR, LTt, 0.0, LTt),
+                lineEdge(0.0, LTt, 0.0, LCt)
+            }), metalSilver(),
+            Quantity_Color(0.55, 0.58, 0.63, Quantity_TOC_RGB), 0.0 });
     }
 
-    if (!wireBuilder.IsDone())
-        return TopoDS_Shape();
+    return parts;
+}
 
-    const TopoDS_Wire wire = wireBuilder.Wire();
-    BRepPrimAPI_MakeRevol revolver(wire, gp_Ax1(gp::Origin(), gp::DZ()),
-                                   2.0 * 3.14159265358979323846);
-    if (!revolver.IsDone())
-        return TopoDS_Shape();
-    return revolver.Shape();
+// 刀柄零件（参数化段生成，深灰金属）；在 makeToolParts 之前前向声明，供刀具/刀柄统一入口调用。
+std::vector<ToolPart> makeHolderParts(const QString& holderKind, const QVariantMap& params);
+
+// 按类型 + 参数生成刀具零件；球头刀走参数化双色路径，刀柄走参数化段路径，其余类型沿用单件银色兜底。
+std::vector<ToolPart> makeToolParts(const QString& kind, const QVariantMap& params)
+{
+    if (kind == "ball")
+        return makeBallMillParts(params);
+
+    // 刀柄类型统一走参数化段生成（深灰金属），与装配模式一致，避免单独预览时退回旧银色轮廓。
+    if (kind == "holder_param" || kind == "holder_coord")
+        return makeHolderParts(kind, params);
+
+    const TopoDS_Shape shape = makeToolShape(kind);
+    if (shape.IsNull())
+        return {};
+    return { { shape, metalSilver(),
+               Quantity_Color(0.55, 0.58, 0.63, Quantity_TOC_RGB), 0.0 } };
+}
+
+// 单段刀柄：截锥（上圆半径 rTop、下圆半径 rBot、高 h），几何位于 z∈[0,h]。
+// 上圆（z=h，半径 rTop=D/2）在下圆（z=0，半径 rBot=(D-B)/2）之上，即自下而上外扩。
+// r>0 时对下圆（z=0）棱边做圆角；圆角失败（R 过大）时退回未圆角截锥。
+TopoDS_Shape makeHolderSection(double rTop, double rBot, double h, double r)
+{
+    TopoDS_Shape solid = revolveEdges({
+        lineEdge(0.0, 0.0, rBot, 0.0),   // 下端面（下圆，半径 rBot）
+        lineEdge(rBot, 0.0, rTop, h),    // 侧面（下圆 → 上圆，自下而上外扩）
+        lineEdge(rTop, h, 0.0, h),       // 上端面（上圆，半径 rTop）
+        lineEdge(0.0, h, 0.0, 0.0)       // 轴线
+    });
+    if (solid.IsNull() || r <= 0.0)
+        return solid;
+
+    // 找出下圆棱边：两端点都位于 z=0（上圆在 z=h、回转缝线跨 z=0..h，均不匹配）。
+    BRepFilletAPI_MakeFillet fillet(solid);
+    bool added = false;
+    for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next()) {
+        const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+        TopExp_Explorer vx(edge, TopAbs_VERTEX);
+        if (!vx.More()) continue;
+        const double z0 = BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())).Z();
+        vx.Next();
+        if (!vx.More()) continue;
+        const double z1 = BRep_Tool::Pnt(TopoDS::Vertex(vx.Current())).Z();
+        if (std::abs(z0) < 1e-6 && std::abs(z1) < 1e-6) {
+            fillet.Add(r, edge);
+            added = true;
+            break;
+        }
+    }
+    if (!added)
+        return solid;
+    fillet.Build();
+    return fillet.IsDone() ? fillet.Shape() : solid;
+}
+
+// 刀柄零件：按参数化段（sections）生成，深灰金属。每段为截锥：上圆直径 D、高 L、
+// 下圆直径 D-B（下圆比上圆小 B）、下圆棱边圆角 R。段自下而上（#1 最底）依次堆叠。
+std::vector<ToolPart> makeHolderParts(const QString& holderKind, const QVariantMap& params)
+{
+    (void)holderKind;
+
+    QVariantList sections = params.value(QStringLiteral("sections")).toList();
+    if (sections.isEmpty()) {
+        // 兜底默认：与旧 makeToolShape("holder_param") 轮廓一致（下圆柱 + 上法兰）。
+        QVariantMap s1; s1[QStringLiteral("D")] = 15.0; s1[QStringLiteral("L")] = 6.0;
+                        s1[QStringLiteral("B")] = 0.0;  s1[QStringLiteral("R")] = 0.0;
+        QVariantMap s2; s2[QStringLiteral("D")] = 25.0; s2[QStringLiteral("L")] = 20.0;
+                        s2[QStringLiteral("B")] = 3.0;  s2[QStringLiteral("R")] = 2.0;
+        sections << s1 << s2;
+    }
+
+    const Quantity_Color darkGray(0.30, 0.32, 0.35, Quantity_TOC_RGB);
+    std::vector<ToolPart> parts;
+    double zBase = 0.0;
+    for (const QVariant& sv : sections) {
+        const QVariantMap m = sv.toMap();
+        const double D = paramValue(m, "D", 15.0);
+        const double L = paramValue(m, "L", 10.0);
+        const double B = paramValue(m, "B", 0.0);
+        const double R = paramValue(m, "R", 0.0);
+        const double rTop = std::max(D / 2.0, 0.05);
+        const double rBot = std::max((D - B) / 2.0, 0.05);
+        const double h    = std::max(L, 0.1);
+
+        TopoDS_Shape solid = makeHolderSection(rTop, rBot, h, std::max(R, 0.0));
+        if (solid.IsNull())
+            continue;
+
+        gp_Trsf trsf; trsf.SetTranslation(gp_Vec(0.0, 0.0, zBase));
+        solid = solid.Moved(TopLoc_Location(trsf));
+
+        parts.push_back({ solid, metalDarkGray(), darkGray, 0.0 });
+        zBase += h;
+    }
+    return parts;
+}
+
+// 一组零件的最高 Z 坐标（用于把刀柄平移到刀具正上方）。
+double partsMaxZ(const std::vector<ToolPart>& parts)
+{
+    double mz = -1e300;
+    for (const auto& p : parts) {
+        Bnd_Box box;
+        BRepBndLib::Add(p.shape, box);
+        if (box.IsVoid())
+            continue;
+        double xmin = 0, ymin = 0, zmin = 0, xmax = 0, ymax = 0, zmax = 0;
+        box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+        mz = std::max(mz, zmax);
+    }
+    return mz > -1e299 ? mz : 0.0;
 }
 
 } // namespace
@@ -238,16 +579,14 @@ public:
         viewport->m_input->wheelDelta = 0;   // 消费累计的滚轮增量
         viewport->m_input->importPath.clear();   // 消费待导入请求
         viewport->m_input->exportPath.clear();   // 消费待导出请求
+        viewport->m_input->toolShapeKind.clear();   // 消费待显示刀具模型请求
+        viewport->m_input->toolParams.clear();      // 消费待显示刀具模型的参数
+        viewport->m_input->holderShapeKind.clear(); // 消费待显示刀柄请求
+        viewport->m_input->holderParams.clear();    // 消费待显示刀柄参数
         viewport->m_input->pendingDisplayMode = -1;   // 消费待切换显示模式请求
         viewport->m_input->pendingPickMode = -1;      // 消费待切换拾取模式请求
         viewport->m_input->pendingGridVisible = -1;   // 消费待切换网格显示请求
         viewport->m_input->pendingOriginVisible = -1; // 消费待切换坐标系显示请求
-        viewport->m_input->pendingMesh.reset();       // 消费待显示的仿真网格请求
-        viewport->m_input->pendingSimTool.reset();        // 消费待构建刀具形状请求
-        viewport->m_input->pendingSimWorkpiece.reset();   // 消费待显示工件网格请求
-        viewport->m_input->pendingSimToolPose.reset();    // 消费待应用刀具位姿请求
-        viewport->m_input->pendingSimFit = false;         // 消费首次 FitAll 请求
-        viewport->m_input->pendingSimClear = false;       // 消费清除仿真显示请求
     }
 
     void render() override
@@ -299,43 +638,20 @@ public:
             m_input.pendingOriginVisible = -1;
         }
 
-        // 处理「显示仿真重建网格」请求：TriMesh → OCCT 形状 → 替换当前显示几何
-        if (m_input.pendingMesh) {
-            this->setShape(Mayo::shapeFromTriMesh(*m_input.pendingMesh));
-            m_input.pendingMesh.reset();
-        }
-
-        // 处理 D4 切削动画请求（刀具形状 / 工件网格 / 刀具位姿 / 清除）
-        if (m_input.pendingSimClear) {
-            this->clearSimulation();
-            m_input.pendingSimClear = false;
-        }
-        if (m_input.pendingSimTool) {
-            this->setSimulationTool(*m_input.pendingSimTool);
-            m_input.pendingSimTool.reset();
-        }
-        if (m_input.pendingSimWorkpiece) {
-            // 优化 #4:播放/拖动帧带 LOD 聚类尺寸,渲染线程(有富余)在此抽稀,worker 不背这笔成本。
-            if (m_input.pendingSimLodCluster > 0.0) {
-                const camx::sim::TriMesh lod = camx::sim::decimateMesh(
-                    *m_input.pendingSimWorkpiece, m_input.pendingSimLodCluster);
-                this->setSimulationWorkpiece(lod);
-            } else {
-                this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece);
+        // 处理「显示刀具/装配模型」请求（刀具库 3D 窗口写入）：生成对应回转体并替换当前显示几何。
+        if (!m_input.toolShapeKind.isEmpty() || !m_input.holderShapeKind.isEmpty()) {
+            try {
+                this->displayToolShapeInternal(m_input.toolShapeKind, m_input.toolParams,
+                                               m_input.holderShapeKind, m_input.holderParams);
+            } catch (const Standard_Failure&) {
+                // 参数组合产生退化几何时 OCCT 会抛 Standard_Failure（如 StdFail_NotDone）。
+                // 渲染线程（QSGRenderThread）无上层捕获，异常直达 std::terminate/abort。
+                // 这里兜底吞掉，保持视口存活，等待下一次参数修改重建。
             }
-            const bool fit = m_input.pendingSimFit;
-            m_input.pendingSimWorkpiece.reset();
-            m_input.pendingSimLodCluster = 0.0;
-            m_input.pendingSimFit = false;
-            if (fit) {
-                m_view->FitAll(0.1, false);
-                m_view->ZFitAll();
-            }
-            m_view->Invalidate();
-        }
-        if (m_input.pendingSimToolPose) {
-            this->setSimulationToolPose(*m_input.pendingSimToolPose);
-            m_input.pendingSimToolPose.reset();
+            m_input.toolShapeKind.clear();
+            m_input.toolParams.clear();
+            m_input.holderShapeKind.clear();
+            m_input.holderParams.clear();
         }
 
         this->applyNavigation();
@@ -399,17 +715,23 @@ private:
             return;
         }
 
-        // 3D 视口背景：淡灰色（#f3f3f3），与功能区第二/三行的背景一致。
-        // OCCT 把背景色当作线性值、显示时再做 sRGB 编码（会变亮），故这里按 sRGB→线性反算：
-        // sRGB #f3 (243/255=0.9529) → 线性 0.8963。
-        m_view->SetBackgroundColor(
-            Quantity_Color(0.8963f, 0.8963f, 0.8963f, Quantity_TOC_RGB));
+        // 3D 视口背景：主视口淡灰色（#f3f3f3），刀具库预览视口纯白。
+        // OCCT 把背景色当作线性值、显示时再做 sRGB 编码（会变亮），故灰色按 sRGB→线性反算：
+        // sRGB #f3 (243/255=0.9529) → 线性 0.8963。白色线性值即 1.0，无需反算。
+        const Quantity_Color bgColor = m_input.previewMode
+            ? Quantity_Color(1.0f, 1.0f, 1.0f, Quantity_TOC_RGB)
+            : Quantity_Color(0.8963f, 0.8963f, 0.8963f, Quantity_TOC_RGB);
+        m_view->SetBackgroundColor(bgColor);
+        // OCCT 给每个视图默认一个暗色渐变背景；只调 SetBackgroundColor 改的是「均匀色」，
+        // 渐变仍在生效，导致背景实际仍是暗色。这里显式把渐变关掉，让均匀背景色真正显示。
+        m_view->SetBgGradientColors(bgColor, bgColor, Aspect_GradientFillMethod_None);
 
-        // 右上角视图立方体 + 坐标轴（参考 Mayo，使用 OCCT AIS_ViewCube）
-        this->addViewCube();
-
-        // 原点坐标系（参考 Mayo 的原点坐标轴 AIS_Trihedron）：X 红 / Y 绿 / Z 蓝的着色三轴
-        this->addOriginTrihedron();
+        // 右上角视图立方体 + 原点坐标轴（参考 Mayo）。预览模式（刀具库 3D 窗口）只显示刀具，
+        // 不添加视图立方体与原点坐标轴，避免干扰。
+        if (!m_input.previewMode) {
+            this->addViewCube();
+            this->addOriginTrihedron();
+        }
 
         // 拾取高亮样式（悬停 / 选中均为青色）
         this->configureHighlightStyles();
@@ -496,84 +818,6 @@ private:
         m_currentObjects.push_back(object);
     }
 
-    // —— D4 仿真显示对象（与 m_currentObjects 分离管理，不影响导入/导出/显示模式）——
-
-    // 构建并加入刀具 AIS 形状（着色为黄铜色，区别于灰色工件）。
-    void setSimulationTool(const camx::sim::Tool& tool)
-    {
-        if (!m_simTool.IsNull()) {
-            m_scene->eraseObject(m_simTool);
-            m_simTool = Mayo::GraphicsObjectPtr();
-        }
-
-        const TopoDS_Shape shape = buildToolShape(tool);
-        if (shape.IsNull())
-            return;
-
-        // 刀具是 BRep 实体(AIS_Shape),createDisplayObject 会关闭自动三角化并期望
-        // 显示对象创建前已预三角化;这里补上,否则着色显示无三角剖分而退化为线框。
-        Mayo::meshShape(shape);
-
-        m_simTool = Mayo::createDisplayObject(shape);
-        if (m_simTool.IsNull())
-            return;
-
-        const auto aisShape = Mayo::OccHandle<AIS_Shape>::DownCast(m_simTool);
-        if (!aisShape.IsNull()) {
-            aisShape->SetColor(Quantity_Color(0.86f, 0.55f, 0.14f, Quantity_TOC_RGB));
-            aisShape->SetMaterial(Graphic3d_MaterialAspect(Graphic3d_NOM_BRASS));
-        }
-        m_scene->addObject(m_simTool);
-    }
-
-    // 替换工件显示网格（不 FitAll，保留相机，供逐段切除后刷新）。
-    void setSimulationWorkpiece(const camx::sim::TriMesh& mesh)
-    {
-        if (!m_simWorkpiece.IsNull()) {
-            m_scene->eraseObject(m_simWorkpiece);
-            m_simWorkpiece = Mayo::GraphicsObjectPtr();
-        }
-
-        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
-        if (shape.IsNull())
-            return;
-
-        m_simWorkpiece = Mayo::createDisplayObject(shape);
-        if (!m_simWorkpiece.IsNull())
-            m_scene->addObject(m_simWorkpiece);
-        m_view->Invalidate();
-    }
-
-    // 把刀具移动到指定位姿：局部 +Z（刀轴）对齐 direction、刀尖对齐 position。
-    void setSimulationToolPose(const camx::sim::Posture& pose)
-    {
-        if (m_simTool.IsNull())
-            return;
-        const gp_Pnt tip(pose.position.x, pose.position.y, pose.position.z);
-        const gp_Dir dir(pose.direction.x, pose.direction.y, pose.direction.z);
-        gp_Trsf trsf;
-        // 刀具 AIS 形状按「刀尖在原点、刀轴 +Z」构建，这里把该局部坐标系
-        // (原点 +Z) 对齐到位姿坐标系 (刀尖 tip、刀轴 dir)。SetDisplacement 做的是
-        // 「把 From 坐标系的各轴/原点映射到 To 坐标系」，正是刚性摆放；SetTransformation
-        // 是坐标换算(向量部分互为逆),会把刀具摆到 -tip 的镜像位置。
-        trsf.SetDisplacement(gp::XOY(), gp_Ax3(tip, dir));
-        m_scene->setObjectTransformation(m_simTool, trsf);
-        m_view->Invalidate();
-    }
-
-    // 清除仿真显示对象（刀具 + 工件）。
-    void clearSimulation()
-    {
-        if (!m_simTool.IsNull()) {
-            m_scene->eraseObject(m_simTool);
-            m_simTool = Mayo::GraphicsObjectPtr();
-        }
-        if (!m_simWorkpiece.IsNull()) {
-            m_scene->eraseObject(m_simWorkpiece);
-            m_simWorkpiece = Mayo::GraphicsObjectPtr();
-        }
-    }
-
     // 替换当前显示的几何为指定 shape：按网格型/实体型创建对应的 AIS 显示对象，
     // 应用默认显示模式，并把生效的模式/类型写回 GUI 线程供下拉框回显。
     void setShape(const TopoDS_Shape& shape)
@@ -602,6 +846,79 @@ private:
         m_view->FitAll(0.1, false);
         m_view->ZFitAll();
         m_view->Invalidate();
+    }
+
+    // 生成并显示指定类型的刀具模型（渲染线程）：按 kind + 参数生成切削部/刀杆等多个回转体，
+    // 分别着色（切削部金色、刀杆银色）并设半透明，替换当前显示几何。
+    void displayToolShapeInternal(const QString& kind, const QVariantMap& params,
+                                  const QString& holderKind, const QVariantMap& holderParams)
+    {
+        // 刀具为空（仅刀柄装配）时不生成刀具形状，避免兜底圆柱。
+        std::vector<ToolPart> parts;
+        if (!kind.isEmpty())
+            parts = makeToolParts(kind, params);
+
+        // 装配模式：刀柄平移到刀具正上方（同轴），与刀具一起显示。
+        if (!holderKind.isEmpty()) {
+            std::vector<ToolPart> holderParts = makeHolderParts(holderKind, holderParams);
+            if (!holderParts.empty()) {
+                // 无刀具时 partsMaxZ 回退 0 → 刀柄留在原点。
+                const double toolTop = partsMaxZ(parts);
+                gp_Trsf trsf;
+                trsf.SetTranslation(gp_Vec(0.0, 0.0, toolTop));
+                for (auto& p : holderParts)
+                    p.shape = p.shape.Moved(TopLoc_Location(trsf));
+                parts.insert(parts.end(), holderParts.begin(), holderParts.end());
+            }
+        }
+
+        if (parts.empty())
+            return;
+        this->setToolParts(parts);
+    }
+
+    // 用多个零件替换当前显示几何：每个零件独立材质，统一着色带边显示（不透明）。
+    void setToolParts(const std::vector<ToolPart>& parts)
+    {
+        this->clearCurrentObjects();
+        m_currentShape = TopoDS_Shape();   // 刀具预览为程序化几何，不参与导出
+        m_isMesh = false;
+
+        for (const auto& part : parts)
+            this->addColoredPart(part);
+        if (m_currentObjects.empty())
+            return;
+
+        this->applyDisplayModeInternal(int(Mayo::DisplayMode::ShapeShaded));
+        this->applyPickSelectionModes();
+
+        m_view->FitAll(0.1, false);
+        m_view->ZFitAll();
+        m_view->Invalidate();
+    }
+
+    // 把一个刀具零件网格化、设金属材质后加入场景（不透明，边线由显示模式统一绘制）。
+    void addColoredPart(const ToolPart& part)
+    {
+        TopoDS_Shape shape = part.shape;
+        if (shape.IsNull())
+            return;
+        if (!Mayo::isMeshShape(shape))
+            Mayo::meshShape(shape);
+
+        const Mayo::GraphicsObjectPtr object = Mayo::createDisplayObject(shape);
+        if (object.IsNull())
+            return;
+        const auto aisShape = Mayo::OccHandle<AIS_Shape>::DownCast(object);
+        if (!aisShape.IsNull()) {
+            aisShape->SetMaterial(part.material);
+            // InteriorColor 与材质扩散色保持一致，仅作兜底（若材质被当作 ASPECT 类型，
+            // 渲染颜色取 InteriorColor 而非 DiffuseColor）；正常情况由物理材质的
+            // diffuse + specular + shininess 呈现金属光泽。
+            aisShape->SetColor(part.color);
+            aisShape->SetTransparency(part.transparency);
+        }
+        this->addDisplayObject(object);
     }
 
     // 替换当前显示的几何为 XCAF 文档（STEP/IGES 路径）：每个顶层自由形状建一个带颜色的
@@ -1004,23 +1321,25 @@ private:
         m_scene->addObject(m_viewCube);
     }
 
-    // 在原点建立坐标系（参考 Mayo 的原点坐标轴 AIS_Trihedron）：X 红 / Y 绿 / Z 蓝的线框三轴，
-    // 无箭头、大小固定不随视图缩放（ZoomPers 变换持久化），标识工件的基准坐标系。
+    // 在原点建立坐标系：X 红 / Y 绿 / Z 蓝的三轴，着色（3D 圆柱）显示、无箭头、
+    // 大小固定不随视图缩放（ZoomPers 变换持久化），并置于最顶层不被模型遮挡，标识工件基准坐标系。
     void addOriginTrihedron()
     {
         const double dpr = m_input.devicePixelRatio > 0.0 ? m_input.devicePixelRatio : 1.0;
 
         m_originTrihedron = Mayo::makeOccHandle<AIS_Trihedron>(
             Mayo::makeOccHandle<Geom_Axis2Placement>(gp::XOY()));
-        m_originTrihedron->SetDatumDisplayMode(Prs3d_DM_WireFrame);
+        // 着色模式：轴线渲染为带光照的实心圆柱，比线框更粗、更有立体/透视感。
+        m_originTrihedron->SetDatumDisplayMode(Prs3d_DM_Shaded);
         m_originTrihedron->SetDrawArrows(false);
         // 大小不随视图缩放：ZoomPers 变换持久化，把三轴锚定在世界原点，长度单位按像素（同 Mayo）。
         m_originTrihedron->SetTransformPersistence(
             new Graphic3d_TransformPers(Graphic3d_TMF_ZoomPers, gp_Pnt(0., 0., 0.)));
-        m_originTrihedron->SetSize(40.0 * dpr);   // 像素单位，按 DPR 换算保持逻辑尺寸一致
+        m_originTrihedron->SetSize(50.0 * dpr);   // 像素单位，按 DPR 换算保持逻辑尺寸一致
+        // 置顶 Z 层：使用独立深度的 Topmost 覆盖层，使原点坐标轴始终可见、不被模型遮挡。
+        m_originTrihedron->SetZLayer(Graphic3d_ZLayerId_Topmost);
 
         // 三轴配色（对齐视图立方体 / Mayo）：X 红 / Y 绿 / Z 蓝，用 OCCT 命名色 RED2/GREEN2/BLUE2。
-        // 线框模式下只画轴线（LineAspect），无箭头故无需给 arrow 着色。
         const Prs3d_DatumParts axisParts[3] = {
             Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis
         };
@@ -1033,10 +1352,19 @@ private:
         m_originTrihedron->Attributes()->SetOwnDatumAspects();
         const auto& datum = m_originTrihedron->Attributes()->DatumAspect();
         if (!datum.IsNull()) {
+            // 轴线圆柱半径为轴长的比例（0.02 = 2%，与 OCCT 默认一致）。
+            datum->SetAttribute(Prs3d_DatumAttribute_ShadingTubeRadiusPercent, 0.02);
             for (int i = 0; i < 3; ++i) {
+                // 着色模式下轴线为圆柱，用 ShadingAspect 上色（带光照，呈现立体感）。
+                const auto& axisShading = datum->ShadingAspect(axisParts[i]);
+                if (!axisShading.IsNull())
+                    axisShading->SetColor(axisColors[i]);
+                // 线框 LineAspect 也一并着色/加宽，避免显示模式回退为线框时出现默认样式。
                 const auto& axisLine = datum->LineAspect(axisParts[i]);
-                if (!axisLine.IsNull())
+                if (!axisLine.IsNull()) {
                     axisLine->SetColor(axisColors[i]);
+                    axisLine->SetWidth(2.0);
+                }
             }
         }
 
@@ -1166,6 +1494,28 @@ private:
             m_animating = false;
     }
 
+    // 中键框选放大：复用视图立方体的相机插值机制，把「直接 WindowFit」改为从当前相机
+    // 平滑过渡到框选矩形对应的相机（起止相机在渲染线程算好，进度由 GUI 线程动画驱动）。
+    void animateZoomWindow(int x0, int y0, int x1, int y1)
+    {
+        const bool wasImmediateUpdate = m_view->SetImmediateUpdate(false);
+        m_animStartCamera = Mayo::makeOccHandle<Graphic3d_Camera>();
+        m_animStartCamera->Copy(m_view->Camera());
+        m_view->WindowFit(x0, y0, x1, y1);
+        m_view->ZFitAll();
+        m_animEndCamera = Mayo::makeOccHandle<Graphic3d_Camera>();
+        m_animEndCamera->Copy(m_view->Camera());
+        m_view->Camera()->Copy(m_animStartCamera);   // 恢复起始相机，等待逐帧插值
+        m_view->SetImmediateUpdate(wasImmediateUpdate);
+
+        m_animating = true;
+        // 同 tryPickViewCube：立即把渲染线程自己的进度副本归零，避免同帧误用上一次动画的 1.0。
+        m_input.cameraAnimProgress = 0.0;
+        // 通知 GUI 线程启动 QVariantAnimation 驱动逐帧重绘（必须 QueuedConnection，避免渲染线程卡死）。
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport]() { vp->startCameraAnimation(); }, Qt::QueuedConnection);
+    }
+
     void applyNavigation()
     {
         const bool left = m_input.buttons.testFlag(Qt::LeftButton);
@@ -1215,12 +1565,27 @@ private:
                 this->pickAt(px, py);
         }
 
-        // 右键 / 中键：平移。V3d_View::Pan 的 y 差量采用“向上为正”（与 Qt 的向下为正相反），
+        // 右键：平移。V3d_View::Pan 的 y 差量采用“向上为正”（与 Qt 的向下为正相反），
         // 故这里对 dy 取反；dx 不需要取反。
-        if ((right || middle) && (prevRight || prevMiddle)) {
+        if (right && prevRight) {
             const int dx = qRound((m_input.pos.x() - m_prevPos.x()) * dpr);
             const int dy = qRound((m_input.pos.y() - m_prevPos.y()) * dpr);
             m_view->Pan(dx, -dy);
+        }
+
+        // 中键（滚轮按键）：框选放大。按下记录起点，拖动松开后对框选矩形 WindowFit 放大。
+        // WindowFit 与 Convert 一样采用「左上角为原点」的像素坐标（与 Qt 一致），故直接传设备像素。
+        if (middle && !prevMiddle) {
+            m_middlePressPosPx = QPoint(px, py);
+        }
+        else if (!middle && prevMiddle) {
+            const int x0 = std::min(m_middlePressPosPx.x(), px);
+            const int y0 = std::min(m_middlePressPosPx.y(), py);
+            const int x1 = std::max(m_middlePressPosPx.x(), px);
+            const int y1 = std::max(m_middlePressPosPx.y(), py);
+            // 忽略过小的框选（原地中键点击不应缩放）
+            if (x1 - x0 >= 4 && y1 - y0 >= 4)
+                this->animateZoomWindow(x0, y0, x1, y1);
         }
 
         // 滚轮：缩放
@@ -1273,8 +1638,6 @@ private:
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
-    Mayo::GraphicsObjectPtr m_simTool;            // D4 仿真刀具 AIS 形状（独立于导入模型）
-    Mayo::GraphicsObjectPtr m_simWorkpiece;       // D4 仿真工件 AIS 网格（独立于导入模型）
     QSize m_size;
     bool m_initFailed = false;
     bool m_viewCubeHit = false;
@@ -1299,6 +1662,7 @@ private:
     Qt::MouseButtons m_prevButtons;
     QPointF m_prevPos;
     QPointF m_lastHoverPos{-1., -1.};  // 无效哨兵，确保首次进入时执行一次拾取
+    QPoint m_middlePressPosPx;         // 中键框选按下位置（设备像素，左上角原点）
 };
 
 // ---------------------------------------------------------------------------
@@ -1349,6 +1713,32 @@ void GraphicsViewport::startCameraAnimation()
     m_cameraAnim.stop();
     m_input->cameraAnimProgress = 0.0;
     m_cameraAnim.start();
+}
+
+void GraphicsViewport::setRubberBand(const QPointF& a, const QPointF& b)
+{
+    const qreal x = std::min(a.x(), b.x());
+    const qreal y = std::min(a.y(), b.y());
+    const qreal w = std::abs(a.x() - b.x());
+    const qreal h = std::abs(a.y() - b.y());
+
+    if (m_rubberBandX != x || m_rubberBandY != y
+        || m_rubberBandWidth != w || m_rubberBandHeight != h) {
+        m_rubberBandX = x;
+        m_rubberBandY = y;
+        m_rubberBandWidth = w;
+        m_rubberBandHeight = h;
+        emit rubberBandChanged();
+    }
+    setRubberBandVisible(true);
+}
+
+void GraphicsViewport::setRubberBandVisible(bool visible)
+{
+    if (m_rubberBandVisible == visible)
+        return;
+    m_rubberBandVisible = visible;
+    emit rubberBandVisibleChanged();
 }
 
 void GraphicsViewport::setCursorCoordinates(const QString& coords)
@@ -1451,6 +1841,16 @@ void GraphicsViewport::setOriginVisible(bool on)
     update();
 }
 
+void GraphicsViewport::setPreviewMode(bool on)
+{
+    // 预览模式（刀具库 3D 窗口）：一次性配置，写入 Input 供渲染线程在 initOcct() 读取。
+    if (m_input->previewMode == on)
+        return;
+    m_input->previewMode = on;
+    emit previewModeChanged();
+    update();
+}
+
 void GraphicsViewport::importFile(const QUrl& url)
 {
     const QString path = url.toLocalFile();
@@ -1476,89 +1876,25 @@ void GraphicsViewport::exportFile(const QUrl& url)
     update();   // 触发渲染线程在 synchronize() 中读取并写文件
 }
 
-void GraphicsViewport::runSimulationDemo()
+void GraphicsViewport::displayToolShape(const QString& kind, const QVariantMap& params)
 {
-    using namespace camx::sim;
-
-    // —— 几何仿真演示：20×20×20 毛坯 + φ4 平底铣刀 + 一道沿 +X 的槽 ——
-    // 用最小组装的三角网格当毛坯（与 test_simulation.cpp 同款立方体），走完整
-    // 「毛坯 + 刀路 → 逐段切除 → marching cubes 重建 → 视口显示」闭环。
-    auto makeCube = [](const Vec3& mn, const Vec3& mx) {
-        TriMesh m;
-        for (int i = 0; i < 8; ++i)
-            m.vertices.push_back({(i & 1) ? mx.x : mn.x,
-                                  (i & 2) ? mx.y : mn.y,
-                                  (i & 4) ? mx.z : mn.z});
-        auto face = [&](int a, int b, int c, int d) {
-            m.triangles.push_back({uint32_t(a), uint32_t(b), uint32_t(c)});
-            m.triangles.push_back({uint32_t(a), uint32_t(c), uint32_t(d)});
-        };
-        face(0, 1, 3, 2);  // z=0
-        face(4, 6, 7, 5);  // z=1
-        face(0, 4, 5, 1);  // y=0
-        face(2, 3, 7, 6);  // y=1
-        face(0, 2, 6, 4);  // x=0
-        face(1, 5, 7, 3);  // x=1
-        return m;
-    };
-
-    const TriMesh stock = makeCube({0, 0, 0}, {20, 20, 20});
-    const std::vector<Tool> tools = {makeTool(4.0, 0.0, 0.0, 20.0, 20.0)};
-
-    // 刀路：换刀 → 快移到槽起点上方 → 下刀（切入 6mm）→ 沿 +X 铣槽 → 抬刀
-    const std::vector<Instruction> program = {
-        {InstructionType::ChangeTool, {}, 0.0, 0},
-        {InstructionType::RapidMove, {{5, 10, 26}, {0, 0, 1}}, 0.0, -1},
-        {InstructionType::LinearInterp, {{5, 10, 14}, {0, 0, 1}}, 0.0, -1},
-        {InstructionType::LinearInterp, {{15, 10, 14}, {0, 0, 1}}, 0.0, -1},
-        {InstructionType::RapidMove, {{15, 10, 26}, {0, 0, 1}}, 0.0, -1},
-    };
-
-    SimOptions opt;
-    opt.maxDepth = 6;      // 八叉树最大深度（每维 2^6=64 体素），足够呈现清晰的槽
-    opt.stepSize = 0.5;
-    opt.subdivN = 2;       // 静态细分：窄带叶子再细分 2×2×2，得到更细腻的工件表面
-
-    // 同步运行（演示规模下 < 数百 ms）。后续优化（P7 层次剔除 / Dexel）再移入后台线程。
-    SimResult result = simulate(stock, tools, program, opt);
-    if (result.mesh.vertices.empty()) {
-        setImportStatus(QStringLiteral("仿真未生成网格"));
-        return;
-    }
-
-    const int triCount = int(result.mesh.triangles.size());
-    m_input->pendingMesh = std::make_shared<camx::sim::TriMesh>(std::move(result.mesh));
-    update();   // 触发渲染线程在 synchronize()/render() 中消费并显示
-
-    setImportStatus(QStringLiteral("仿真完成：%1 个三角形").arg(triCount));
-}
-
-void GraphicsViewport::simulationBegin(const camx::sim::Tool& tool,
-                                       const camx::sim::TriMesh& initialMesh)
-{
-    m_input->pendingSimTool = std::make_shared<camx::sim::Tool>(tool);
-    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(initialMesh);
-    m_input->pendingSimFit = true;
+    // 刀具库「3D 窗口」请求显示单个刀具/刀柄模型：写入待处理类型与参数并触发渲染线程生成。
+    // 同时清空刀柄字段，避免上一次装配请求的残留刀柄被带入。
+    m_input->toolShapeKind = kind;
+    m_input->toolParams = params;
+    m_input->holderShapeKind.clear();
+    m_input->holderParams.clear();
     update();
 }
 
-void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh,
-                                               double lodCluster)
+void GraphicsViewport::displayToolAssembly(const QString& toolKind, const QVariantMap& toolParams,
+                                           const QString& holderKind, const QVariantMap& holderParams)
 {
-    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
-    m_input->pendingSimLodCluster = lodCluster;
-    update();
-}
-
-void GraphicsViewport::simulationMoveTool(const camx::sim::Posture& pose)
-{
-    m_input->pendingSimToolPose = std::make_shared<camx::sim::Posture>(pose);
-    update();
-}
-
-void GraphicsViewport::simulationClear()
-{
-    m_input->pendingSimClear = true;
+    // 刀具库「装配信息」页请求显示刀具 + 刀柄装配：写入双方类型/参数并触发渲染线程生成。
+    m_input->toolShapeKind = toolKind;
+    m_input->toolParams = toolParams;
+    m_input->holderShapeKind = holderKind;
+    m_input->holderParams = holderParams;
     update();
 }
 
@@ -1566,6 +1902,12 @@ void GraphicsViewport::mousePressEvent(QMouseEvent* event)
 {
     m_input->buttons = event->buttons();
     m_input->pos = event->position();
+    // 中键按下：开始框选放大（记录起点，先隐藏橡皮筋，待拖动后显示）
+    if (event->button() == Qt::MiddleButton) {
+        m_middleDragging = true;
+        m_middlePressPos = event->position();
+        setRubberBandVisible(false);
+    }
     update();
     event->accept();
 }
@@ -1574,6 +1916,9 @@ void GraphicsViewport::mouseMoveEvent(QMouseEvent* event)
 {
     m_input->buttons = event->buttons();
     m_input->pos = event->position();
+    // 中键拖动：更新框选橡皮筋矩形
+    if (m_middleDragging && (event->buttons() & Qt::MiddleButton))
+        setRubberBand(m_middlePressPos, event->position());
     update();
     event->accept();
 }
@@ -1582,6 +1927,11 @@ void GraphicsViewport::mouseReleaseEvent(QMouseEvent* event)
 {
     m_input->buttons = event->buttons();
     m_input->pos = event->position();
+    // 中键松开：结束框选放大，隐藏橡皮筋（缩放由渲染线程在下一帧执行 WindowFit）
+    if (event->button() == Qt::MiddleButton) {
+        m_middleDragging = false;
+        setRubberBandVisible(false);
+    }
     update();
     event->accept();
 }

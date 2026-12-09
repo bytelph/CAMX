@@ -14,7 +14,6 @@ Rectangle {
     id: ribbon
     property var target: null
     property var viewport: null               // 中央 3D 视口（Viewport），供「视图」标签的显示模式下拉框调用
-    property var simController: null          // 仿真控制器（SimulationController），供「仿真」标签播放/暂停/重置调用
     property string projectName: "未命名.ccpj"   // 当前项目名（M0 占位，待 App 文档模块接入后绑定真实项目）
     property bool collapsed: false               // ribbon 收起/展开：收起时隐藏第三行工具组
     property var collapsedEntries: []            // 收起态下拉菜单当前标签页的条目（共享菜单的模型）
@@ -41,11 +40,6 @@ Rectangle {
             { name: "工序", actions: ["新建工序", "复制", "粘贴", "删除"] },
             { name: "2.5D", actions: ["面铣", "型腔", "轮廓", "钻孔"] },
             { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
-        ]},
-        { title: "仿真", groups: [
-            { name: "几何仿真", actions: ["开始", "暂停", "重置", "余量分析", "S件案例"] },
-            { name: "物理仿真", actions: ["切削力", "变形", "温度"] },
-            { name: "检查", actions: ["过切", "碰撞"] }
         ]},
         { title: "配置", groups: [
             { name: "系统", actions: ["单位", "语言", "路径"] },
@@ -116,17 +110,6 @@ Rectangle {
         case "环绕":     return "spiral"
         case "清根":     return "rest"
 
-        case "开始":     return "play"
-        case "暂停":     return "pause"
-        case "重置":     return "reset"
-        case "余量分析": return "stock"
-        case "S件案例":  return "contour"
-        case "切削力":   return "force"
-        case "变形":     return "deform"
-        case "温度":     return "temp"
-        case "过切":     return "gouge"
-        case "碰撞":     return "collide"
-
         case "单位":     return "units"
         case "语言":     return "lang"
         case "路径":     return "path"
@@ -155,21 +138,7 @@ Rectangle {
             WindowManager.importModel(ribbon.target)
         else if (text === "导出模型")
             WindowManager.exportModel(ribbon.target)
-        else if (text === "开始") {
-            if (ribbon.simController)
-                ribbon.simController.play()
-        } else if (text === "暂停") {
-            if (ribbon.simController)
-                ribbon.simController.pause()
-        } else if (text === "重置") {
-            if (ribbon.simController)
-                ribbon.simController.reset()
-        } else if (text === "S件案例") {
-            if (ribbon.simController) {
-                ribbon.simController.setupS()
-                ribbon.simController.play()
-            }
-        } else if (text === "刀具库") {
+        else if (text === "刀具库") {
             if (ribbon.target && ribbon.target.openToolLibrary)
                 ribbon.target.openToolLibrary()
         } else
