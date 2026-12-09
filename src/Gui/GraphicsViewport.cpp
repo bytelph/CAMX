@@ -282,6 +282,10 @@ public:
                     this->rebuildWorkpieceShapes(*m_lastSimWorkpiece);
             }
         }
+        if (m_input.pendingSimToolVisible >= 0) {
+            this->applySimulationToolVisibility(m_input.pendingSimToolVisible != 0);
+            m_input.pendingSimToolVisible = -1;
+        }
         if (m_input.pendingSimToolMesh) {
             this->setSimulationTool(*m_input.pendingSimToolMesh);
             m_input.pendingSimToolMesh.reset();
@@ -487,7 +491,22 @@ private:
                 ais->SetColor(Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB));
                 ais->SetDisplayMode(AIS_Shaded);
             }
-            m_scene->addObject(m_simTool);
+            if (m_simToolVisible)
+                m_scene->addObject(m_simTool);
+        }
+        m_view->Invalidate();
+    }
+
+    // 显示/隐藏刀具对象：仅从场景 Add/Erase，不销毁对象，保留其位姿。
+    void applySimulationToolVisibility(bool on)
+    {
+        if (m_simToolVisible == on) return;
+        m_simToolVisible = on;
+        if (!m_simTool.IsNull()) {
+            if (on)
+                m_scene->addObject(m_simTool);
+            else
+                m_scene->eraseObject(m_simTool);
         }
         m_view->Invalidate();
     }
@@ -1333,6 +1352,7 @@ private:
     Mayo::GraphicsObjectPtr m_simWorkpiece;                     // 仿真工件（独立于导入模型）
     Mayo::GraphicsObjectPtr m_simWorkpieceCut;                  // 仿真工件切削表面（异色）
     Mayo::GraphicsObjectPtr m_simTool;                          // 仿真刀具（独立于导入模型）
+    bool m_simToolVisible = true;                               // 仿真刀具是否显示（偏好，不随场景清除）
     Mayo::GraphicsObjectPtr m_simSwept;                         // 扫掠体（半透明透视）
     camx::sim::Aabb m_simStockBounds{};                         // 首帧毛坯包围盒（区分原始表面）
     bool m_simStockBoundsValid = false;
@@ -1550,6 +1570,12 @@ void GraphicsViewport::simulationSetToolMesh(const camx::sim::TriMesh& mesh)
 void GraphicsViewport::simulationShowTool(const camx::sim::ToolPose& pose)
 {
     m_input->pendingSimToolPose = std::make_shared<camx::sim::ToolPose>(pose);
+    update();
+}
+
+void GraphicsViewport::simulationSetToolVisible(bool on)
+{
+    m_input->pendingSimToolVisible = on ? 1 : 0;
     update();
 }
 

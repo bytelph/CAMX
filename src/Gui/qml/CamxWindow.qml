@@ -72,6 +72,9 @@ ApplicationWindow {
     function runBallHoleDemo() {
         simulation.runBallHoleDemo()
     }
+    function runFlatCircleDemo() {
+        simulation.runFlatCircleDemo()
+    }
     function pauseSimulation() {
         simulation.pause()
     }
@@ -90,6 +93,10 @@ ApplicationWindow {
     function setSimulationSweptVolume(on) {
         simulation.showSweptVolume = on
     }
+    // 「仿真 → 刀具」：显示/隐藏运动刀具（只影响显示）。
+    function setSimulationToolVisible(on) {
+        simulation.showTool = on
+    }
 
     // 「仿真 → 毛坯」：哑光 / 光滑着色切换（仅影响显示，不改仿真数据）。
     function setSimulationSmoothShading(on) {
@@ -102,6 +109,7 @@ ApplicationWindow {
     readonly property bool simulationRunning: simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
     readonly property bool simulationSweptVolume: simulation.showSweptVolume
+    readonly property bool simulationToolVisible: simulation.showTool
     readonly property bool simulationSmoothShading: mainViewport.gfxViewport
                                                     ? mainViewport.gfxViewport.simulationSmoothShading
                                                     : false

@@ -129,4 +129,31 @@ BallHoleDemo buildBallHoleDemo(double dexelStep, int segments)
     return demo;
 }
 
+FlatCircleDemo buildFlatCircleDemo(double dexelStep, int segments)
+{
+    FlatCircleDemo demo;
+    demo.spec = RectangularStockSpec{};
+    demo.stock = makeSolidStock(demo.spec, dexelStep);
+
+    constexpr double kCenterX = 50.0;
+    constexpr double kCenterY = 30.0;
+    constexpr double kRadius = 15.0;
+    constexpr double kCutTipZ = 18.0; // 毛坯顶面 20,切深 2 mm
+    constexpr double kPi = 3.14159265358979323846;
+    const Vec3 toolAxis{0.0, 0.0, 1.0};
+    const int n = std::max(1, segments);
+
+    demo.op.tool = DemoOperation::ToolKind::FlatEndMill;
+    demo.op.profile = makeFlatEndProfile(6.0, 20.0);
+    demo.op.poses.reserve(static_cast<std::size_t>(n) + 1);
+    for (int i = 0; i <= n; ++i) {
+        const double a = 2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
+        demo.op.poses.push_back(makeToolPose(
+            {kCenterX + kRadius * std::cos(a), kCenterY + kRadius * std::sin(a),
+             kCutTipZ},
+            toolAxis));
+    }
+    return demo;
+}
+
 } // namespace camx::sim

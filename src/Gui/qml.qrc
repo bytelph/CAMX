@@ -29,6 +29,7 @@
         <file>qml/ResolutionSelector.qml</file>
         <file>qml/ResultModeToggle.qml</file>
         <file>qml/SweptVolumeToggle.qml</file>
+        <file>qml/ToolVisibilityToggle.qml</file>
         <file>qml/SmoothShadingToggle.qml</file>
         <file>qml/StatusBar.qml</file>
         <file>qml/ToolLibraryDialog.qml</file>

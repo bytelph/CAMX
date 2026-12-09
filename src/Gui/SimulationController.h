@@ -2,9 +2,11 @@
 
 // GUI 加工仿真控制器(设计 docs/superpowers/specs/2026-12-03-gui-s-demo-design.md)。
 //
-// 支持两种场景:
+// 支持三种场景:
 //   - 五轴 S 件(球头刀,60 段);
-//   - 3 轴双直线测试(平底刀 + 球头刀各切一条直线槽)。
+//   - 3 轴双直线测试(平底刀 + 球头刀各切一条直线槽);
+//   - 球头刀竖直下刀;
+//   - 三轴整圆铣削(平底刀,48 段)。
 // 每窗口一个实例。worker 线程构造实心 Tri-Dexel 毛坯、逐段调用内核
 // MotionSegmentProcessor(事务布尔),随后对 dirty Chunk 做 Halo 快照重建并把可见
 // chunk 网格合并为 TriMesh,经 queued invoke 交给 GraphicsViewport 显示。
@@ -60,6 +62,8 @@ class SimulationController : public QObject {
     // 已有缓存时立即显示/隐藏;否则在下次运行开始时构建。
     Q_PROPERTY(bool showSweptVolume READ showSweptVolume WRITE setShowSweptVolume
                    NOTIFY showSweptVolumeChanged)
+    // true: 视口显示仿真刀具；false: 隐藏。立即生效，不改变仿真计算。
+    Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
 
 public:
     explicit SimulationController(QObject* parent = nullptr);
@@ -83,6 +87,8 @@ public:
     void setFinalOnly(bool on);
     bool showSweptVolume() const { return m_showSweptVolume; }
     void setShowSweptVolume(bool on);
+    bool showTool() const { return m_showTool; }
+    void setShowTool(bool on);
 
     // 启动真五轴 S 件仿真(若已有 worker 在跑则忽略)。
     Q_INVOKABLE void runS();
@@ -90,6 +96,8 @@ public:
     Q_INVOKABLE void run3AxisDemo();
     // 启动球头刀转孔(螺旋下刀)测试:Φ6 球头刀沿半径 2 的圆周下刀 3 圈。
     Q_INVOKABLE void runBallHoleDemo();
+    // 启动三轴整圆铣削测试:Φ6 平底刀沿半径 15 的整圆走一圈,切深 2 mm。
+    Q_INVOKABLE void runFlatCircleDemo();
     // 请求暂停:worker 在当前运动段结束后退出,保留当前网格。
     Q_INVOKABLE void pause();
     // 停止并清空仿真显示/状态。
@@ -111,11 +119,12 @@ signals:
     void dexelStepChanged();
     void finalOnlyChanged();
     void showSweptVolumeChanged();
+    void showToolChanged();
     void simulationCompleted(const QString& summary);
     void simulationFailed(const QString& message);
 
 private:
-    enum class Scenario { FiveAxisS, ThreeAxisTwoLines, BallHole };
+    enum class Scenario { FiveAxisS, ThreeAxisTwoLines, BallHole, FlatCircle };
 
     // 回放缓存:每一步只记录该段重建过的 Chunk(局部网格),seek 时从基线圈中合并,
     // 避免为 60 帧各存一份完整网格(细分辨率下内存会爆炸)。
@@ -135,6 +144,7 @@ private:
     void runWorkerS(std::uint64_t generation, double dexelStep, bool finalOnly);
     void runWorker3Axis(std::uint64_t generation, double dexelStep, bool finalOnly);
     void runWorkerBallHole(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void runWorkerFlatCircle(std::uint64_t generation, double dexelStep, bool finalOnly);
     void postStatus(std::uint64_t generation, const QString& text);
     void postProgress(std::uint64_t generation, int step, int total);
     void postFrame(std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,
@@ -192,6 +202,7 @@ private:
     qreal m_dexelStep = 1.0;
     bool m_finalOnly = false;
     bool m_showSweptVolume = false;
+    bool m_showTool = true;
     // 最近一次构建的扫掠体网格(完整刀路)+ 每个三角形的出现步序(GUI 线程缓存,
     // 按显示帧截取前段显示)。
     std::shared_ptr<const camx::sim::TriMesh> m_sweptMesh;

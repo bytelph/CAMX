@@ -160,6 +160,11 @@ add_executable(test_sim_ball_hole_demo
 )
 target_link_libraries(test_sim_ball_hole_demo PRIVATE camx_sim)
 
+add_executable(test_sim_flat_circle_demo
+    test_flat_circle_demo.cpp
+)
+target_link_libraries(test_sim_flat_circle_demo PRIVATE camx_sim)
+
 add_executable(bench_sweep_error
     bench_sweep_error.cpp
 )
@@ -209,6 +214,7 @@ if(MSVC)
         test_sim_sweep_batch
         test_sim_three_axis_demo
         test_sim_ball_hole_demo
+        test_sim_flat_circle_demo
         bench_sweep_error
         bench_chunk_size
         bench_s_pipeline)
@@ -250,5 +256,6 @@ add_test(NAME sim.swept_mesh_depth_sampler COMMAND test_sim_swept_mesh_depth_sam
 add_test(NAME sim.sweep_batch COMMAND test_sim_sweep_batch)
 add_test(NAME sim.three_axis_demo COMMAND test_sim_three_axis_demo)
 add_test(NAME sim.ball_hole_demo COMMAND test_sim_ball_hole_demo)
+add_test(NAME sim.flat_circle_demo COMMAND test_sim_flat_circle_demo)
 add_test(NAME sim.bench_sweep_error COMMAND bench_sweep_error)
 add_test(NAME sim.bench_chunk_size COMMAND bench_chunk_size)

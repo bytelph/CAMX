@@ -42,13 +42,14 @@ Rectangle {
             { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
         ]},
         { title: "仿真", groups: [
-            { name: "三轴切削", actions: ["3轴双刀测试"] },
+            { name: "三轴切削", actions: ["3轴双刀测试", "平底刀铣圆"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
             { name: "下刀", actions: ["球头竖直下刀"] },
             { name: "精度", widget: "simResolution" },
             { name: "结果", widget: "simResultMode" },
             { name: "毛坯", widget: "simSmoothShading" },
             { name: "扫掠", widget: "simSweptVolume" },
+            { name: "刀具", widget: "simTool" },
             { name: "控制", actions: ["暂停", "重置"] }
         ]},
         { title: "配置", groups: [
@@ -122,6 +123,7 @@ Rectangle {
         case "清根":     return "rest"
         case "S件加工仿真": return "play"
         case "3轴双刀测试": return "play"
+        case "平底刀铣圆": return "play"
         case "球头竖直下刀": return "play"
         case "暂停":     return "pause"
         case "重置":     return "reset"
@@ -163,6 +165,9 @@ Rectangle {
         } else if (text === "3轴双刀测试") {
             if (ribbon.target && ribbon.target.run3AxisDemo)
                 ribbon.target.run3AxisDemo()
+        } else if (text === "平底刀铣圆") {
+            if (ribbon.target && ribbon.target.runFlatCircleDemo)
+                ribbon.target.runFlatCircleDemo()
         } else if (text === "球头竖直下刀") {
             if (ribbon.target && ribbon.target.runBallHoleDemo)
                 ribbon.target.runBallHoleDemo()
@@ -193,6 +198,8 @@ Rectangle {
             return ribbon.target ? !!ribbon.target.simulationFinalOnly : false
         if (key === "sweptVolume")
             return ribbon.target ? !!ribbon.target.simulationSweptVolume : false
+        if (key === "toolVisible")
+            return ribbon.target ? !!ribbon.target.simulationToolVisible : true
         if (key === "smoothWorkpiece")
             return ribbon.target ? !!ribbon.target.simulationSmoothShading : false
         return false
@@ -212,6 +219,9 @@ Rectangle {
         else if (key === "sweptVolume" && ribbon.target
                  && ribbon.target.setSimulationSweptVolume)
             ribbon.target.setSimulationSweptVolume(!ribbon.target.simulationSweptVolume)
+        else if (key === "toolVisible" && ribbon.target
+                 && ribbon.target.setSimulationToolVisible)
+            ribbon.target.setSimulationToolVisible(!ribbon.target.simulationToolVisible)
         else if (key === "smoothWorkpiece" && ribbon.target
                  && ribbon.target.setSimulationSmoothShading)
             ribbon.target.setSimulationSmoothShading(!ribbon.target.simulationSmoothShading)
@@ -244,6 +254,8 @@ Rectangle {
                 list.push({ type: "toggle", key: "finalOnly", text: "只显示最终结果" })
             } else if (group.widget === "simSweptVolume") {
                 list.push({ type: "toggle", key: "sweptVolume", text: "显示扫掠体" })
+            } else if (group.widget === "simTool") {
+                list.push({ type: "toggle", key: "toolVisible", text: "显示刀具" })
             } else if (group.widget === "simSmoothShading") {
                 list.push({ type: "toggle", key: "smoothWorkpiece", text: "毛坯光滑着色" })
             } else if (group.actions) {

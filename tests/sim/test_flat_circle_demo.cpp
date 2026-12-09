@@ -1,0 +1,136 @@
+// 三轴整圆铣削(平底刀)集成测试。
+// 场景:100×60×20 毛坯,Φ6 平底刀沿圆心 (50,30)、半径 15 的整圆走一圈,
+// 刀尖 z=18(切深 2 mm),刀轴 +Z,48 段。
+// 验证:闭圆位姿、逐段 Applied、环形槽底 z=18、中心岛/外圈保持 z=20、无扇贝纹。
+
+#include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Demo/three_axis_demo.h"
+#include "Sim/Dexel/dexel_grid.h"
+#include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Tool/tool_mesh.h"
+#include "test_runner.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace {
+
+using namespace camx::sim;
+
+struct Probe {
+    bool hit = false;
+    double top = 0.0;
+};
+
+Probe probeZ(const DexelGrid& grid, double x, double y) {
+    if (grid.du <= 0.0 || grid.dv <= 0.0) return {};
+    const int u = static_cast<int>(std::lround((x - grid.uMin) / grid.du));
+    const int v = static_cast<int>(std::lround((y - grid.vMin) / grid.dv));
+    if (!grid.inRange(u, v)) return {};
+    const DexelIntervals& ray = grid.ray(u, v);
+    if (ray.empty()) return {};
+    return {true, ray.back().end};
+}
+
+} // namespace
+
+int main() {
+    using namespace camx::sim;
+
+    constexpr double kStep = 0.5;
+    constexpr double kCx = 50.0, kCy = 30.0;
+    constexpr double kPathR = 15.0, kCutZ = 18.0, kTopZ = 20.0;
+    constexpr int kSegments = 48;
+    constexpr double kPi = 3.14159265358979323846;
+
+    FlatCircleDemo demo = buildFlatCircleDemo(kStep, kSegments);
+
+    // ---- 场景与位姿:48 段 => 49 点,全部在圆上、z=18、刀轴 +Z ----
+    CHECK(demo.op.tool == DemoOperation::ToolKind::FlatEndMill);
+    CHECK(demo.op.poses.size() == static_cast<std::size_t>(kSegments) + 1);
+    for (const ToolPose& p : demo.op.poses) {
+        CHECK_NEAR(std::hypot(p.tipPosition.x - kCx, p.tipPosition.y - kCy), kPathR, 1e-9);
+        CHECK_NEAR(p.tipPosition.z, kCutZ, 1e-9);
+        CHECK_NEAR(p.toolAxis.x, 0.0, 1e-9);
+        CHECK_NEAR(p.toolAxis.y, 0.0, 1e-9);
+        CHECK_NEAR(p.toolAxis.z, 1.0, 1e-9);
+    }
+    CHECK_NEAR(demo.op.poses.front().tipPosition.x, kCx + kPathR, 1e-9); // (65,30)
+    CHECK_NEAR(demo.op.poses.front().tipPosition.y, kCy, 1e-9);
+    CHECK_NEAR(demo.op.poses.back().tipPosition.x, kCx + kPathR, 1e-9);  // 闭合圆
+    CHECK_NEAR(demo.op.poses.back().tipPosition.y, kCy, 1e-9);
+
+    // ---- 逐段切削:全部 Applied,走连续扫掠 ----
+    MotionSegmentOptions opts;
+    opts.useGpu = false;
+    opts.sweepGeometry = SweepGeometry::Continuous;
+    MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+    const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
+
+    // ---- 刀具半径 = 3(Φ6):槽宽必须等于刀径 ----
+    {
+        double maxR = 0.0;
+        for (const Vec3& v : tool.mesh.vertices)
+            maxR = std::max(maxR, std::hypot(v.x, v.y));
+        CHECK_NEAR(maxR, 3.0, 1e-6);
+    }
+    std::uint64_t segmentId = 0;
+    for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+        const MotionSegmentResult r =
+            proc.process(demo.stock, demo.op.profile, tool, demo.op.poses[i],
+                         demo.op.poses[i + 1], ++segmentId);
+        CHECK(r.status == MotionSegmentStatus::Applied);
+        CHECK(r.stats.continuous[0] && r.stats.continuous[1] && r.stats.continuous[2]);
+    }
+    CHECK(demo.stock.version == static_cast<std::uint64_t>(kSegments));
+
+    // ---- 环形槽底:半径 12..18 内 z=18 ----
+    for (int k = 0; k < 4; ++k) {
+        const double a = 0.5 * kPi * k;
+        for (double r : {12.5, 15.0, 17.5}) {
+            const Probe p = probeZ(demo.stock.zGrid, kCx + r * std::cos(a),
+                                   kCy + r * std::sin(a));
+            CHECK(p.hit);
+            CHECK_NEAR(p.top, kCutZ, 0.06);
+        }
+    }
+
+    // ---- 槽宽 = Φ6:刀径外沿 0.5 mm 处(11.5 / 18.5)未切,顶面保持 z=20 ----
+    for (int k = 0; k < 4; ++k) {
+        const double a = 0.5 * kPi * k;
+        for (double r : {11.5, 18.5}) {
+            const Probe p = probeZ(demo.stock.zGrid, kCx + r * std::cos(a),
+                                   kCy + r * std::sin(a));
+            CHECK(p.hit);
+            CHECK_NEAR(p.top, kTopZ, 1e-9);
+        }
+    }
+
+    // ---- 中心岛与外圈未被切 ----
+    {
+        const Probe center = probeZ(demo.stock.zGrid, kCx, kCy);
+        CHECK(center.hit);
+        CHECK_NEAR(center.top, kTopZ, 1e-9);
+        const Probe outside = probeZ(demo.stock.zGrid, kCx + 20.0, kCy);
+        CHECK(outside.hit);
+        CHECK_NEAR(outside.top, kTopZ, 1e-9);
+    }
+
+    // ---- 无扇贝纹:同一半径 8 个角度槽底一致 ----
+    {
+        double worst = 0.0;
+        for (int k = 0; k < 8; ++k) {
+            const double a = 0.25 * kPi * k;
+            const Probe p = probeZ(demo.stock.zGrid, kCx + kPathR * std::cos(a),
+                                   kCy + kPathR * std::sin(a));
+            CHECK(p.hit);
+            worst = std::max(worst, std::fabs(p.top - kCutZ));
+        }
+        std::printf("ring r=15: max deviation = %.4f\n", worst);
+        CHECK(worst <= 0.06);
+    }
+
+    return camx::test::reportAndExit();
+}

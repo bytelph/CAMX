@@ -46,8 +46,9 @@ Item {
              : (group.widget === "simResolution" ? resolutionSelector.width
              : (group.widget === "simResultMode" ? resultModeToggle.width
              : (group.widget === "simSweptVolume" ? sweptVolumeToggle.width
+             : (group.widget === "simTool" ? toolVisibilityToggle.width
              : (group.widget === "simSmoothShading" ? smoothShadingToggle.width
-             : buttonsRow.width))))))
+             : buttonsRow.width)))))))
         anchors.left: divider.right
         anchors.leftMargin: group.showDivider ? 12 : 0
         anchors.top: parent.top
@@ -117,6 +118,18 @@ Item {
                        ? group.host.target.simulationSweptVolume : false
             running: (group.host && group.host.target)
                      ? group.host.target.simulationRunning : false
+        }
+
+        // 仿真刀具显示开关
+        ToolVisibilityToggle {
+            id: toolVisibilityToggle
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simTool"
+            target: group.host ? group.host.target : null
+            toolVisible: (group.host && group.host.target)
+                         ? group.host.target.simulationToolVisible : true
         }
 
         // 毛坯着色模式（哑光 / 光滑）

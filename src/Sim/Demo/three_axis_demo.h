@@ -60,4 +60,17 @@ struct BallHoleDemo {
 
 BallHoleDemo buildBallHoleDemo(double dexelStep, int segments = 12);
 
+// 三轴整圆铣削演示:
+//   - 毛坯 100×60×20;
+//   - Φ6 平底刀沿圆心 (50,30)、半径 15 的整圆走一圈;
+//   - 刀尖 z=18(切深 2 mm),刀轴始终 +Z,分 segments 段(首尾重合)。
+// 结果:半径 [12,18] 的环形槽底 z=18,中心岛与外圈保持 z=20。
+struct FlatCircleDemo {
+    RectangularStockSpec spec;
+    TriDexelModel stock;
+    DemoOperation op;
+};
+
+FlatCircleDemo buildFlatCircleDemo(double dexelStep, int segments = 48);
+
 } // namespace camx::sim

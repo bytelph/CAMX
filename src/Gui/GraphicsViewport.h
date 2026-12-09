@@ -134,6 +134,8 @@ public:
     // 刀具:模板网格只在开始时设置一次,之后每段更新位姿(刀尖 + 刀轴)。
     void simulationSetToolMesh(const camx::sim::TriMesh& mesh);
     void simulationShowTool(const camx::sim::ToolPose& pose);
+    // 显示/隐藏仿真刀具（只影响显示，不改变仿真状态）。
+    void simulationSetToolVisible(bool on);
     // 半透明「透视」扫掠体(独立 AIS 对象,Topmost 层,可透过毛坯看到)。
     void simulationSetSweptVolume(const camx::sim::TriMesh& mesh);
     void simulationClearSweptVolume();
@@ -182,6 +184,7 @@ private:
         std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece; // 待显示的仿真重建网格
         std::shared_ptr<camx::sim::TriMesh> pendingSimToolMesh;  // 刀具模板网格(一次)
         std::shared_ptr<camx::sim::ToolPose> pendingSimToolPose; // 刀具位姿(每段)
+        int pendingSimToolVisible = -1;   // 待切换的仿真刀具显示状态（0/1，-1=无请求）
         std::shared_ptr<camx::sim::TriMesh> pendingSimSweptVolume; // 扫掠体网格(一次)
         bool pendingSimSweptClear = false;                        // 待清除扫掠体
         bool pendingSimFit = false;                              // 首个仿真帧是否 FitAll
