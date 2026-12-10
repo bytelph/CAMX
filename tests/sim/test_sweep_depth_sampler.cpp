@@ -135,7 +135,7 @@ int main() {
         const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
 
         DexelGrid grid = makeZGrid(-5.0, 11, 1.0, -5.0, 11, 1.0);
-        for (auto& ray : grid.rays) ray.push_back({0.0, 40.0});
+        grid.fillSolid({0.0, 40.0});
 
         const SweepDepthResult r =
             SweepDepthSampler(tol).sample(DexelAxis::Z, grid, swept, tool, poses);

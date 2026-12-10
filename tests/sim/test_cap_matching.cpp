@@ -31,7 +31,7 @@ DexelGrid makeCellGrid(double step, const std::array<double, 4>& endDepths) {
     for (int c = 0; c < 4; ++c) {
         const int u = (c == 0 || c == 2) ? 0 : 1;
         const int v = c < 2 ? 0 : 1;
-        g.ray(u, v) = DexelIntervals{{0.0, endDepths[static_cast<std::size_t>(c)]}};
+        g.mutableRay(u, v) = DexelIntervals{{0.0, endDepths[static_cast<std::size_t>(c)]}};
     }
     return g;
 }

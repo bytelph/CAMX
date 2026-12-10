@@ -2,6 +2,7 @@
 // 覆盖:排序/归并、合法性校验、区间差(无交集/完全覆盖/左切/右切/中间切/多扫掠
 //       切单区间/单扫掠跨多区间/端点重合/epsilon 极短区间/非凸多区间)。
 
+#include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Dexel/dexel_interval.h"
 #include "test_runner.h"
 
@@ -95,6 +96,85 @@ int main() {
     CHECK(!intervalsEqual(mk({{1, 2}}), mk({{1, 2}, {3, 4}}), 1e-9));
     CHECK(!intervalsEqual(mk({{1, 2}}), mk({{1, 2.0000001}}), 1e-9));
     CHECK(intervalsEqual(mk({{1, 2}}), mk({{1, 2 + 1e-10}}), 1e-9));
+
+    // ---- 扁平内联存储:单区间不产生堆分配,多区间/拷贝/移动/交换保持语义 ----
+    {
+        DexelIntervals a;
+        CHECK(a.empty());
+        CHECK(a.heapBytes() == 0);
+        a.push_back({1, 2});
+        CHECK(a.size() == 1);
+        CHECK(a.heapBytes() == 0); // 单区间内联
+        a.push_back({3, 4});
+        CHECK(a.size() == 2);
+        CHECK(a.heapBytes() > 0); // 多区间才回退堆
+        CHECK_NEAR(a[0].begin, 1.0, 1e-12);
+        CHECK_NEAR(a[1].end, 4.0, 1e-12);
+
+        DexelIntervals b = a; // 拷贝
+        CHECK(eq(b, {{1, 2}, {3, 4}}));
+        DexelIntervals c = std::move(a);
+        CHECK(eq(c, {{1, 2}, {3, 4}}));
+        CHECK(a.empty()); // moved-from
+        a = c;            // 拷贝赋值
+        CHECK(eq(a, {{1, 2}, {3, 4}}));
+        a = DexelIntervals{{7, 8}}; // 单区间
+        CHECK(a.size() == 1);
+        CHECK(a.heapBytes() == 0);
+        b.swap(a);
+        CHECK(eq(b, {{7, 8}}));
+        CHECK(c.size() == 2); // 交换不影响第三方
+    }
+
+    // ---- DexelGrid tile 存储:整料不逐射线存区间,写入才物化 Mixed ----
+    {
+        DexelGrid g;
+        g.configure(8, 6, 0.0, 0.0, 1.0, 1.0); // 单 tile
+        const std::size_t emptyBytes = g.memoryBytes();
+        CHECK(!g.hasMaterial());
+        CHECK(g.ray(0, 0).empty());
+        CHECK(emptyBytes < sizeof(DexelGrid) + static_cast<std::size_t>(8 * 6) * sizeof(DexelIntervals));
+
+        g.fillSolid({0.0, 10.0});
+        CHECK(g.hasMaterial());
+        CHECK(g.ray(0, 0).size() == 1);
+        CHECK_NEAR(g.ray(7, 5)[0].end, 10.0, 1e-12);
+        const std::size_t solidBytes = g.memoryBytes();
+        CHECK(solidBytes < sizeof(DexelGrid) + static_cast<std::size_t>(8 * 6) * sizeof(DexelIntervals));
+
+        // 第一次写:该 tile 物化为 Mixed,其他射线仍是整料默认。
+        g.mutableRay(1, 1) = DexelIntervals{{0.0, 2.0}, {5.0, 10.0}};
+        CHECK(g.memoryBytes() > solidBytes);
+        CHECK(g.ray(1, 1).size() == 2);
+        CHECK(g.ray(0, 0).size() == 1);
+
+        // 若整 tile 又变成全等,compress 收敛回 Solid。
+        g.mutableRay(1, 1) = DexelIntervals{{0.0, 10.0}};
+        g.compressUniformTiles();
+        CHECK(g.memoryBytes() <= solidBytes);
+        CHECK(g.ray(1, 1).size() == 1);
+    }
+
+    // ---- copySubGrid(Chunk 快照):保留 Solid 状态,只对 Mixed/跨界 tile 逐射线 ----
+    {
+        DexelGrid src;
+        src.configure(40, 40, 0.0, 0.0, 1.0, 1.0); // 3×3 tiles
+        src.fillSolid({0.0, 10.0});
+        src.mutableRay(20, 20) = DexelIntervals{{0.0, 2.0}, {5.0, 10.0}};
+
+        const DexelGrid aligned = src.copySubGrid(16, 16, 32, 32); // 完整覆盖源 tile (1,1)
+        CHECK(aligned.uCount == 16 && aligned.vCount == 16);
+        CHECK(aligned.tiles.size() == 1);
+        CHECK(aligned.tiles[0].state == DexelGrid::TileState::Mixed);
+        CHECK(aligned.ray(4, 4).size() == 2); // 全局 (20,20) → 局部 (4,4)
+        CHECK(aligned.ray(0, 0).size() == 1);
+        CHECK_NEAR(aligned.ray(0, 0)[0].end, 10.0, 1e-12);
+
+        const DexelGrid partial = src.copySubGrid(8, 8, 24, 24); // 跨源 tile
+        CHECK(partial.uCount == 16 && partial.vCount == 16);
+        CHECK(partial.ray(12, 12).size() == 2); // 全局 (20,20) → 局部 (12,12)
+        CHECK(partial.ray(0, 0).size() == 1);
+    }
 
     return camx::test::reportAndExit();
 }

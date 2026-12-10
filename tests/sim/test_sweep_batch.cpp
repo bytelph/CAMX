@@ -24,7 +24,7 @@ DexelGrid buildSolidGrid(double lo, double hi, double step) {
     const int n = static_cast<int>(std::lround((hi - lo) / step)) + 1;
     DexelGrid g;
     g.configure(n, n, lo, lo, step, step);
-    for (DexelIntervals& ivs : g.rays) ivs = DexelIntervals{{lo, hi}};
+    g.fillSolid({lo, hi});
     return g;
 }
 
@@ -37,14 +37,17 @@ TriDexelModel makeSolidCube(double lo, double hi, double step) {
 }
 
 bool sameGrid(const DexelGrid& a, const DexelGrid& b) {
-    if (a.uCount != b.uCount || a.vCount != b.vCount || a.rays.size() != b.rays.size())
-        return false;
-    for (std::size_t i = 0; i < a.rays.size(); ++i) {
-        if (a.rays[i].size() != b.rays[i].size()) return false;
-        for (std::size_t k = 0; k < a.rays[i].size(); ++k) {
-            if (std::fabs(a.rays[i][k].begin - b.rays[i][k].begin) > 1e-9 ||
-                std::fabs(a.rays[i][k].end - b.rays[i][k].end) > 1e-9)
-                return false;
+    if (a.uCount != b.uCount || a.vCount != b.vCount) return false;
+    for (int v = 0; v < a.vCount; ++v) {
+        for (int u = 0; u < a.uCount; ++u) {
+            const DexelIntervals& ra = a.ray(u, v);
+            const DexelIntervals& rb = b.ray(u, v);
+            if (ra.size() != rb.size()) return false;
+            for (std::size_t k = 0; k < ra.size(); ++k) {
+                if (std::fabs(ra[k].begin - rb[k].begin) > 1e-9 ||
+                    std::fabs(ra[k].end - rb[k].end) > 1e-9)
+                    return false;
+            }
         }
     }
     return true;
@@ -53,16 +56,19 @@ bool sameGrid(const DexelGrid& a, const DexelGrid& b) {
 // 连续扫掠路径下合并段与逐段并不逐位相同(每段各有起/终球冠),按深度差比较。
 double gridMaxDiff(const DexelGrid& a, const DexelGrid& b) {
     double worst = 0.0;
-    const std::size_t n = std::min(a.rays.size(), b.rays.size());
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t m = std::min(a.rays[i].size(), b.rays[i].size());
-        for (std::size_t k = 0; k < m; ++k) {
-            worst = std::max(worst, std::fabs(a.rays[i][k].begin - b.rays[i][k].begin));
-            worst = std::max(worst, std::fabs(a.rays[i][k].end - b.rays[i][k].end));
+    if (a.uCount != b.uCount || a.vCount != b.vCount) return 1.0;
+    for (int v = 0; v < a.vCount; ++v) {
+        for (int u = 0; u < a.uCount; ++u) {
+            const DexelIntervals& ra = a.ray(u, v);
+            const DexelIntervals& rb = b.ray(u, v);
+            const std::size_t m = std::min(ra.size(), rb.size());
+            for (std::size_t k = 0; k < m; ++k) {
+                worst = std::max(worst, std::fabs(ra[k].begin - rb[k].begin));
+                worst = std::max(worst, std::fabs(ra[k].end - rb[k].end));
+            }
+            if (ra.size() != rb.size()) worst = std::max(worst, 1.0);
         }
-        if (a.rays[i].size() != b.rays[i].size()) worst = std::max(worst, 1.0);
     }
-    if (a.rays.size() != b.rays.size()) worst = std::max(worst, 1.0);
     return worst;
 }
 

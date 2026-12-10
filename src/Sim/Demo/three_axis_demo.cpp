@@ -5,56 +5,20 @@
 
 #include <algorithm>
 #include <cmath>
-#include <thread>
 #include <utility>
-#include <vector>
 
 namespace {
 
 using namespace camx::sim;
 
-// 射线数低于该阈值时串行填充,避免线程创建开销超过填充本身。
-constexpr std::size_t kParallelFillThreshold = 200000;
-constexpr int kMaxFillThreads = 8;
-
-// 填充一个网格的 v 行区间(每行 u 方向全部射线)。
-void fillRows(DexelGrid& grid, int vBegin, int vEnd, double dMin, double dMax) {
-    for (int j = vBegin; j < vEnd; ++j) {
-        for (int i = 0; i < grid.uCount; ++i)
-            grid.ray(i, j) = DexelIntervals{{dMin, dMax}};
-    }
-}
-
 // 实心长方体沿一个采样方向填满材料:u/v 覆盖 [0,uMax]×[0,vMax],深度方向 [dMin,dMax]。
-// 细分辨率(如 0.1 mm)下射线数很大,按 v 行分块并行填充;各行写入互不重叠的索引。
+// 整料用 tile Solid 状态表示,不逐射线存区间(O(tile 数) 内存/时间)。
 void fillSolidGrid(DexelGrid& grid, double uMax, double vMax, double dMin, double dMax,
                    double step) {
     const int uCount = static_cast<int>(std::lround(uMax / step)) + 1;
     const int vCount = static_cast<int>(std::lround(vMax / step)) + 1;
     grid.configure(uCount, vCount, 0.0, 0.0, step, step);
-
-    const std::size_t cells = static_cast<std::size_t>(uCount) *
-                              static_cast<std::size_t>(vCount);
-    const unsigned hc = std::thread::hardware_concurrency();
-    const int threads = static_cast<int>(
-        std::min<unsigned>(static_cast<unsigned>(kMaxFillThreads),
-                           std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
-    if (cells < kParallelFillThreshold || threads <= 1 || vCount < 2) {
-        fillRows(grid, 0, vCount, dMin, dMax);
-        return;
-    }
-
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(threads));
-    for (int t = 0; t < threads; ++t) {
-        const int begin = vCount * t / threads;
-        const int end = vCount * (t + 1) / threads;
-        if (begin >= end) continue;
-        workers.emplace_back([&grid, begin, end, dMin, dMax] {
-            fillRows(grid, begin, end, dMin, dMax);
-        });
-    }
-    for (std::thread& w : workers) w.join();
+    grid.fillSolid({dMin, dMax});
 }
 
 } // namespace

@@ -44,8 +44,7 @@ void fillBoxGrid(DexelGrid& grid, double uMin, double uMax, double vMin, double 
     const int vCount =
         std::max(1, static_cast<int>(std::lround((vMax - vMin) / step)) + 1);
     grid.configure(uCount, vCount, uMin, vMin, step, step);
-    const DexelInterval interval{dMin, dMax};
-    for (DexelIntervals& ray : grid.rays) ray.assign(1, interval);
+    grid.fillSolid({dMin, dMax});
 }
 
 // 每个方向一张二维粗分箱，加速射线-三角形候选筛选。
@@ -121,6 +120,8 @@ void fillVoxelGrid(DexelGrid& grid, DexelAxis axis, const TriMesh& mesh,
     const int vCount =
         std::max(1, static_cast<int>(std::lround((vMax - vMin) / step)) + 1);
     grid.configure(uCount, vCount, uMin, vMin, step, step);
+    // 并行逐射线写入:先统一物化,避免同一 tile 被多个线程并发物化。
+    grid.materializeAll();
 
     const BinGrid bins = buildBins(mesh, pr, bounds);
     const double dedupeEps = std::max(1e-9, step * 1e-6);
@@ -168,7 +169,7 @@ void fillVoxelGrid(DexelGrid& grid, DexelAxis axis, const TriMesh& mesh,
                     if (hits[k + 1] - hits[k] > pairEps)
                         intervals.push_back({hits[k], hits[k + 1]});
                 }
-                grid.ray(i, j) = std::move(intervals);
+                grid.mutableRay(i, j) = std::move(intervals);
             }
         }
     };
@@ -179,17 +180,19 @@ void fillVoxelGrid(DexelGrid& grid, DexelAxis axis, const TriMesh& mesh,
                            std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
     if (vCount < 2 || threads <= 1) {
         fillRows(0, vCount);
-        return;
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<std::size_t>(threads));
+        for (int t = 0; t < threads; ++t) {
+            const int begin = vCount * t / threads;
+            const int end = vCount * (t + 1) / threads;
+            if (begin >= end) continue;
+            workers.emplace_back([&fillRows, begin, end] { fillRows(begin, end); });
+        }
+        for (std::thread& w : workers) w.join();
     }
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(threads));
-    for (int t = 0; t < threads; ++t) {
-        const int begin = vCount * t / threads;
-        const int end = vCount * (t + 1) / threads;
-        if (begin >= end) continue;
-        workers.emplace_back([&fillRows, begin, end] { fillRows(begin, end); });
-    }
-    for (std::thread& w : workers) w.join();
+    // 网格毛坯的内部 tile 往往射线全等,收敛回 Solid 降低内存。
+    grid.compressUniformTiles();
 }
 
 } // namespace
@@ -248,16 +251,10 @@ MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step) {
         }
     }
 
-    std::size_t materialRays = 0;
-    for (DexelAxis axis : kAllAxes) {
-        for (const DexelIntervals& ray : result.model.grid(axis).rays) {
-            if (!ray.empty()) {
-                ++materialRays;
-                break;
-            }
-        }
-    }
-    if (materialRays == 0) {
+    std::size_t materialAxes = 0;
+    for (DexelAxis axis : kAllAxes)
+        if (result.model.grid(axis).hasMaterial()) ++materialAxes;
+    if (materialAxes == 0) {
         result.error = "STL 未形成封闭实体（三个方向均无材料区间）";
         return result;
     }

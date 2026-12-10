@@ -38,12 +38,12 @@ inline ChunkCoordRange aabbToChunkRange(const Aabb& b, const Vec3& origin, doubl
 inline void axisDepthExtent(const DexelGrid& grid, double& dMin, double& dMax) {
     dMin = std::numeric_limits<double>::infinity();
     dMax = -std::numeric_limits<double>::infinity();
-    for (const DexelIntervals& ivs : grid.rays) {
+    grid.forEachRay([&](const DexelIntervals& ivs) {
         for (const DexelInterval& iv : ivs) {
             if (iv.begin < dMin) dMin = iv.begin;
             if (iv.end > dMax) dMax = iv.end;
         }
-    }
+    });
 }
 
 // 变化射线 → 受影响的 world AABB 核心(调用方提供深度范围,避免重复扫描)。

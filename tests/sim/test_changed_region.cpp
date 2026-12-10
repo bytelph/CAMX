@@ -24,9 +24,7 @@ TriDexelModel makeSolidCube() {
     TriDexelModel m;
     auto fill = [](DexelGrid& g) {
         g.configure(2, 2, 0.0, 0.0, 5.0, 5.0);
-        for (DexelIntervals& ivs : g.rays) {
-            ivs = DexelIntervals{{0.0, 10.0}};
-        }
+        g.fillSolid({0.0, 10.0});
     };
     fill(m.xGrid);
     fill(m.yGrid);
@@ -73,11 +71,11 @@ int main() {
     {
         DexelGrid before;
         before.configure(1, 1, 0.0, 0.0, 1.0, 1.0);
-        before.ray(0, 0) = DexelIntervals{{0.0, 20.0}};
+        before.mutableRay(0, 0) = DexelIntervals{{0.0, 20.0}};
 
         DexelGrid sweep;
         sweep.configure(1, 1, 0.0, 0.0, 1.0, 1.0);
-        sweep.ray(0, 0) = DexelIntervals{{10.0, 20.0}};
+        sweep.mutableRay(0, 0) = DexelIntervals{{10.0, 20.0}};
 
         TriDexelBoolean boolean;
         const BooleanUpdateResult r =
@@ -98,11 +96,11 @@ int main() {
     {
         DexelGrid before;
         before.configure(1, 1, 0.0, 0.0, 1.0, 1.0);
-        before.ray(0, 0) = DexelIntervals{{0.0, 20.0}};
+        before.mutableRay(0, 0) = DexelIntervals{{0.0, 20.0}};
 
         DexelGrid sweep;
         sweep.configure(1, 1, 0.0, 0.0, 1.0, 1.0);
-        sweep.ray(0, 0) = DexelIntervals{{0.0, 20.0}};
+        sweep.mutableRay(0, 0) = DexelIntervals{{0.0, 20.0}};
 
         TriDexelBoolean boolean;
         const BooleanUpdateResult r =

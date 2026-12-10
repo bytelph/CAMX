@@ -41,7 +41,7 @@ DexelGrid buildGrid(const std::vector<double>& su, const std::vector<double>& sv
                 su.size() > 1 ? su[1] - su[0] : 0.0, sv.size() > 1 ? sv[1] - sv[0] : 0.0);
     for (int j = 0; j < static_cast<int>(sv.size()); ++j)
         for (int i = 0; i < static_cast<int>(su.size()); ++i)
-            g.ray(i, j) = f(su[static_cast<std::size_t>(i)], sv[static_cast<std::size_t>(j)]);
+            g.mutableRay(i, j) = f(su[static_cast<std::size_t>(i)], sv[static_cast<std::size_t>(j)]);
     return g;
 }
 

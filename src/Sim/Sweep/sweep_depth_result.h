@@ -54,7 +54,7 @@ struct SweepDepthResult {
     }
 
     const DexelIntervals& intervalsAt(int px, int py) const {
-        static const DexelIntervals kEmpty;
+        static const DexelIntervals kEmpty{};
         if (px < 0 || py < 0 || px >= width || py >= height) {
             return kEmpty;
         }
@@ -111,7 +111,7 @@ struct SweepDepthResult {
                 }
                 DexelIntervals iv = rays[idx];
                 sortAndMerge(iv, tol.intervalMergeEpsilon);
-                DexelIntervals& dst = g.ray(u0 + px, v0 + py);
+                DexelIntervals& dst = g.mutableRay(u0 + px, v0 + py);
                 dst.insert(dst.end(), iv.begin(), iv.end());
             }
         }

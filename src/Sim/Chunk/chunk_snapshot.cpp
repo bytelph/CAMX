@@ -74,14 +74,9 @@ ChunkSnapshot createChunkSnapshot(const TriDexelModel& model, ChunkCoord coord,
         }
 
         // 子网格保留全局 uMin/vMin,保证世界坐标与全局索引一致(§10.6)。
-        DexelGrid sub;
-        sub.configure(uEnd - uBegin, vEnd - vBegin,
-                      g.uMin + static_cast<double>(uBegin) * g.du,
-                      g.vMin + static_cast<double>(vBegin) * g.dv, g.du, g.dv);
-        for (int j = vBegin; j < vEnd; ++j)
-            for (int i = uBegin; i < uEnd; ++i)
-                sub.ray(i - uBegin, j - vBegin) = g.ray(i, j);
-        snap.model.grid(axis) = std::move(sub);
+        // tile 感知拷贝:整块覆盖的 Solid/Empty 源 tile 只复制状态,不物化逐射线数据,
+        // 异步构建队列里的快照保持紧凑。
+        snap.model.grid(axis) = g.copySubGrid(uBegin, vBegin, uEnd, vEnd);
         snap.ranges[a] = {uBegin, vBegin, uEnd - uBegin, vEnd - vBegin};
 
         // 采样区域世界 AABB(诊断)。

@@ -9,11 +9,10 @@ namespace camx::sim {
 
 Aabb computeChangedRegion(const TriDexelModel& model,
                           const std::vector<ChangedDexelRay>& rays) {
-    // 三方向各扫描一次材料深度范围(空区间射线的保守回退需要)。
-    double depthLo[3], depthHi[3];
-    for (int a = 0; a < 3; ++a) {
-        axisDepthExtent(model.grid(static_cast<DexelAxis>(a)), depthLo[a], depthHi[a]);
-    }
+    // 深度范围只对 changedBounds 缺失的射线才需要;惰性计算,避免全网格预扫描。
+    double depthLo[3] = {0.0, 0.0, 0.0};
+    double depthHi[3] = {0.0, 0.0, 0.0};
+    bool haveExtent[3] = {false, false, false};
 
     Aabb out;
     bool first = true;
@@ -23,6 +22,10 @@ Aabb computeChangedRegion(const TriDexelModel& model,
         if (!g.inRange(static_cast<int>(r.u), static_cast<int>(r.v))) continue;
 
         const int ai = static_cast<int>(r.axis);
+        if (r.changedBounds.empty() && !haveExtent[ai]) {
+            axisDepthExtent(g, depthLo[ai], depthHi[ai]);
+            haveExtent[ai] = true;
+        }
         const Aabb b = changedRayWorldAabb(r, g, depthLo[ai], depthHi[ai]);
         if (b.empty()) continue;
 

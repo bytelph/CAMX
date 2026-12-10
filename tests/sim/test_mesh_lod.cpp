@@ -66,6 +66,8 @@ int main() {
         const ChunkMesh lod = decimateChunkMesh(plane, 0.25);
         CHECK(lod.indices.size() % 3 == 0);
         CHECK(lod.indices.size() < plane.indices.size());
+        // LOD 也按 (位置, 法线) 去重:平面区域顶点数远小于 3×三角形数。
+        CHECK(lod.vertices.size() < lod.indices.size());
 
         // 无退化三角形:每个输出三角形三点不同且面积 > 0。
         for (std::size_t t = 0; t + 2 < lod.indices.size(); t += 3) {

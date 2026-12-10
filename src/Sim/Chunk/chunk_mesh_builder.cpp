@@ -1,7 +1,9 @@
 #include "Sim/Chunk/chunk_mesh_builder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <unordered_map>
 
 namespace camx::sim {
 
@@ -43,6 +45,43 @@ ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
                p.z >= cb.min.z && p.z < cb.max.z;
     };
 
+    // 顶点去重(仍保持 flat shading):相同 (位置, 面法线) 的顶点只存一份。平面区域
+    // (轴对齐顶面/底面/壁面)的相邻三角形共享顶点,顶点数与索引数显著下降。
+    struct VertexKey {
+        std::int64_t p[3];
+        std::int64_t n[3];
+        bool operator==(const VertexKey& o) const {
+            return p[0] == o.p[0] && p[1] == o.p[1] && p[2] == o.p[2] && n[0] == o.n[0] &&
+                   n[1] == o.n[1] && n[2] == o.n[2];
+        }
+    };
+    struct VertexKeyHash {
+        std::size_t operator()(const VertexKey& k) const {
+            std::uint64_t h = 1469598103934665603ull;
+            const std::int64_t values[6] = {k.p[0], k.p[1], k.p[2], k.n[0], k.n[1], k.n[2]};
+            for (std::int64_t v : values) {
+                h ^= static_cast<std::uint64_t>(v);
+                h *= 1099511628211ull;
+            }
+            return static_cast<std::size_t>(h);
+        }
+    };
+    constexpr double kQuant = 1e-6;
+    auto q = [kQuant](double v) { return static_cast<std::int64_t>(std::llround(v / kQuant)); };
+    std::unordered_map<VertexKey, std::uint32_t, VertexKeyHash> vertexCache;
+
+    auto addVertex = [&](const Vec3& p, const Vec3& n) -> std::uint32_t {
+        const VertexKey key{{q(p.x), q(p.y), q(p.z)}, {q(n.x), q(n.y), q(n.z)}};
+        const auto it = vertexCache.find(key);
+        if (it != vertexCache.end()) return it->second;
+        const std::uint32_t idx = static_cast<std::uint32_t>(out.vertices.size());
+        out.vertices.push_back({static_cast<float>(p.x), static_cast<float>(p.y),
+                                static_cast<float>(p.z), static_cast<float>(n.x),
+                                static_cast<float>(n.y), static_cast<float>(n.z)});
+        vertexCache.emplace(key, idx);
+        return idx;
+    };
+
     for (std::size_t t = 0; t < r.mesh.triangles.size(); ++t) {
         const auto& tri = r.mesh.triangles[t];
         const Vec3 a = r.mesh.positions[tri[0]];
@@ -52,19 +91,9 @@ ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
         if (!inChunk(cen)) continue;
 
         const Vec3 n = r.mesh.faceNormals[t];
-        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
-        out.vertices.push_back({static_cast<float>(a.x), static_cast<float>(a.y),
-                                static_cast<float>(a.z), static_cast<float>(n.x),
-                                static_cast<float>(n.y), static_cast<float>(n.z)});
-        out.vertices.push_back({static_cast<float>(b.x), static_cast<float>(b.y),
-                                static_cast<float>(b.z), static_cast<float>(n.x),
-                                static_cast<float>(n.y), static_cast<float>(n.z)});
-        out.vertices.push_back({static_cast<float>(c.x), static_cast<float>(c.y),
-                                static_cast<float>(c.z), static_cast<float>(n.x),
-                                static_cast<float>(n.y), static_cast<float>(n.z)});
-        out.indices.push_back(base);
-        out.indices.push_back(base + 1u);
-        out.indices.push_back(base + 2u);
+        out.indices.push_back(addVertex(a, n));
+        out.indices.push_back(addVertex(b, n));
+        out.indices.push_back(addVertex(c, n));
     }
 
     out.bounds = cb;

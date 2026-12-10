@@ -36,7 +36,7 @@ DexelGrid buildSolidGrid(double lo, double hi, double step) {
     const int n = static_cast<int>(std::lround((hi - lo) / step)) + 1;
     DexelGrid g;
     g.configure(n, n, lo, lo, step, step);
-    for (DexelIntervals& ivs : g.rays) ivs = DexelIntervals{{lo, hi}};
+    g.fillSolid({lo, hi});
     return g;
 }
 
@@ -50,14 +50,15 @@ TriDexelModel makeSolidCube(double lo, double hi, double step) {
 }
 
 bool sameGrid(const DexelGrid& a, const DexelGrid& b) {
-    if (a.uCount != b.uCount || a.vCount != b.vCount || a.rays.size() != b.rays.size())
-        return false;
-    for (std::size_t i = 0; i < a.rays.size(); ++i) {
-        if (a.rays[i].size() != b.rays[i].size()) return false;
-        for (std::size_t k = 0; k < a.rays[i].size(); ++k) {
-            if (a.rays[i][k].begin != b.rays[i][k].begin ||
-                a.rays[i][k].end != b.rays[i][k].end)
-                return false;
+    if (a.uCount != b.uCount || a.vCount != b.vCount) return false;
+    for (int v = 0; v < a.vCount; ++v) {
+        for (int u = 0; u < a.uCount; ++u) {
+            const DexelIntervals& ra = a.ray(u, v);
+            const DexelIntervals& rb = b.ray(u, v);
+            if (ra.size() != rb.size()) return false;
+            for (std::size_t k = 0; k < ra.size(); ++k) {
+                if (ra[k].begin != rb[k].begin || ra[k].end != rb[k].end) return false;
+            }
         }
     }
     return true;

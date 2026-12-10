@@ -52,23 +52,23 @@ BooleanUpdateResult TriDexelBoolean::subtractAxis(DexelAxis axis, DexelGrid& gri
     const double eps = tol_.intervalMergeEpsilon;
 
     for (std::size_t idx = 0; idx < n; ++idx) {
-        const DexelIntervals& sweepRay = sweep.rays[idx];
+        const int u = static_cast<int>(idx % static_cast<std::size_t>(grid.uCount));
+        const int v = static_cast<int>(idx / static_cast<std::size_t>(grid.uCount));
+        const DexelIntervals& sweepRay = sweep.ray(u, v);
         if (sweepRay.empty()) {
             continue; // 该射线无扫掠覆盖,不变
         }
 
-        const DexelIntervals& before = grid.rays[idx];
+        // before 可能是 Solid tile 的公共区间引用;写入前完成所有读取。
+        DexelIntervals before = grid.ray(u, v);
         DexelIntervals after = subtractIntervals(before, sweepRay, tol_);
         if (intervalsEqual(before, after, eps)) {
             continue; // 无实际变化
         }
 
-        // 记录本次实际移除的材料范围(before \ after)。必须在覆盖 grid.rays[idx] 之前
-        // 计算——before 是对该元素的引用。
+        // 记录本次实际移除的材料范围(before \ after)。
         const DexelIntervals removed = subtractIntervals(before, after, tol_);
-        grid.rays[idx] = std::move(after);
-        const int u = static_cast<int>(idx % static_cast<std::size_t>(grid.uCount));
-        const int v = static_cast<int>(idx / static_cast<std::size_t>(grid.uCount));
+        grid.mutableRay(u, v) = std::move(after);
         result.changedRays.push_back({axis, static_cast<std::uint32_t>(u),
                                       static_cast<std::uint32_t>(v),
                                       removedRayWorldBounds(grid, axis, u, v, removed)});

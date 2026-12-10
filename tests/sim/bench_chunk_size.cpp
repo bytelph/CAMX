@@ -40,7 +40,7 @@ TriDexelModel makeSteppedBlock() {
         for (int i = 0; i < n; ++i) {
             const double x = kLo + i * kStep;
             const double y = kLo + j * kStep;
-            zg.ray(i, j) = inStep(x, y, sLo, sHi) ? DexelIntervals{{zSplit, kHi}}
+            zg.mutableRay(i, j) = inStep(x, y, sLo, sHi) ? DexelIntervals{{zSplit, kHi}}
                                                   : DexelIntervals{{kLo, kHi}};
         }
     }
@@ -58,7 +58,7 @@ TriDexelModel makeSteppedBlock() {
             } else {
                 ivs = {{kLo, kHi}};
             }
-            xg.ray(i, j) = ivs;
+            xg.mutableRay(i, j) = ivs;
         }
     }
 
@@ -75,7 +75,7 @@ TriDexelModel makeSteppedBlock() {
             } else {
                 ivs = {{kLo, kHi}};
             }
-            yg.ray(i, j) = ivs;
+            yg.mutableRay(i, j) = ivs;
         }
     }
 

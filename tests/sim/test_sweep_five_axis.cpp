@@ -26,7 +26,7 @@ DexelGrid buildSolidGrid(double lo, double hi, double step) {
     const int n = static_cast<int>(std::lround((hi - lo) / step)) + 1;
     DexelGrid g;
     g.configure(n, n, lo, lo, step, step);
-    for (DexelIntervals& ivs : g.rays) ivs = DexelIntervals{{lo, hi}};
+    g.fillSolid({lo, hi});
     return g;
 }
 

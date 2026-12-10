@@ -20,16 +20,19 @@ Aabb chunkWorldAabb(ChunkCoord c, const Vec3& origin, double chunkSize) {
 void ChunkManager::markDirty(const TriDexelModel& model,
                              const std::vector<ChangedDexelRay>& changed,
                              std::uint64_t version) {
-    // 预扫描各方向材料深度范围,避免空区间射线逐次 O(total rays) 重复扫描。
-    double depthLo[3], depthHi[3];
-    for (int a = 0; a < 3; ++a) {
-        axisDepthExtent(model.grid(static_cast<DexelAxis>(a)), depthLo[a], depthHi[a]);
-    }
+    // 深度范围只对 changedBounds 缺失的射线才需要;惰性计算,避免每段都全网格扫描。
+    double depthLo[3] = {0.0, 0.0, 0.0};
+    double depthHi[3] = {0.0, 0.0, 0.0};
+    bool haveExtent[3] = {false, false, false};
 
     for (const ChangedDexelRay& r : changed) {
         const DexelGrid& g = model.grid(r.axis);
         if (g.uCount < 1 || g.vCount < 1) continue;
         const int ai = static_cast<int>(r.axis);
+        if (r.changedBounds.empty() && !haveExtent[ai]) {
+            axisDepthExtent(g, depthLo[ai], depthHi[ai]);
+            haveExtent[ai] = true;
+        }
         const Aabb affected = changedRayWorldAabb(r, g, depthLo[ai], depthHi[ai]);
         if (affected.empty()) continue;
         const ChunkCoordRange range = aabbToChunkRange(affected, cfg_.origin, cfg_.chunkSize);

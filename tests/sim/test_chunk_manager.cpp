@@ -44,6 +44,7 @@ using camx::sim::DexelGrid;
 using camx::sim::DexelInterval;
 using camx::sim::DexelIntervals;
 using camx::sim::GeometryTolerance;
+using camx::sim::MeshVertex;
 using camx::sim::PublishResult;
 using camx::sim::TriDexelModel;
 using camx::sim::Vec3;
@@ -62,7 +63,7 @@ DexelGrid buildGrid(const std::vector<double>& su, const std::vector<double>& sv
                 su.size() > 1 ? su[1] - su[0] : 0.0, sv.size() > 1 ? sv[1] - sv[0] : 0.0);
     for (int j = 0; j < static_cast<int>(sv.size()); ++j)
         for (int i = 0; i < static_cast<int>(su.size()); ++i)
-            g.ray(i, j) = f(su[static_cast<std::size_t>(i)], sv[static_cast<std::size_t>(j)]);
+            g.mutableRay(i, j) = f(su[static_cast<std::size_t>(i)], sv[static_cast<std::size_t>(j)]);
     return g;
 }
 
@@ -95,18 +96,18 @@ bool hasVertex(const ChunkMesh& m, const Vec3& p, double eps) {
     return false;
 }
 
-// ChunkMesh 为 flat-shading 存储:每 3 个顶点构成一个三角形,indices 为 0,1,2,...。
+// ChunkMesh 使用索引网格(顶点已按 (位置, 法线) 去重,不再假设 3 顶点/三角形)。
 bool allCentroidsIn(const ChunkMesh& m, const Aabb& b) {
-    for (std::size_t t = 0; t + 2 < m.vertices.size(); t += 3) {
-        const double cx = (static_cast<double>(m.vertices[t].px) +
-                           static_cast<double>(m.vertices[t + 1].px) +
-                           static_cast<double>(m.vertices[t + 2].px)) / 3.0;
-        const double cy = (static_cast<double>(m.vertices[t].py) +
-                           static_cast<double>(m.vertices[t + 1].py) +
-                           static_cast<double>(m.vertices[t + 2].py)) / 3.0;
-        const double cz = (static_cast<double>(m.vertices[t].pz) +
-                           static_cast<double>(m.vertices[t + 1].pz) +
-                           static_cast<double>(m.vertices[t + 2].pz)) / 3.0;
+    for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        const MeshVertex& a = m.vertices[m.indices[t]];
+        const MeshVertex& c = m.vertices[m.indices[t + 1]];
+        const MeshVertex& d = m.vertices[m.indices[t + 2]];
+        const double cx = (static_cast<double>(a.px) + static_cast<double>(c.px) +
+                           static_cast<double>(d.px)) / 3.0;
+        const double cy = (static_cast<double>(a.py) + static_cast<double>(c.py) +
+                           static_cast<double>(d.py)) / 3.0;
+        const double cz = (static_cast<double>(a.pz) + static_cast<double>(c.pz) +
+                           static_cast<double>(d.pz)) / 3.0;
         if (!(cx >= b.min.x && cx < b.max.x && cy >= b.min.y && cy < b.max.y &&
               cz >= b.min.z && cz < b.max.z))
             return false;
@@ -297,6 +298,9 @@ int main() {
         CHECK(!mesh.empty());
         CHECK(mesh.sourceTriDexelVersion == 0u); // cube.version 未设置
         CHECK(allCentroidsIn(mesh, snap.chunkWorldBounds));
+        // 顶点按 (位置, 法线) 去重:平面区域共享顶点,顶点数小于 3×三角形数。
+        CHECK(mesh.vertices.size() < mesh.indices.size());
+        for (std::uint32_t idx : mesh.indices) CHECK(idx < mesh.vertices.size());
     }
 
     // ================= 6) 边界无裂缝:相邻 chunk 共享边界顶点坐标一致 =================
@@ -315,7 +319,7 @@ int main() {
     {
         // 空区间射线(被完全切穿)深度范围保守取全材料深度。
         DexelGrid g = cube.zGrid;
-        g.ray(4, 4) = DexelIntervals{}; // (x=2,y=2) 射线切穿
+        g.mutableRay(4, 4) = DexelIntervals{}; // (x=2,y=2) 射线切穿
         const ChangedDexelRay er{DexelAxis::Z, 4u, 4u};
         const Aabb ea = changedRayWorldAabb(er, g);
         CHECK_NEAR(ea.min.z, 0.0, 1e-12);
@@ -399,7 +403,7 @@ int main() {
                 const double x = m.zGrid.uMin + static_cast<double>(i) * m.zGrid.du;
                 const double y = m.zGrid.vMin + static_cast<double>(j) * m.zGrid.dv;
                 if (x >= 2.0 && y >= 2.0)
-                    sweep.ray(i, j) = DexelIntervals{{2.0, 4.0}};
+                    sweep.mutableRay(i, j) = DexelIntervals{{2.0, 4.0}};
             }
         }
 
