@@ -7,6 +7,8 @@
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Surface/dexel_surface_reconstructor.h"
+#include "Sim/Surface/surface_mesh.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "test_runner.h"
@@ -143,6 +145,60 @@ int main() {
         const SweptVolumeMesh sv = SweptVolumeBuilder().build(demo.op.profile, side);
         CHECK(!sv.fallbackRecommended);
         CHECK(!sv.mesh.triangles.empty());
+    }
+
+    // ---- 统一边界拓扑重建:槽底/壁面交界不得出现斜向凸起面片 ----
+    // 轴对齐的槽底(z=18)与竖壁(|n_z|≈0)之外,交界单元不应存在 |n_z|∈(0.2,0.95)
+    // 且跨 18..20 的斜面(即“凸起”伪面)。1.0/0.5 mm 都要检查。
+    auto checkReconstructed = [&](const TriDexelModel& stock) {
+        const DexelSurfaceReconstructor rec(GeometryTolerance{});
+        const ReconstructionResult r = rec.reconstruct(stock);
+        const MeshValidationReport rep = validateMesh(r.mesh, GeometryTolerance{});
+        CHECK(rep.watertight);
+        CHECK(rep.openEdges == 0);
+        CHECK(rep.nonManifoldEdges == 0);
+        CHECK(rep.duplicateFaces == 0);
+        // 中心方岛四个角(内偏置方形 x∈[38,62], y∈[18,42])在顶面/槽底都必须是尖点。
+        const double corners[4][2] = {{38.0, 18.0}, {62.0, 18.0}, {62.0, 42.0}, {38.0, 42.0}};
+        for (const auto& c : corners) {
+            for (double z : {kCutZ, kTopZ}) {
+                bool found = false;
+                for (const Vec3& p : r.mesh.positions) {
+                    if (std::fabs(p.x - c[0]) <= 0.05 && std::fabs(p.y - c[1]) <= 0.05 &&
+                        std::fabs(p.z - z) <= 1e-6) {
+                        found = true;
+                        break;
+                    }
+                }
+                CHECK(found);
+            }
+        }
+        std::size_t bevel = 0;
+        for (std::size_t i = 0; i < r.mesh.triangles.size(); ++i) {
+            const auto& t = r.mesh.triangles[i];
+            const Vec3 &a = r.mesh.positions[t[0]], &b = r.mesh.positions[t[1]],
+                       &c = r.mesh.positions[t[2]];
+            const double zmin = std::min({a.z, b.z, c.z});
+            const double zmax = std::max({a.z, b.z, c.z});
+            const double nz = std::fabs(r.mesh.faceNormals[i].z);
+            if (zmin > kCutZ - 0.05 && zmax < kTopZ + 0.05 && nz > 0.2 && nz < 0.95) ++bevel;
+        }
+        CHECK(bevel == 0);
+    };
+    checkReconstructed(demo.stock); // 0.5 mm
+
+    {
+        // 1.0 mm(GUI 默认精度)同样验证。
+        SquareRingDemo coarse = buildSquareRingDemo(1.0, kPerSide);
+        MotionSegmentProcessor coarseProc(GeometryTolerance{}, opts);
+        std::uint64_t coarseId = 0;
+        for (std::size_t i = 0; i + 1 < coarse.op.poses.size(); ++i) {
+            const MotionSegmentResult r =
+                coarseProc.process(coarse.stock, coarse.op.profile, tool, coarse.op.poses[i],
+                                   coarse.op.poses[i + 1], ++coarseId);
+            CHECK(r.status == MotionSegmentStatus::Applied);
+        }
+        checkReconstructed(coarse.stock);
     }
 
     return camx::test::reportAndExit();

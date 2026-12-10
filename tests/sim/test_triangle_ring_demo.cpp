@@ -7,6 +7,8 @@
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Surface/dexel_surface_reconstructor.h"
+#include "Sim/Surface/surface_mesh.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "test_runner.h"
@@ -181,6 +183,50 @@ int main() {
         const SweptVolumeMesh sv = SweptVolumeBuilder().build(demo.op.profile, side);
         CHECK(!sv.fallbackRecommended);
         CHECK(!sv.mesh.triangles.empty());
+    }
+
+    // ---- 统一边界拓扑重建:内三角岛的三个尖角必须是尖点,不能切成斜边 ----
+    // 内偏置三角形的顶点 = 原顶点沿角平分线向内 6 mm(tool R=3 / sin30°)。
+    auto hasVertex = [](const SurfaceMesh& m, double x, double y, double z) {
+        for (const Vec3& p : m.positions)
+            if (std::fabs(p.x - x) <= 0.05 && std::fabs(p.y - y) <= 0.05 &&
+                std::fabs(p.z - z) <= 1e-6)
+                return true;
+        return false;
+    };
+    auto checkReconstructed = [&](const TriDexelModel& stock) {
+        const DexelSurfaceReconstructor rec(GeometryTolerance{});
+        const ReconstructionResult r = rec.reconstruct(stock);
+        const MeshValidationReport rep = validateMesh(r.mesh, GeometryTolerance{});
+        CHECK(rep.watertight);
+        CHECK(rep.openEdges == 0);
+        CHECK(rep.nonManifoldEdges == 0);
+        CHECK(rep.duplicateFaces == 0);
+        const P2 center{50.0, 30.0};
+        const P2 corners[3] = {{35.0, kBotY}, {65.0, kBotY}, {50.0, kTopY}};
+        for (const P2& c : corners) {
+            const double dx = center.x - c.x;
+            const double dy = center.y - c.y;
+            const double len = std::hypot(dx, dy);
+            const P2 inner{c.x + dx / len * 6.0, c.y + dy / len * 6.0};
+            CHECK(hasVertex(r.mesh, inner.x, inner.y, kTopZ));
+            CHECK(hasVertex(r.mesh, inner.x, inner.y, kCutZ));
+        }
+    };
+    checkReconstructed(demo.stock); // 0.5 mm
+
+    {
+        // 1.0 mm(GUI 默认精度)同样验证尖角。
+        TriangleRingDemo coarse = buildTriangleRingDemo(1.0, kPerSide);
+        MotionSegmentProcessor coarseProc(GeometryTolerance{}, opts);
+        std::uint64_t coarseId = 0;
+        for (std::size_t i = 0; i + 1 < coarse.op.poses.size(); ++i) {
+            const MotionSegmentResult r =
+                coarseProc.process(coarse.stock, coarse.op.profile, tool, coarse.op.poses[i],
+                                   coarse.op.poses[i + 1], ++coarseId);
+            CHECK(r.status == MotionSegmentStatus::Applied);
+        }
+        checkReconstructed(coarse.stock);
     }
 
     return camx::test::reportAndExit();

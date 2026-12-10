@@ -118,28 +118,110 @@ int baseIndexOfEdge(const EdgeKey& e) {
     return e.axis == 0 ? e.i : (e.axis == 1 ? e.j : e.k);
 }
 
-// 半开区间包含:端点恰在网格节点时按“表面所在平面属于材料侧”处理,
-// 由三向并集补足(算法文档 §4.1 OCCUPIED 定义)。
-bool containsDepth(const DexelIntervals& ivs, double d) {
+// 端点落在网格平面上(数值误差内)时吸附到平面:布尔/扫掠计算会把本应在
+// z=18 的端点算成 18±4e-15,若不吸附,占用会被判到平面“内侧”多出一层,
+// 导致槽底与壁面交界处出现多余的 Z 交点/斜面。吸附只作用于表面重建的只读视图。
+double snapToPlane(double d, double origin, double h, double eps) {
+    if (h <= 0.0) return d;
+    const double f = (d - origin) / h;
+    const double k = std::round(f);
+    if (std::fabs(f - k) * h <= eps) return origin + k * h;
+    return d;
+}
+
+// 半开区间包含:端点恰在网格节点时按“表面平面属于空气侧”处理(end 吸附到
+// 平面后不属于材料;begin 吸附后属于材料),由三向并集补足(§4.1 OCCUPIED)。
+bool containsDepth(const DexelIntervals& ivs, double d, double origin, double h, double snapEps) {
     for (const DexelInterval& iv : ivs) {
-        if (d < iv.begin) break;
-        if (d < iv.end) return true;
+        const double b = snapToPlane(iv.begin, origin, h, snapEps);
+        const double e = snapToPlane(iv.end, origin, h, snapEps);
+        if (d < b) break;
+        if (d < e) return true;
     }
     return false;
 }
 
-// 网格点占用:任一方向 Dexel 区间穿过该点即 OCCUPIED(§4.1)。
-bool occupiedAt(const TriDexelModel& m, const Lattice& L, int i, int j, int k) {
+bool rawOccupiedAt(const TriDexelModel& m, const Lattice& L, int i, int j, int k,
+                   double snapEps) {
     if (i < 0 || j < 0 || k < 0 || i >= L.count[0] || j >= L.count[1] || k >= L.count[2])
         return false;
     const Vec3 p = latticePoint(L, i, j, k);
     const DexelGrid& gx = m.xGrid; // u=Y,v=Z,深度 X
-    if (j < gx.uCount && k < gx.vCount && containsDepth(gx.ray(j, k), p.x)) return true;
+    if (j < gx.uCount && k < gx.vCount &&
+        containsDepth(gx.ray(j, k), p.x, L.origin.x, L.h[0], snapEps))
+        return true;
     const DexelGrid& gy = m.yGrid; // u=X,v=Z,深度 Y
-    if (i < gy.uCount && k < gy.vCount && containsDepth(gy.ray(i, k), p.y)) return true;
+    if (i < gy.uCount && k < gy.vCount &&
+        containsDepth(gy.ray(i, k), p.y, L.origin.y, L.h[1], snapEps))
+        return true;
     const DexelGrid& gz = m.zGrid; // u=X,v=Y,深度 Z
-    if (i < gz.uCount && j < gz.vCount && containsDepth(gz.ray(i, j), p.z)) return true;
+    if (i < gz.uCount && j < gz.vCount &&
+        containsDepth(gz.ray(i, j), p.z, L.origin.z, L.h[2], snapEps))
+        return true;
     return false;
+}
+
+// 轴对齐材料凸角的占用补齐(数据规则化的最小实现):
+// 当布尔/扫掠在壁线(y=const 或 x=const)上采样时,会把恰好在壁线上的角点判成空气
+// (例如方形/三角环槽的中心岛顶角)。若该点同时被相邻射线上的 X 向壁面与 Y 向壁面
+// 证实(壁面位置等于该点坐标),且材料象限相邻的三个网格点都是材料,则该点属于材料
+// 的凸角,补为 OCCUPIED。只对 lattice 点生效,不修改真实 Dexel。
+bool cornerFillOccupied(const TriDexelModel& m, const Lattice& L, int i, int j, int k,
+                        double snapEps) {
+    if (i < 0 || j < 0 || k < 0 || i >= L.count[0] || j >= L.count[1] || k >= L.count[2])
+        return false;
+    const Vec3 p = latticePoint(L, i, j, k);
+    const double eps = snapEps;
+
+    int sx = 0; // 材料在 +x 还是 -x
+    const DexelGrid& gx = m.xGrid;
+    for (int s : {-1, 1}) {
+        const int jd = j + s;
+        if (jd < 0 || jd >= gx.uCount || k < 0 || k >= gx.vCount) continue;
+        for (const DexelInterval& iv : gx.ray(jd, k)) {
+            if (std::fabs(iv.begin - p.x) <= eps) {
+                sx = +1;
+                break;
+            }
+            if (std::fabs(iv.end - p.x) <= eps) {
+                sx = -1;
+                break;
+            }
+        }
+        if (sx != 0) break;
+    }
+    if (sx == 0) return false;
+
+    int sy = 0; // 材料在 +y 还是 -y
+    const DexelGrid& gy = m.yGrid;
+    for (int s : {-1, 1}) {
+        const int id = i + s;
+        if (id < 0 || id >= gy.uCount || k < 0 || k >= gy.vCount) continue;
+        for (const DexelInterval& iv : gy.ray(id, k)) {
+            if (std::fabs(iv.begin - p.y) <= eps) {
+                sy = +1;
+                break;
+            }
+            if (std::fabs(iv.end - p.y) <= eps) {
+                sy = -1;
+                break;
+            }
+        }
+        if (sy != 0) break;
+    }
+    if (sy == 0) return false;
+
+    // 材料象限内的对角点必须在材料中;两条相邻边至少一条在材料中(壁线上的相邻
+    // 采样点可能同样被布尔在边界上漏掉,因此不要求两条都满足)。
+    return rawOccupiedAt(m, L, i + sx, j + sy, k, snapEps) &&
+           (rawOccupiedAt(m, L, i + sx, j, k, snapEps) ||
+            rawOccupiedAt(m, L, i, j + sy, k, snapEps));
+}
+
+// 网格点占用:任一方向 Dexel 区间穿过该点即 OCCUPIED(§4.1),再做轴对齐凸角补齐。
+bool occupiedAt(const TriDexelModel& m, const Lattice& L, int i, int j, int k, double snapEps) {
+    if (rawOccupiedAt(m, L, i, j, k, snapEps)) return true;
+    return cornerFillOccupied(m, L, i, j, k, snapEps);
 }
 
 struct EdgeNodeList {
@@ -158,7 +240,7 @@ struct EdgeNodeList {
 // 占用侧网格节点(§4 Rule 1/3 的最小实现)。同一侧出现多个不同交点 = 薄壁/间隙,
 // 标记 ambiguous,由调用方跳过该单元。
 EdgeNodeList collectEdgeNodes(const TriDexelModel& m, const Lattice& L, const EdgeKey& e,
-                              double eps) {
+                              double eps, double snapEps) {
     EdgeNodeList out;
     const DexelGrid& g = gridOfAxis(m, e.axis);
     int u = 0;
@@ -169,8 +251,8 @@ EdgeNodeList collectEdgeNodes(const TriDexelModel& m, const Lattice& L, const Ed
     int lo[3] = {e.i, e.j, e.k};
     int hi[3] = {e.i, e.j, e.k};
     hi[e.axis] += 1;
-    const bool occLo = occupiedAt(m, L, lo[0], lo[1], lo[2]);
-    const bool occHi = occupiedAt(m, L, hi[0], hi[1], hi[2]);
+    const bool occLo = occupiedAt(m, L, lo[0], lo[1], lo[2], snapEps);
+    const bool occHi = occupiedAt(m, L, hi[0], hi[1], hi[2], snapEps);
     if (occLo == occHi) return out; // 该边不跨越表面
 
     const int base = baseIndexOfEdge(e);
@@ -188,7 +270,7 @@ EdgeNodeList collectEdgeNodes(const TriDexelModel& m, const Lattice& L, const Ed
         if (iv.begin > d1 + eps && iv.end > d1 + eps) break;
         const double ends[2] = {iv.begin, iv.end};
         for (int s = 0; s < 2; ++s) {
-            const double d = ends[s];
+            const double d = snapToPlane(ends[s], compOf(L.origin, e.axis), h, snapEps);
             if (d < d0 - eps || d > d1 + eps) continue;
             double t = std::clamp((d - d0) / h, 0.0, 1.0);
             bool dup = false;
@@ -259,17 +341,18 @@ bool pointInTriangle2Inclusive(const P2& p, const P2& a, const P2& b, const P2& 
     return d0 >= -1e-18 && d1 >= -1e-18 && d2 >= -1e-18;
 }
 
-// 3D 边界环 → 三角形索引(引用 loop 下标)。
-// 依次尝试 Newell 法向最大分量所在的两个投影平面(必要时退到第三个):非平面
-// 边界环在某个投影下可能出现共线点,换一个投影仍可保持全部边界顶点。
-bool triangulateLoop(const std::vector<Vec3>& loop, std::vector<std::array<int, 3>>& tris) {
-    const int n = static_cast<int>(loop.size());
+// 对一个简单多边形子集做耳切(索引引用 loop)。依次尝试 Newell 法向最大分量所在
+// 的三个投影平面:非平面边界环在某个投影下可能出现共线点,换一个投影仍可保持
+// 全部边界顶点。
+bool earClipSubset(const std::vector<Vec3>& loop, std::vector<int> poly,
+                   std::vector<std::array<int, 3>>& tris) {
+    const int n = static_cast<int>(poly.size());
     if (n < 3) return false;
 
     Vec3 normal{0.0, 0.0, 0.0};
     for (int i = 0; i < n; ++i) {
-        const Vec3& a = loop[static_cast<std::size_t>(i)];
-        const Vec3& b = loop[static_cast<std::size_t>((i + 1) % n)];
+        const Vec3& a = loop[static_cast<std::size_t>(poly[static_cast<std::size_t>(i)])];
+        const Vec3& b = loop[static_cast<std::size_t>(poly[static_cast<std::size_t>((i + 1) % n)])];
         normal += a.cross(b);
     }
     const double mag[3] = {std::fabs(normal.x), std::fabs(normal.y), std::fabs(normal.z)};
@@ -280,42 +363,42 @@ bool triangulateLoop(const std::vector<Vec3>& loop, std::vector<std::array<int, 
 
     for (int attempt = 0; attempt < 3; ++attempt) {
         const int drop = order[attempt];
-        std::vector<P2> p2(static_cast<std::size_t>(n));
-        for (int i = 0; i < n; ++i) {
-            const Vec3& p = loop[static_cast<std::size_t>(i)];
-            if (drop == 0) p2[static_cast<std::size_t>(i)] = {p.y, p.z};
-            else if (drop == 1) p2[static_cast<std::size_t>(i)] = {p.z, p.x};
-            else p2[static_cast<std::size_t>(i)] = {p.x, p.y};
+        std::vector<P2> p2(loop.size());
+        for (int idx : poly) {
+            const Vec3& p = loop[static_cast<std::size_t>(idx)];
+            if (drop == 0) p2[static_cast<std::size_t>(idx)] = {p.y, p.z};
+            else if (drop == 1) p2[static_cast<std::size_t>(idx)] = {p.z, p.x};
+            else p2[static_cast<std::size_t>(idx)] = {p.x, p.y};
         }
         double area2 = 0.0;
         for (int i = 0; i < n; ++i) {
-            const P2& a = p2[static_cast<std::size_t>(i)];
-            const P2& b = p2[static_cast<std::size_t>((i + 1) % n)];
+            const P2& a = p2[static_cast<std::size_t>(poly[static_cast<std::size_t>(i)])];
+            const P2& b =
+                p2[static_cast<std::size_t>(poly[static_cast<std::size_t>((i + 1) % n)])];
             area2 += a.x * b.y - a.y * b.x;
         }
         if (std::fabs(area2) <= 1e-18) continue;
 
-        std::vector<int> poly(static_cast<std::size_t>(n));
-        for (int i = 0; i < n; ++i) poly[static_cast<std::size_t>(i)] = i;
-        if (area2 < 0.0) std::reverse(poly.begin(), poly.end());
+        std::vector<int> work = poly;
+        if (area2 < 0.0) std::reverse(work.begin(), work.end());
 
         std::vector<std::array<int, 3>> attemptTris;
         bool failed = false;
         int guard = 0;
-        while (poly.size() > 3u && guard++ < 10000) {
-            const int m = static_cast<int>(poly.size());
+        while (work.size() > 3u && guard++ < 10000) {
+            const int m = static_cast<int>(work.size());
             bool clipped = false;
             for (int k = 0; k < m; ++k) {
-                const int i0 = poly[static_cast<std::size_t>((k + m - 1) % m)];
-                const int i1 = poly[static_cast<std::size_t>(k)];
-                const int i2 = poly[static_cast<std::size_t>((k + 1) % m)];
+                const int i0 = work[static_cast<std::size_t>((k + m - 1) % m)];
+                const int i1 = work[static_cast<std::size_t>(k)];
+                const int i2 = work[static_cast<std::size_t>((k + 1) % m)];
                 const P2& a = p2[static_cast<std::size_t>(i0)];
                 const P2& b = p2[static_cast<std::size_t>(i1)];
                 const P2& c = p2[static_cast<std::size_t>(i2)];
                 const double cr = cross2(a, b, c);
                 if (cr <= 1e-20) continue; // 反凹角 / 共线:换下一个候选
                 bool ear = true;
-                for (int j : poly) {
+                for (int j : work) {
                     if (j == i0 || j == i1 || j == i2) continue;
                     if (pointInTriangle2Inclusive(p2[static_cast<std::size_t>(j)], a, b, c)) {
                         ear = false;
@@ -324,7 +407,7 @@ bool triangulateLoop(const std::vector<Vec3>& loop, std::vector<std::array<int, 
                 }
                 if (ear) {
                     attemptTris.push_back({i0, i1, i2});
-                    poly.erase(poly.begin() + k);
+                    work.erase(work.begin() + k);
                     clipped = true;
                     break;
                 }
@@ -334,14 +417,259 @@ bool triangulateLoop(const std::vector<Vec3>& loop, std::vector<std::array<int, 
                 break;
             }
         }
-        if (!failed && poly.size() == 3u) {
-            attemptTris.push_back({poly[0], poly[1], poly[2]});
-            tris = std::move(attemptTris);
+        if (!failed && work.size() == 3u) {
+            attemptTris.push_back({work[0], work[1], work[2]});
+            tris.insert(tris.end(), attemptTris.begin(), attemptTris.end());
             return true;
         }
         // 该投影失败:尝试下一个投影轴。
     }
     return false;
+}
+
+// 带强制对角线(尖角棱)的多边形三角剖分:先沿强制对角线把多边形拆成两个子多边形
+// 再分别耳切。强制边因此成为两个子剖分共享的内部边,不会在折角处留下开放边。
+bool triangulateSubset(const std::vector<Vec3>& loop, std::vector<int> poly,
+                       const std::vector<std::pair<int, int>>& forced,
+                       std::vector<std::array<int, 3>>& tris) {
+    if (poly.size() < 3u) return false;
+    if (poly.size() == 3u) {
+        tris.push_back({poly[0], poly[1], poly[2]});
+        return true;
+    }
+
+    const int m = static_cast<int>(poly.size());
+    auto positionOf = [&](int value) {
+        for (int k = 0; k < m; ++k)
+            if (poly[static_cast<std::size_t>(k)] == value) return k;
+        return -1;
+    };
+    for (const auto& fp : forced) {
+        const int pu = positionOf(fp.first);
+        const int pv = positionOf(fp.second);
+        if (pu < 0 || pv < 0 || pu == pv) continue;
+        if ((pu + 1) % m == pv || (pv + 1) % m == pu) continue; // 已是边界边
+        std::vector<int> a;
+        std::vector<int> b;
+        for (int k = pu;; k = (k + 1) % m) {
+            a.push_back(poly[static_cast<std::size_t>(k)]);
+            if (k == pv) break;
+        }
+        for (int k = pv;; k = (k + 1) % m) {
+            b.push_back(poly[static_cast<std::size_t>(k)]);
+            if (k == pu) break;
+        }
+        auto filter = [&](const std::vector<int>& sub, int usedA, int usedB) {
+            std::vector<std::pair<int, int>> out;
+            for (const auto& f : forced) {
+                if ((f.first == usedA && f.second == usedB) ||
+                    (f.first == usedB && f.second == usedA))
+                    continue;
+                bool hasA = false;
+                bool hasB = false;
+                for (int v : sub) {
+                    if (v == f.first) hasA = true;
+                    if (v == f.second) hasB = true;
+                }
+                if (hasA && hasB) out.push_back(f);
+            }
+            return out;
+        };
+        std::vector<std::array<int, 3>> ta;
+        std::vector<std::array<int, 3>> tb;
+        if (triangulateSubset(loop, a, filter(a, fp.first, fp.second), ta) &&
+            triangulateSubset(loop, b, filter(b, fp.first, fp.second), tb)) {
+            tris.insert(tris.end(), ta.begin(), ta.end());
+            tris.insert(tris.end(), tb.begin(), tb.end());
+            return true;
+        }
+    }
+    return earClipSubset(loop, poly, tris);
+}
+
+bool triangulateLoop(const std::vector<Vec3>& loop,
+                     const std::vector<std::pair<int, int>>& forced,
+                     std::vector<std::array<int, 3>>& tris) {
+    std::vector<int> poly(loop.size());
+    for (std::size_t i = 0; i < loop.size(); ++i) poly[i] = static_cast<int>(i);
+    return triangulateSubset(loop, poly, forced, tris);
+}
+
+// T 型接点修复(§11.3):三角形一条边的内部落在另一个环顶点上时,沿该顶点把三角形
+// 拆成两个,使该顶点在两侧网格中共享。尖角恰好落在两条边延长线交点上的退化情形
+// 由这里兜底(耳切会产生零面积三角形,不能靠简单删面)。
+bool vertexOnOpenSegment(const std::vector<Vec3>& pts, int v, int a, int b, double eps) {
+    const Vec3 ab = pts[static_cast<std::size_t>(b)] - pts[static_cast<std::size_t>(a)];
+    const double l2 = ab.lengthSq();
+    if (l2 <= eps * eps) return false;
+    const Vec3 av = pts[static_cast<std::size_t>(v)] - pts[static_cast<std::size_t>(a)];
+    const double t = av.dot(ab) / l2;
+    if (t <= 1e-9 || t >= 1.0 - 1e-9) return false;
+    return (av - ab * t).length() <= eps;
+}
+
+void splitTJunctions(const std::vector<Vec3>& pts, std::vector<std::array<int, 3>>& tris,
+                     double eps) {
+    const int n = static_cast<int>(pts.size());
+    for (int pass = 0; pass < 4; ++pass) {
+        bool changed = false;
+        std::vector<std::array<int, 3>> out;
+        out.reserve(tris.size() + 4);
+        for (const auto& t : tris) {
+            bool split = false;
+            for (int e = 0; e < 3 && !split; ++e) {
+                const int a = t[static_cast<std::size_t>(e)];
+                const int b = t[static_cast<std::size_t>((e + 1) % 3)];
+                const int c = t[static_cast<std::size_t>((e + 2) % 3)];
+                for (int v = 0; v < n; ++v) {
+                    if (v == a || v == b || v == c) continue;
+                    if (!vertexOnOpenSegment(pts, v, a, b, eps)) continue;
+                    out.push_back({a, v, c});
+                    out.push_back({v, b, c});
+                    split = true;
+                    changed = true;
+                    break;
+                }
+            }
+            if (!split) out.push_back(t);
+        }
+        tris.swap(out);
+        if (!changed) break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 尖角恢复(算法文档 §8.1 的最小实现)
+//
+// 边界环的两个相邻竖壁交点来自不同采样轴(X/Y)时,它们各自位于一张竖直壁上。
+// 用同一方向 Dexel 在相邻射线上的端点把两段壁线拟合成直线,求交得到真实竖壁
+// 棱的位置,插到环里,避免耳切把尖角切成斜边。只接受交点距两个原交点都不超过
+// maxDist 的情况(圆弧/圆柱的切向交点通常远离采样点,会被拒绝)。
+// ---------------------------------------------------------------------------
+
+struct WallCorner {
+    bool valid = false;
+    double x = 0.0;
+    double y = 0.0;
+};
+
+bool nearestEndpoint(const DexelIntervals& ivs, double v, double tol, double& out) {
+    bool found = false;
+    double best = tol;
+    for (const DexelInterval& iv : ivs) {
+        const double ends[2] = {iv.begin, iv.end};
+        for (double d : ends) {
+            const double dd = std::fabs(d - v);
+            if (dd <= best) {
+                best = dd;
+                out = d;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
+// 取节点某侧相邻射线上的同壁端点,返回 xy 平面内的壁线两点。
+bool wallLineCandidate(const TriDexelModel& m, const Lattice& L, int axis, const Vec3& p,
+                       int sign, Vec3& a, Vec3& b) {
+    const int k = static_cast<int>(std::lround((p.z - L.origin.z) / L.h[2]));
+    const double flatTol = 0.02 * std::max(L.h[0], L.h[1]);
+    if (axis == 0) { // X 边:壁线 x(y),相邻射线的 Y 索引
+        const int j = static_cast<int>(std::lround((p.y - L.origin.y) / L.h[1]));
+        const int jd = j + sign;
+        const DexelGrid& g = m.xGrid; // u=Y,v=Z
+        if (jd < 0 || jd >= L.count[1] || jd >= g.uCount || k < 0 || k >= g.vCount) return false;
+        double xa = 0.0;
+        if (!nearestEndpoint(g.ray(jd, k), p.x, 2.0 * L.h[0], xa)) return false;
+        // 再下一根射线必须仍在同一条直壁线上:圆弧/圆柱的切向端点会偏离。
+        const int jd2 = jd + sign;
+        if (jd2 >= 0 && jd2 < L.count[1] && jd2 < g.uCount) {
+            double xa2 = 0.0;
+            const double target = p.x + 2.0 * (xa - p.x);
+            if (nearestEndpoint(g.ray(jd2, k), target, 2.0 * L.h[0], xa2)) {
+                const double y1 = L.origin.y + static_cast<double>(jd) * L.h[1];
+                const double y2 = L.origin.y + static_cast<double>(jd2) * L.h[1];
+                const double dx = xa - p.x;
+                const double dy = y1 - p.y;
+                const double ex = xa2 - p.x;
+                const double ey = y2 - p.y;
+                const double len = std::hypot(dx, dy);
+                if (len > 1e-12 && std::fabs(dx * ey - dy * ex) / len > flatTol) return false;
+            }
+        }
+        a = {p.x, p.y, 0.0};
+        b = {xa, L.origin.y + static_cast<double>(jd) * L.h[1], 0.0};
+        return true;
+    }
+    if (axis == 1) { // Y 边:壁线 y(x),相邻射线的 X 索引
+        const int i = static_cast<int>(std::lround((p.x - L.origin.x) / L.h[0]));
+        const int id = i + sign;
+        const DexelGrid& g = m.yGrid; // u=X,v=Z
+        if (id < 0 || id >= L.count[0] || id >= g.uCount || k < 0 || k >= g.vCount) return false;
+        double ya = 0.0;
+        if (!nearestEndpoint(g.ray(id, k), p.y, 2.0 * L.h[1], ya)) return false;
+        const int id2 = id + sign;
+        if (id2 >= 0 && id2 < L.count[0] && id2 < g.uCount) {
+            double ya2 = 0.0;
+            const double target = p.y + 2.0 * (ya - p.y);
+            if (nearestEndpoint(g.ray(id2, k), target, 2.0 * L.h[1], ya2)) {
+                const double x1 = L.origin.x + static_cast<double>(id) * L.h[0];
+                const double x2 = L.origin.x + static_cast<double>(id2) * L.h[0];
+                const double dx = x1 - p.x;
+                const double dy = ya - p.y;
+                const double ex = x2 - p.x;
+                const double ey = ya2 - p.y;
+                const double len = std::hypot(dx, dy);
+                if (len > 1e-12 && std::fabs(dx * ey - dy * ex) / len > flatTol) return false;
+            }
+        }
+        a = {p.x, p.y, 0.0};
+        b = {L.origin.x + static_cast<double>(id) * L.h[0], ya, 0.0};
+        return true;
+    }
+    return false;
+}
+
+WallCorner findWallCorner(const TriDexelModel& m, const Lattice& L, int axisA, const Vec3& pA,
+                          int axisB, const Vec3& pB, double maxDist) {
+    std::vector<std::pair<Vec3, Vec3>> linesA;
+    std::vector<std::pair<Vec3, Vec3>> linesB;
+    for (int s : {-1, 1}) {
+        Vec3 a;
+        Vec3 b;
+        if (wallLineCandidate(m, L, axisA, pA, s, a, b)) linesA.emplace_back(a, b);
+        if (wallLineCandidate(m, L, axisB, pB, s, a, b)) linesB.emplace_back(a, b);
+    }
+    WallCorner out;
+    for (const auto& la : linesA) {
+        const Vec3 d1 = la.second - la.first;
+        if (d1.lengthSq() <= 1e-18) continue;
+        for (const auto& lb : linesB) {
+            const Vec3 d2 = lb.second - lb.first;
+            if (d2.lengthSq() <= 1e-18) continue;
+            const double cross = d1.x * d2.y - d1.y * d2.x;
+            const double len1 = d1.length();
+            const double len2 = d2.length();
+            if (std::fabs(cross) <= 1e-12 * std::max(1.0, len1 * len2)) continue;
+            // 两段壁线的夹角必须足够大才是尖角;圆弧/圆柱上相邻 X/Y 采样点的切向
+            // 夹角很小(≈cell/R),求交只是把光滑曲面折成小面片,必须拒绝。
+            if (std::fabs(cross) < 0.7 * len1 * len2) continue;
+            const double t =
+                ((lb.first.x - la.first.x) * d2.y - (lb.first.y - la.first.y) * d2.x) / cross;
+            const double x = la.first.x + t * d1.x;
+            const double y = la.first.y + t * d1.y;
+            if (std::hypot(x - pA.x, y - pA.y) > maxDist) continue;
+            if (std::hypot(x - pB.x, y - pB.y) > maxDist) continue;
+            if (std::hypot(x - pA.x, y - pA.y) <= 1e-9) continue;
+            if (std::hypot(x - pB.x, y - pB.y) <= 1e-9) continue;
+            out.valid = true;
+            out.x = x;
+            out.y = y;
+            return out;
+        }
+    }
+    return out;
 }
 
 // 8 角占用形成的三线性场梯度(指向材料侧),用于三角形外法向定向。
@@ -469,6 +797,7 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
     }
 
     const double nodeEps = tol_.intervalMergeEpsilon;
+    const double snapEps = tol_.intervalMergeEpsilon;
     const double weldEps = tol_.vertexWeldEpsilon;
     const double degArea = tol_.degenerateTriangleArea;
 
@@ -476,7 +805,7 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
     auto edgeNodes = [&](const EdgeKey& e) -> const EdgeNodeList& {
         const auto it = edgeCache.find(e);
         if (it != edgeCache.end()) return it->second;
-        EdgeNodeList list = collectEdgeNodes(model, L, e, nodeEps);
+        EdgeNodeList list = collectEdgeNodes(model, L, e, nodeEps, snapEps);
         if (list.clamped) ++stats.clampedEdgeNodes;
         return edgeCache.emplace(e, std::move(list)).first->second;
     };
@@ -513,7 +842,8 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                 for (int dk = 0; dk < 2; ++dk) {
                     for (int dj = 0; dj < 2; ++dj) {
                         for (int di = 0; di < 2; ++di) {
-                            const bool o = occupiedAt(model, L, ci + di, cj + dj, ck + dk);
+                            const bool o =
+                                occupiedAt(model, L, ci + di, cj + dj, ck + dk, snapEps);
                             occ[static_cast<std::size_t>(cellCornerIndex(di, dj, dk))] = o;
                             occCount += o ? 1 : 0;
                         }
@@ -739,27 +1069,85 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                     }
                     visitedNode[static_cast<std::size_t>(cur)] = 1;
 
+                    // 尖角恢复:相邻的 X/Y 竖壁交点之间插入两壁线的交点(§8.1)。
+                    // 竖壁环中两个 z 层的尖角点组成一条竖直棱,作为强制对角线传入
+                    // 三角剖分,保证折角两侧共享同一条内部边。
                     std::vector<Vec3> loopPos;
-                    loopPos.reserve(loop.size());
-                    for (int idx : loop) loopPos.push_back(nodes[static_cast<std::size_t>(idx)].pos);
-
-                    // 去掉重合相邻点(尖角处不同 edge key 落在同一 lattice 节点)。
-                    std::vector<Vec3> clean;
-                    for (const Vec3& p : loopPos) {
-                        if (!clean.empty() && (p - clean.back()).lengthSq() <= weldEps * weldEps)
+                    std::vector<std::pair<int, Vec3>> cornerPts; // (loopPos 下标, 位置)
+                    loopPos.reserve(loop.size() + 4);
+                    const double cornerMaxDist = 1.5 * std::max({L.h[0], L.h[1], L.h[2]});
+                    for (std::size_t li = 0; li < loop.size(); ++li) {
+                        const auto& na = nodes[static_cast<std::size_t>(loop[li])];
+                        const auto& nb =
+                            nodes[static_cast<std::size_t>(loop[(li + 1) % loop.size()])];
+                        loopPos.push_back(na.pos);
+                        if (na.key.axis > 1 || nb.key.axis > 1 || na.key.axis == nb.key.axis)
                             continue;
+                        const WallCorner c =
+                            findWallCorner(model, L, na.key.axis, na.pos, nb.key.axis, nb.pos,
+                                           cornerMaxDist);
+                        if (!c.valid) continue;
+                        cornerPts.emplace_back(static_cast<int>(loopPos.size()),
+                                               Vec3{c.x, c.y, na.pos.z});
+                        loopPos.push_back({c.x, c.y, na.pos.z});
+                        if (std::fabs(nb.pos.z - na.pos.z) > nodeEps) {
+                            cornerPts.emplace_back(static_cast<int>(loopPos.size()),
+                                                   Vec3{c.x, c.y, nb.pos.z});
+                            loopPos.push_back({c.x, c.y, nb.pos.z});
+                        }
+                    }
+                    // 同一 (x,y) 尖角在不同 z 层的点连成竖直棱,作为强制对角线。
+                    std::vector<std::pair<int, int>> forced;
+                    for (std::size_t i = 0; i < cornerPts.size(); ++i) {
+                        for (std::size_t j = i + 1; j < cornerPts.size(); ++j) {
+                            const Vec3& a = cornerPts[i].second;
+                            const Vec3& b = cornerPts[j].second;
+                            if (std::hypot(a.x - b.x, a.y - b.y) > weldEps) continue;
+                            if (std::fabs(a.z - b.z) <= nodeEps) continue;
+                            forced.emplace_back(cornerPts[i].first, cornerPts[j].first);
+                        }
+                    }
+
+                    // 去掉重合相邻点(尖角处不同 edge key 落在同一 lattice 节点),
+                    // 同时把强制对角线索引映射到 clean 环上。
+                    std::vector<Vec3> clean;
+                    std::vector<int> remap(loopPos.size(), -1);
+                    for (std::size_t i = 0; i < loopPos.size(); ++i) {
+                        const Vec3& p = loopPos[i];
+                        if (!clean.empty() && (p - clean.back()).lengthSq() <= weldEps * weldEps) {
+                            remap[i] = static_cast<int>(clean.size()) - 1;
+                            continue;
+                        }
                         clean.push_back(p);
+                        remap[i] = static_cast<int>(clean.size()) - 1;
                     }
                     if (clean.size() > 1u &&
-                        (clean.front() - clean.back()).lengthSq() <= weldEps * weldEps)
+                        (clean.front() - clean.back()).lengthSq() <= weldEps * weldEps) {
+                        const int removed = static_cast<int>(clean.size()) - 1;
                         clean.pop_back();
+                        for (int& r : remap)
+                            if (r == removed) r = 0;
+                    }
                     if (clean.size() < 3u) continue; // 退化环
 
+                    std::vector<std::pair<int, int>> forcedClean;
+                    for (const auto& f : forced) {
+                        if (f.first < 0 || f.second < 0 ||
+                            f.first >= static_cast<int>(remap.size()) ||
+                            f.second >= static_cast<int>(remap.size()))
+                            continue;
+                        const int u = remap[static_cast<std::size_t>(f.first)];
+                        const int v = remap[static_cast<std::size_t>(f.second)];
+                        if (u >= 0 && v >= 0 && u != v) forcedClean.emplace_back(u, v);
+                    }
+
+
                     std::vector<std::array<int, 3>> triIdx;
-                    if (!triangulateLoop(clean, triIdx)) {
+                    if (!triangulateLoop(clean, forcedClean, triIdx)) {
                         cellTriFailed = true;
                         break;
                     }
+                    splitTJunctions(clean, triIdx, weldEps);
 
                     const Vec3 cellMin = latticePoint(L, ci, cj, ck);
                     for (const auto& ti : triIdx) {
