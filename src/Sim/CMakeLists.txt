@@ -62,6 +62,8 @@ add_library(camx_sim STATIC
     Surface/surface_mesh.cpp
     Surface/dexel_surface_reconstructor.h
     Surface/dexel_surface_reconstructor.cpp
+    Surface/unified_boundary_surface.h
+    Surface/unified_boundary_surface.cpp
     Surface/prism_overlap_resolver.h
     Surface/prism_overlap_resolver.cpp
     Chunk/chunk_coord.h

@@ -25,7 +25,18 @@
 
 namespace camx::sim {
 
+// 表面提取路径。PillarCaps:现有「三向 cap 端点匹配 + 合并」基线;
+// UnifiedBoundaryLoop:统一网格边拓扑 + 边界环重建(算法文档 V1.0)。
+enum class SurfaceExtractionMode {
+    PillarCaps,
+    UnifiedBoundaryLoop,
+};
+
 struct SurfaceReconstructionConfig {
+    // 提取路径。默认使用统一网格边拓扑 + 边界环(FastPath 的共享顶点/边界一致性
+    // 尚未接入,故当前所有边界单元都走边界环);统一 lattice 不可派生时保留警告并
+    // 回退到四棱柱 cap 基线。PillarCaps 保留为对照/回退路径。
+    SurfaceExtractionMode extraction = SurfaceExtractionMode::UnifiedBoundaryLoop;
     // 相邻射线区间端点匹配的绝对容差(§9.3)。轴对齐面片端点深度完全一致时由此容差匹配。
     double intervalMatchEpsilon = 1e-9;
 
@@ -61,6 +72,9 @@ public:
     ReconstructionResult reconstructAxis(const DexelGrid& grid, DexelAxis axis) const;
 
 private:
+    ReconstructionResult reconstructPillarCaps(const TriDexelModel& model,
+                                               const Aabb* clipBounds) const;
+
     GeometryTolerance tol_;
     SurfaceReconstructionConfig cfg_;
 };

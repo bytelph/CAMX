@@ -2,6 +2,7 @@
 
 #include "Sim/Common/dexel_axis.h"
 #include "Sim/Surface/prism_overlap_resolver.h"
+#include "Sim/Surface/unified_boundary_surface.h"
 #include "Sim/Sweep/dexel_projection.h"
 
 #include <algorithm>
@@ -237,6 +238,22 @@ ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel&
 
 ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel& model,
                                                             const Aabb* clipBounds) const {
+    if (cfg_.extraction == SurfaceExtractionMode::UnifiedBoundaryLoop) {
+        ReconstructionResult unified;
+        UnifiedBoundaryReconstructor builder(tol_);
+        if (builder.build(model, clipBounds, unified)) return unified;
+
+        // 统一 lattice 无法从三向网格派生:保留原因并回退到四棱柱 cap 基线。
+        ReconstructionResult fallback = reconstructPillarCaps(model, clipBounds);
+        fallback.warnings.insert(fallback.warnings.begin(), unified.warnings.begin(),
+                                 unified.warnings.end());
+        return fallback;
+    }
+    return reconstructPillarCaps(model, clipBounds);
+}
+
+ReconstructionResult DexelSurfaceReconstructor::reconstructPillarCaps(
+    const TriDexelModel& model, const Aabb* clipBounds) const {
     std::vector<RawTri> all;
     std::size_t totalAmbiguous = 0;
     int contributingAxes = 0;

@@ -65,6 +65,11 @@ add_executable(test_sim_cap_matching
 )
 target_link_libraries(test_sim_cap_matching PRIVATE camx_sim)
 
+add_executable(test_sim_unified_boundary_reconstruction
+    test_unified_boundary_reconstruction.cpp
+)
+target_link_libraries(test_sim_unified_boundary_reconstruction PRIVATE camx_sim)
+
 add_executable(test_sim_chunk_manager
     test_chunk_manager.cpp
 )
@@ -210,6 +215,7 @@ if(MSVC)
         test_sim_sweep_gpu_corrected
         test_sim_surface_reconstruction
         test_sim_cap_matching
+        test_sim_unified_boundary_reconstruction
         test_sim_chunk_manager
         test_sim_chunk_renderer
         test_sim_mesh_lod
@@ -253,6 +259,8 @@ add_test(NAME sim.analytic_sweep_depth COMMAND test_sim_analytic_sweep_depth)
 add_test(NAME sim.sweep_gpu_corrected COMMAND test_sim_sweep_gpu_corrected)
 add_test(NAME sim.surface_reconstruction COMMAND test_sim_surface_reconstruction)
 add_test(NAME sim.cap_matching COMMAND test_sim_cap_matching)
+add_test(NAME sim.unified_boundary_reconstruction
+         COMMAND test_sim_unified_boundary_reconstruction)
 add_test(NAME sim.chunk_manager COMMAND test_sim_chunk_manager)
 add_test(NAME sim.chunk_renderer COMMAND test_sim_chunk_renderer)
 add_test(NAME sim.mesh_lod COMMAND test_sim_mesh_lod)

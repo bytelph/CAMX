@@ -149,7 +149,9 @@ int main() {
             CHECK(r.status == MotionSegmentStatus::Applied);
         }
 
-        DexelSurfaceReconstructor rec;
+        SurfaceReconstructionConfig capCfg; // 显式走四棱柱 cap 基线
+        capCfg.extraction = SurfaceExtractionMode::PillarCaps;
+        const DexelSurfaceReconstructor rec(GeometryTolerance{}, capCfg);
         const Aabb clip{{66.5, 28.5, 17.0}, {68.5, 30.5, 21.0}};
         const ReconstructionResult rr = rec.reconstruct(coarse.stock, &clip);
         std::size_t bridging = 0;
@@ -162,6 +164,28 @@ int main() {
             if (zmax - zmin > 1.75 && std::fabs(rr.mesh.faceNormals[i].z) > 0.3) ++bridging;
         }
         CHECK(bridging == 0);
+
+        // 统一边界拓扑路径(算法文档 V1.0):同一个粗网格切片不得把 20/18 连成斜坡,
+        // 也不得产生非流形/重复面。
+        SurfaceReconstructionConfig unifiedCfg;
+        unifiedCfg.extraction = SurfaceExtractionMode::UnifiedBoundaryLoop;
+        const DexelSurfaceReconstructor unifiedRec(GeometryTolerance{}, unifiedCfg);
+        const ReconstructionResult ur = unifiedRec.reconstruct(coarse.stock, &clip);
+        const MeshValidationReport urep = validateMesh(ur.mesh, GeometryTolerance{});
+        std::size_t uBridging = 0;
+        for (std::size_t i = 0; i < ur.mesh.triangles.size(); ++i) {
+            const auto& t = ur.mesh.triangles[i];
+            const Vec3 &a = ur.mesh.positions[t[0]], &b = ur.mesh.positions[t[1]],
+                       &c = ur.mesh.positions[t[2]];
+            const double zmin = std::min({a.z, b.z, c.z});
+            const double zmax = std::max({a.z, b.z, c.z});
+            if (zmin < 18.9 && zmax > 19.1 && std::fabs(ur.mesh.faceNormals[i].z) > 0.3)
+                ++uBridging;
+        }
+        CHECK(!ur.mesh.triangles.empty());
+        CHECK(uBridging == 0);
+        CHECK(urep.nonManifoldEdges == 0);
+        CHECK(urep.duplicateFaces == 0);
     }
 
     return camx::test::reportAndExit();
