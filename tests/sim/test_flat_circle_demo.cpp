@@ -4,9 +4,12 @@
 // 验证:闭圆位姿、逐段 Applied、环形槽底 z=18、中心岛/外圈保持 z=20、无扇贝纹。
 
 #include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Common/sim_types.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Surface/dexel_surface_reconstructor.h"
+#include "Sim/Surface/surface_mesh.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "test_runner.h"
 
@@ -130,6 +133,35 @@ int main() {
         }
         std::printf("ring r=15: max deviation = %.4f\n", worst);
         CHECK(worst <= 0.06);
+    }
+
+    // ---- 1.0 mm 粗网格回归:混合单元不得把 z=20 上表面与 z=18 槽底连成斜 quad ----
+    // 外圈 r=18 与网格线 x=68 相交,cells [67,68]×[29,30] 是 2+2(或 3+1)混合单元。
+    // 旧判据 matchEps = 2.0 × 1.0 = 2.0 恰好等于台阶深度,会把四角并成一簇。
+    {
+        FlatCircleDemo coarse = buildFlatCircleDemo(1.0, kSegments);
+        MotionSegmentProcessor coarseProc(GeometryTolerance{}, opts);
+        std::uint64_t coarseId = 0;
+        for (std::size_t i = 0; i + 1 < coarse.op.poses.size(); ++i) {
+            const MotionSegmentResult r =
+                coarseProc.process(coarse.stock, coarse.op.profile, tool,
+                                   coarse.op.poses[i], coarse.op.poses[i + 1], ++coarseId);
+            CHECK(r.status == MotionSegmentStatus::Applied);
+        }
+
+        DexelSurfaceReconstructor rec;
+        const Aabb clip{{66.5, 28.5, 17.0}, {68.5, 30.5, 21.0}};
+        const ReconstructionResult rr = rec.reconstruct(coarse.stock, &clip);
+        std::size_t bridging = 0;
+        for (std::size_t i = 0; i < rr.mesh.triangles.size(); ++i) {
+            const auto& t = rr.mesh.triangles[i];
+            const Vec3 &a = rr.mesh.positions[t[0]], &b = rr.mesh.positions[t[1]],
+                       &c = rr.mesh.positions[t[2]];
+            const double zmin = std::min({a.z, b.z, c.z});
+            const double zmax = std::max({a.z, b.z, c.z});
+            if (zmax - zmin > 1.75 && std::fabs(rr.mesh.faceNormals[i].z) > 0.3) ++bridging;
+        }
+        CHECK(bridging == 0);
     }
 
     return camx::test::reportAndExit();

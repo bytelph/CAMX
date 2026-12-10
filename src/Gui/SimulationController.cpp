@@ -34,6 +34,10 @@ constexpr int kThreeAxisSegmentsPerLine = 10;
 constexpr int kThreeAxisSegments = 2 * kThreeAxisSegmentsPerLine;
 constexpr int kBallHoleSegments = 12;
 constexpr int kFlatCircleSegments = 48;
+constexpr int kSquareRingSegmentsPerSide = 12;
+constexpr int kSquareRingSegments = 4 * kSquareRingSegmentsPerSide;
+constexpr int kTriangleRingSegmentsPerSide = 12;
+constexpr int kTriangleRingSegments = 3 * kTriangleRingSegmentsPerSide;
 constexpr double kChunkSize = 10.0; // mm
 constexpr double kPi = 3.14159265358979323846;
 
@@ -331,6 +335,16 @@ void SimulationController::runFlatCircleDemo()
     startScenario(Scenario::FlatCircle);
 }
 
+void SimulationController::runSquareRingDemo()
+{
+    startScenario(Scenario::SquareRing);
+}
+
+void SimulationController::runTriangleRingDemo()
+{
+    startScenario(Scenario::TriangleRing);
+}
+
 void SimulationController::startScenario(Scenario scenario)
 {
     if (m_running) return;
@@ -344,6 +358,8 @@ void SimulationController::startScenario(Scenario scenario)
     case Scenario::ThreeAxisTwoLines: m_totalSteps = kThreeAxisSegments; break;
     case Scenario::BallHole:          m_totalSteps = kBallHoleSegments; break;
     case Scenario::FlatCircle:        m_totalSteps = kFlatCircleSegments; break;
+    case Scenario::SquareRing:        m_totalSteps = kSquareRingSegments; break;
+    case Scenario::TriangleRing:      m_totalSteps = kTriangleRingSegments; break;
     case Scenario::FiveAxisS:         m_totalSteps = kSegments; break;
     }
     startTiming();
@@ -360,6 +376,12 @@ void SimulationController::startScenario(Scenario scenario)
         break;
     case Scenario::FlatCircle:
         setStatus(QStringLiteral("准备三轴铣圆仿真…"));
+        break;
+    case Scenario::SquareRing:
+        setStatus(QStringLiteral("准备三轴铣方仿真…"));
+        break;
+    case Scenario::TriangleRing:
+        setStatus(QStringLiteral("准备三轴铣三角仿真…"));
         break;
     case Scenario::FiveAxisS:
         setStatus(QStringLiteral("准备五轴 S 件仿真…"));
@@ -387,6 +409,8 @@ void SimulationController::startScenario(Scenario scenario)
         case Scenario::ThreeAxisTwoLines: this->runWorker3Axis(gen, step, finalOnly); break;
         case Scenario::BallHole:          this->runWorkerBallHole(gen, step, finalOnly); break;
         case Scenario::FlatCircle:        this->runWorkerFlatCircle(gen, step, finalOnly); break;
+        case Scenario::SquareRing:        this->runWorkerSquareRing(gen, step, finalOnly); break;
+        case Scenario::TriangleRing:      this->runWorkerTriangleRing(gen, step, finalOnly); break;
         case Scenario::FiveAxisS:         this->runWorkerS(gen, step, finalOnly); break;
         }
     });
@@ -1315,6 +1339,292 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
                      QStringLiteral("三轴铣圆完成：Φ6 平底刀，圆心 (50,30)、半径 15、"
                                     "切深 2 mm，%1 段，最终版本 v%2")
                          .arg(kFlatCircleSegments)
+                         .arg(static_cast<qulonglong>(model.version)),
+                     false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
+}
+
+void SimulationController::runWorkerSquareRing(std::uint64_t generation, double dexelStep,
+                                               bool finalOnly)
+{
+    try {
+        postStatus(generation,
+                   QStringLiteral("准备毛坯（Tri-Dexel %1 mm）…").arg(dexelStep));
+
+        SquareRingDemo demo = buildSquareRingDemo(dexelStep, kSquareRingSegmentsPerSide);
+        TriDexelModel& model = demo.stock;
+
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible;
+        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        if (!finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：0/%1 段").arg(kSquareRingSegments), true);
+                return;
+            }
+        }
+
+        const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
+        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+
+        // 分边构建连续扫掠包络:90° 转角不参与单条边的包络,避免整条路径回退离散。
+        TriMesh sweptMesh;
+        std::vector<std::uint32_t> sweptStepTags;
+        {
+            SweptVolumeConfig cfg;
+            cfg.ringsPerSegment = 8;
+            cfg.angularSubdiv = 48;
+            cfg.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+            SweptVolumeBuilder builder(cfg);
+
+            const int n = kSquareRingSegmentsPerSide;
+            for (int k = 0; k < 4; ++k) {
+                const auto begin = demo.op.poses.begin() + k * n;
+                const std::vector<ToolPose> side(begin, begin + n + 1);
+
+                TriMesh sideMesh;
+                const SweptVolumeMesh sv = builder.build(demo.op.profile, side);
+                if (!sv.fallbackRecommended && !sv.mesh.triangles.empty())
+                    sideMesh = sv.mesh;
+                else
+                    appendSweptEnvelope(sideMesh, tool.mesh, side);
+
+                const std::vector<std::uint32_t> steps =
+                    sweptTriangleSteps(sideMesh, side, static_cast<std::uint32_t>(k * n));
+                appendMesh(sweptMesh, sideMesh);
+                sweptStepTags.insert(sweptStepTags.end(), steps.begin(), steps.end());
+            }
+        }
+        const auto swept = std::make_shared<const TriMesh>(std::move(sweptMesh));
+        const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
+            std::move(sweptStepTags));
+
+        if (!finalOnly) {
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.op.poses.front());
+            postSweptVolume(generation, swept, sweptSteps);
+            postTimelineBegin(generation, makeScrubBaseline(visible),
+                              makeScrubFrame(demo.op.poses.front(), toolPtr));
+        }
+        postProgress(generation, 0, kSquareRingSegments);
+
+        MotionSegmentOptions opts;
+        opts.interpolation.maxLinearStep = 0.5;
+        opts.interpolation.maxAngularStep = 0.05;
+        opts.useGpu = true;
+        opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        int completed = 0;
+        std::uint64_t segmentId = 0;
+        for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段")
+                                 .arg(completed)
+                                 .arg(kSquareRingSegments),
+                             true);
+                return;
+            }
+            postStatus(generation,
+                       QStringLiteral("三轴铣方：第 %1/%2 段…")
+                           .arg(completed + 1)
+                           .arg(kSquareRingSegments));
+
+            const MotionSegmentResult r =
+                proc.process(model, demo.op.profile, tool, demo.op.poses[i],
+                             demo.op.poses[i + 1], ++segmentId, &chunks);
+            if (r.status != MotionSegmentStatus::Applied) {
+                postFinished(generation, false,
+                             QStringLiteral("第 %1 段失败：%2")
+                                 .arg(i + 1)
+                                 .arg(QString::fromStdString(r.message)),
+                             false);
+                return;
+            }
+
+            ++completed;
+            if (!finalOnly) {
+                std::vector<ScrubChangedChunk> changed;
+                rebuildDirty(model, chunks, visible, &changed);
+                postFrame(generation,
+                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                postToolPose(generation, demo.op.poses[i + 1]);
+                postTimelineStep(
+                    generation, completed,
+                    std::make_shared<std::vector<ScrubChangedChunk>>(std::move(changed)),
+                    demo.op.poses[i + 1], toolPtr);
+            }
+            postProgress(generation, completed, kSquareRingSegments);
+        }
+
+        if (finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.op.poses.back());
+            postSweptVolume(generation, swept, sweptSteps);
+        }
+
+        postFinished(generation, true,
+                     QStringLiteral("三轴铣方完成：Φ6 平底刀，正方形边长 30、"
+                                    "中心 (50,30)、切深 2 mm，%1 段，最终版本 v%2")
+                         .arg(kSquareRingSegments)
+                         .arg(static_cast<qulonglong>(model.version)),
+                     false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
+}
+
+void SimulationController::runWorkerTriangleRing(std::uint64_t generation, double dexelStep,
+                                                 bool finalOnly)
+{
+    try {
+        postStatus(generation,
+                   QStringLiteral("准备毛坯（Tri-Dexel %1 mm）…").arg(dexelStep));
+
+        TriangleRingDemo demo = buildTriangleRingDemo(dexelStep, kTriangleRingSegmentsPerSide);
+        TriDexelModel& model = demo.stock;
+
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible;
+        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        if (!finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：0/%1 段").arg(kTriangleRingSegments), true);
+                return;
+            }
+        }
+
+        const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
+        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+
+        // 分边构建连续扫掠包络:60° 转角不参与单条边的包络,避免整条路径回退离散。
+        TriMesh sweptMesh;
+        std::vector<std::uint32_t> sweptStepTags;
+        {
+            SweptVolumeConfig cfg;
+            cfg.ringsPerSegment = 8;
+            cfg.angularSubdiv = 48;
+            cfg.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+            SweptVolumeBuilder builder(cfg);
+
+            const int n = kTriangleRingSegmentsPerSide;
+            for (int k = 0; k < 3; ++k) {
+                const auto begin = demo.op.poses.begin() + k * n;
+                const std::vector<ToolPose> side(begin, begin + n + 1);
+
+                TriMesh sideMesh;
+                const SweptVolumeMesh sv = builder.build(demo.op.profile, side);
+                if (!sv.fallbackRecommended && !sv.mesh.triangles.empty())
+                    sideMesh = sv.mesh;
+                else
+                    appendSweptEnvelope(sideMesh, tool.mesh, side);
+
+                const std::vector<std::uint32_t> steps =
+                    sweptTriangleSteps(sideMesh, side, static_cast<std::uint32_t>(k * n));
+                appendMesh(sweptMesh, sideMesh);
+                sweptStepTags.insert(sweptStepTags.end(), steps.begin(), steps.end());
+            }
+        }
+        const auto swept = std::make_shared<const TriMesh>(std::move(sweptMesh));
+        const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
+            std::move(sweptStepTags));
+
+        if (!finalOnly) {
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.op.poses.front());
+            postSweptVolume(generation, swept, sweptSteps);
+            postTimelineBegin(generation, makeScrubBaseline(visible),
+                              makeScrubFrame(demo.op.poses.front(), toolPtr));
+        }
+        postProgress(generation, 0, kTriangleRingSegments);
+
+        MotionSegmentOptions opts;
+        opts.interpolation.maxLinearStep = 0.5;
+        opts.interpolation.maxAngularStep = 0.05;
+        opts.useGpu = true;
+        opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        int completed = 0;
+        std::uint64_t segmentId = 0;
+        for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段")
+                                 .arg(completed)
+                                 .arg(kTriangleRingSegments),
+                             true);
+                return;
+            }
+            postStatus(generation,
+                       QStringLiteral("三轴铣三角：第 %1/%2 段…")
+                           .arg(completed + 1)
+                           .arg(kTriangleRingSegments));
+
+            const MotionSegmentResult r =
+                proc.process(model, demo.op.profile, tool, demo.op.poses[i],
+                             demo.op.poses[i + 1], ++segmentId, &chunks);
+            if (r.status != MotionSegmentStatus::Applied) {
+                postFinished(generation, false,
+                             QStringLiteral("第 %1 段失败：%2")
+                                 .arg(i + 1)
+                                 .arg(QString::fromStdString(r.message)),
+                             false);
+                return;
+            }
+
+            ++completed;
+            if (!finalOnly) {
+                std::vector<ScrubChangedChunk> changed;
+                rebuildDirty(model, chunks, visible, &changed);
+                postFrame(generation,
+                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                postToolPose(generation, demo.op.poses[i + 1]);
+                postTimelineStep(
+                    generation, completed,
+                    std::make_shared<std::vector<ScrubChangedChunk>>(std::move(changed)),
+                    demo.op.poses[i + 1], toolPtr);
+            }
+            postProgress(generation, completed, kTriangleRingSegments);
+        }
+
+        if (finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            postToolMesh(generation, toolPtr);
+            postFrame(generation,
+                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+            postToolPose(generation, demo.op.poses.back());
+            postSweptVolume(generation, swept, sweptSteps);
+        }
+
+        postFinished(generation, true,
+                     QStringLiteral("三轴铣三角完成：Φ6 平底刀，等边三角形边长 30、"
+                                    "形心 (50,30)、切深 2 mm，%1 段，最终版本 v%2")
+                         .arg(kTriangleRingSegments)
                          .arg(static_cast<qulonglong>(model.version)),
                      false);
     } catch (const std::exception& e) {

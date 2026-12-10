@@ -2,11 +2,13 @@
 
 // GUI 加工仿真控制器(设计 docs/superpowers/specs/2026-12-03-gui-s-demo-design.md)。
 //
-// 支持三种场景:
+// 支持六种场景:
 //   - 五轴 S 件(球头刀,60 段);
 //   - 3 轴双直线测试(平底刀 + 球头刀各切一条直线槽);
 //   - 球头刀竖直下刀;
-//   - 三轴整圆铣削(平底刀,48 段)。
+//   - 三轴整圆铣削(平底刀,48 段);
+//   - 三轴方形环槽铣削(平底刀,48 段);
+//   - 三轴三角环槽铣削(平底刀,36 段)。
 // 每窗口一个实例。worker 线程构造实心 Tri-Dexel 毛坯、逐段调用内核
 // MotionSegmentProcessor(事务布尔),随后对 dirty Chunk 做 Halo 快照重建并把可见
 // chunk 网格合并为 TriMesh,经 queued invoke 交给 GraphicsViewport 显示。
@@ -98,6 +100,10 @@ public:
     Q_INVOKABLE void runBallHoleDemo();
     // 启动三轴整圆铣削测试:Φ6 平底刀沿半径 15 的整圆走一圈,切深 2 mm。
     Q_INVOKABLE void runFlatCircleDemo();
+    // 启动三轴方形环槽铣削测试:Φ6 平底刀沿边长 30 的正方形走一圈,切深 2 mm。
+    Q_INVOKABLE void runSquareRingDemo();
+    // 启动三轴三角环槽铣削测试:Φ6 平底刀沿边长 30 的等边三角形走一圈,切深 2 mm。
+    Q_INVOKABLE void runTriangleRingDemo();
     // 请求暂停:worker 在当前运动段结束后退出,保留当前网格。
     Q_INVOKABLE void pause();
     // 停止并清空仿真显示/状态。
@@ -124,7 +130,7 @@ signals:
     void simulationFailed(const QString& message);
 
 private:
-    enum class Scenario { FiveAxisS, ThreeAxisTwoLines, BallHole, FlatCircle };
+    enum class Scenario { FiveAxisS, ThreeAxisTwoLines, BallHole, FlatCircle, SquareRing, TriangleRing };
 
     // 回放缓存:每一步只记录该段重建过的 Chunk(局部网格),seek 时从基线圈中合并,
     // 避免为 60 帧各存一份完整网格(细分辨率下内存会爆炸)。
@@ -145,6 +151,8 @@ private:
     void runWorker3Axis(std::uint64_t generation, double dexelStep, bool finalOnly);
     void runWorkerBallHole(std::uint64_t generation, double dexelStep, bool finalOnly);
     void runWorkerFlatCircle(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void runWorkerSquareRing(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void runWorkerTriangleRing(std::uint64_t generation, double dexelStep, bool finalOnly);
     void postStatus(std::uint64_t generation, const QString& text);
     void postProgress(std::uint64_t generation, int step, int total);
     void postFrame(std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,

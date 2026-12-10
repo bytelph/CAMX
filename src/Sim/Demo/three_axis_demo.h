@@ -73,4 +73,30 @@ struct FlatCircleDemo {
 
 FlatCircleDemo buildFlatCircleDemo(double dexelStep, int segments = 48);
 
+// 三轴方形环槽演示:
+//   - 毛坯 100×60×20;
+//   - Φ6 平底刀沿中心 (50,30)、边长 30 的正方形走一圈;
+//   - 刀尖 z=18(切深 2 mm),刀轴始终 +Z,每边 segmentsPerSide 段,首尾重合。
+// 结果:方形环槽槽底 z=18,中心方岛与外圈保持 z=20。
+struct SquareRingDemo {
+    RectangularStockSpec spec;
+    TriDexelModel stock;
+    DemoOperation op;
+};
+
+SquareRingDemo buildSquareRingDemo(double dexelStep, int segmentsPerSide = 12);
+
+// 三轴三角环槽演示:
+//   - 毛坯 100×60×20;
+//   - Φ6 平底刀沿边长 30、形心 (50,30)、尖角朝上的等边三角形走一圈;
+//   - 刀尖 z=18(切深 2 mm),刀轴始终 +Z,每边 segmentsPerSide 段,首尾重合。
+// 结果:三角环槽槽底 z=18,中心三角岛与外圈保持 z=20。
+struct TriangleRingDemo {
+    RectangularStockSpec spec;
+    TriDexelModel stock;
+    DemoOperation op;
+};
+
+TriangleRingDemo buildTriangleRingDemo(double dexelStep, int segmentsPerSide = 12);
+
 } // namespace camx::sim

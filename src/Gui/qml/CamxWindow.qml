@@ -75,6 +75,12 @@ ApplicationWindow {
     function runFlatCircleDemo() {
         simulation.runFlatCircleDemo()
     }
+    function runSquareRingDemo() {
+        simulation.runSquareRingDemo()
+    }
+    function runTriangleRingDemo() {
+        simulation.runTriangleRingDemo()
+    }
     function pauseSimulation() {
         simulation.pause()
     }

@@ -41,7 +41,8 @@ using RawTri = PrismTriangle;
 // 单元格角序(与 p[0..3] 对齐):
 //   0=(i,j)  1=(i+1,j)  2=(i,j+1)  3=(i+1,j+1)
 // 对 useEnd 取区间 end、否则取 begin,得端点深度;按深度升序扫描、gap > matchEps 断簇。
-// 仅当某簇四角均出现端点时生成一个四棱柱 cap(缺角 / 多区间歧义由其余两向互补)。
+// 仅当某簇四角均出现端点、且四角深度与同一平面相容(边差 / 双线性扭曲 ≤ matchEps)
+// 时生成一个四棱柱 cap(缺角 / 台阶 / 多区间歧义由其余两向互补)。
 //
 // 外法向定向:desired = dir * sign(sign=+1 顶 / -1 底),即「离开材料」方向;按几何法向
 // 与 desired 的点积符号翻转绕向,保证所有 cap 面片外法向一致,不依赖各向 u/v 的左右手
@@ -80,7 +81,24 @@ void emitCellCap(const DexelIntervals* corner[4], double u0, double v0, double d
             }
         }
 
+        // 四角端点必须与同一个平面/连续曲面相容才生成 cap:
+        //   - 四条 cell 边的深度差 ≤ matchEps(单元内相邻射线的真实坡度);
+        //   - 双线性扭曲 d0+d3−d1−d2 ≈ 0(平面四角的相容条件)。
+        // 真实台阶(如 1.0 mm 网格上的 2 mm 槽壁)会违反边差或扭曲条件,不出斜 quad;
+        // 而 45° 对角平面(span 可达 2×cell,但每条边差只有 1×cell)仍能正常成面。
+        bool planar = false;
         if (has[0] && has[1] && has[2] && has[3]) {
+            planar = true;
+            const double edgeDiff[4] = {depth[0] - depth[1], depth[2] - depth[3],
+                                        depth[0] - depth[2], depth[1] - depth[3]};
+            for (double d : edgeDiff) {
+                if (std::fabs(d) > matchEps) planar = false;
+            }
+            if (std::fabs((depth[0] + depth[3]) - (depth[1] + depth[2])) > matchEps)
+                planar = false;
+        }
+
+        if (planar) {
             const Vec3 p[4] = {
                 unproject(u0, v0, depth[0], pr),
                 unproject(u0 + du, v0, depth[1], pr),

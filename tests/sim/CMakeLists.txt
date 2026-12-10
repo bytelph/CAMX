@@ -60,6 +60,11 @@ add_executable(test_sim_surface_reconstruction
 )
 target_link_libraries(test_sim_surface_reconstruction PRIVATE camx_sim)
 
+add_executable(test_sim_cap_matching
+    test_cap_matching.cpp
+)
+target_link_libraries(test_sim_cap_matching PRIVATE camx_sim)
+
 add_executable(test_sim_chunk_manager
     test_chunk_manager.cpp
 )
@@ -165,6 +170,16 @@ add_executable(test_sim_flat_circle_demo
 )
 target_link_libraries(test_sim_flat_circle_demo PRIVATE camx_sim)
 
+add_executable(test_sim_square_ring_demo
+    test_square_ring_demo.cpp
+)
+target_link_libraries(test_sim_square_ring_demo PRIVATE camx_sim)
+
+add_executable(test_sim_triangle_ring_demo
+    test_triangle_ring_demo.cpp
+)
+target_link_libraries(test_sim_triangle_ring_demo PRIVATE camx_sim)
+
 add_executable(bench_sweep_error
     bench_sweep_error.cpp
 )
@@ -194,6 +209,7 @@ if(MSVC)
         test_sim_analytic_sweep_depth
         test_sim_sweep_gpu_corrected
         test_sim_surface_reconstruction
+        test_sim_cap_matching
         test_sim_chunk_manager
         test_sim_chunk_renderer
         test_sim_mesh_lod
@@ -215,6 +231,8 @@ if(MSVC)
         test_sim_three_axis_demo
         test_sim_ball_hole_demo
         test_sim_flat_circle_demo
+        test_sim_square_ring_demo
+        test_sim_triangle_ring_demo
         bench_sweep_error
         bench_chunk_size
         bench_s_pipeline)
@@ -234,6 +252,7 @@ add_test(NAME sim.analytic_surface COMMAND test_sim_analytic_surface)
 add_test(NAME sim.analytic_sweep_depth COMMAND test_sim_analytic_sweep_depth)
 add_test(NAME sim.sweep_gpu_corrected COMMAND test_sim_sweep_gpu_corrected)
 add_test(NAME sim.surface_reconstruction COMMAND test_sim_surface_reconstruction)
+add_test(NAME sim.cap_matching COMMAND test_sim_cap_matching)
 add_test(NAME sim.chunk_manager COMMAND test_sim_chunk_manager)
 add_test(NAME sim.chunk_renderer COMMAND test_sim_chunk_renderer)
 add_test(NAME sim.mesh_lod COMMAND test_sim_mesh_lod)
@@ -257,5 +276,7 @@ add_test(NAME sim.sweep_batch COMMAND test_sim_sweep_batch)
 add_test(NAME sim.three_axis_demo COMMAND test_sim_three_axis_demo)
 add_test(NAME sim.ball_hole_demo COMMAND test_sim_ball_hole_demo)
 add_test(NAME sim.flat_circle_demo COMMAND test_sim_flat_circle_demo)
+add_test(NAME sim.square_ring_demo COMMAND test_sim_square_ring_demo)
+add_test(NAME sim.triangle_ring_demo COMMAND test_sim_triangle_ring_demo)
 add_test(NAME sim.bench_sweep_error COMMAND bench_sweep_error)
 add_test(NAME sim.bench_chunk_size COMMAND bench_chunk_size)

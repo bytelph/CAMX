@@ -156,4 +156,68 @@ FlatCircleDemo buildFlatCircleDemo(double dexelStep, int segments)
     return demo;
 }
 
+SquareRingDemo buildSquareRingDemo(double dexelStep, int segmentsPerSide)
+{
+    SquareRingDemo demo;
+    demo.spec = RectangularStockSpec{};
+    demo.stock = makeSolidStock(demo.spec, dexelStep);
+
+    constexpr double kCutTipZ = 18.0; // 毛坯顶面 20,切深 2 mm
+    const Vec3 toolAxis{0.0, 0.0, 1.0};
+    const int n = std::max(1, segmentsPerSide);
+    const Vec3 corners[4] = {{35.0, 15.0, kCutTipZ}, {65.0, 15.0, kCutTipZ},
+                             {65.0, 45.0, kCutTipZ}, {35.0, 45.0, kCutTipZ}};
+
+    demo.op.tool = DemoOperation::ToolKind::FlatEndMill;
+    demo.op.profile = makeFlatEndProfile(6.0, 20.0);
+    demo.op.poses.reserve(static_cast<std::size_t>(4 * n) + 1);
+    // 四条边:每条边从角点出发,不含终点角(由下一条边/闭合点提供)。
+    for (int k = 0; k < 4; ++k) {
+        const Vec3& a = corners[k];
+        const Vec3& b = corners[(k + 1) % 4];
+        for (int i = 0; i < n; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(n);
+            demo.op.poses.push_back(makeToolPose(
+                {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kCutTipZ}, toolAxis));
+        }
+    }
+    demo.op.poses.push_back(makeToolPose(corners[0], toolAxis)); // 闭合
+    return demo;
+}
+
+TriangleRingDemo buildTriangleRingDemo(double dexelStep, int segmentsPerSide)
+{
+    TriangleRingDemo demo;
+    demo.spec = RectangularStockSpec{};
+    demo.stock = makeSolidStock(demo.spec, dexelStep);
+
+    constexpr double kCutTipZ = 18.0; // 毛坯顶面 20,切深 2 mm
+    const Vec3 toolAxis{0.0, 0.0, 1.0};
+    const int n = std::max(1, segmentsPerSide);
+    const double s = std::sqrt(3.0);
+    const double R = 10.0 * s;            // 边长 30 的外接圆半径
+    const double half = 0.5 * s * R;      // 15
+    const double botY = 30.0 - 0.5 * R;
+    // 逆时针顶点:左下 → 右下 → 上。
+    const Vec3 vertices[3] = {{50.0 - half, botY, kCutTipZ},
+                              {50.0 + half, botY, kCutTipZ},
+                              {50.0, 30.0 + R, kCutTipZ}};
+
+    demo.op.tool = DemoOperation::ToolKind::FlatEndMill;
+    demo.op.profile = makeFlatEndProfile(6.0, 20.0);
+    demo.op.poses.reserve(static_cast<std::size_t>(3 * n) + 1);
+    // 三条边:每条边从顶点出发,不含终点顶点(由下一条边/闭合点提供)。
+    for (int k = 0; k < 3; ++k) {
+        const Vec3& a = vertices[k];
+        const Vec3& b = vertices[(k + 1) % 3];
+        for (int i = 0; i < n; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(n);
+            demo.op.poses.push_back(makeToolPose(
+                {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kCutTipZ}, toolAxis));
+        }
+    }
+    demo.op.poses.push_back(makeToolPose(vertices[0], toolAxis)); // 闭合
+    return demo;
+}
+
 } // namespace camx::sim

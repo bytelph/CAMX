@@ -42,7 +42,7 @@ Rectangle {
             { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
         ]},
         { title: "仿真", groups: [
-            { name: "三轴切削", actions: ["3轴双刀测试", "平底刀铣圆"] },
+            { name: "三轴切削", actions: ["3轴双刀测试", "平底刀铣圆", "平底刀铣方", "平底刀铣三角"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
             { name: "下刀", actions: ["球头竖直下刀"] },
             { name: "精度", widget: "simResolution" },
@@ -124,6 +124,8 @@ Rectangle {
         case "S件加工仿真": return "play"
         case "3轴双刀测试": return "play"
         case "平底刀铣圆": return "play"
+        case "平底刀铣方": return "play"
+        case "平底刀铣三角": return "play"
         case "球头竖直下刀": return "play"
         case "暂停":     return "pause"
         case "重置":     return "reset"
@@ -168,6 +170,12 @@ Rectangle {
         } else if (text === "平底刀铣圆") {
             if (ribbon.target && ribbon.target.runFlatCircleDemo)
                 ribbon.target.runFlatCircleDemo()
+        } else if (text === "平底刀铣方") {
+            if (ribbon.target && ribbon.target.runSquareRingDemo)
+                ribbon.target.runSquareRingDemo()
+        } else if (text === "平底刀铣三角") {
+            if (ribbon.target && ribbon.target.runTriangleRingDemo)
+                ribbon.target.runTriangleRingDemo()
         } else if (text === "球头竖直下刀") {
             if (ribbon.target && ribbon.target.runBallHoleDemo)
                 ribbon.target.runBallHoleDemo()
