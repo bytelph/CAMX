@@ -37,6 +37,11 @@ struct MotionSegmentOptions {
     double roiMargin = 1e-3;
     SweepGeometry sweepGeometry = SweepGeometry::Continuous;
     SweptVolumeConfig sweptVolume;
+
+    // 性能选项:三方向结果校验通过后，只对 ROI 内射线就地执行布尔差，
+    // 不复制整个 Tri-Dexel 模型、不构造全尺寸 sweep 网格、不扫描全网格。
+    // 适用大毛坯 + 大量运动段；语义与默认事务路径一致（校验失败仍不修改模型）。
+    bool roiFastPath = false;
 };
 
 struct MotionSegmentStats {

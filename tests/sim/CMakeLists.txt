@@ -185,6 +185,36 @@ add_executable(test_sim_triangle_ring_demo
 )
 target_link_libraries(test_sim_triangle_ring_demo PRIVATE camx_sim)
 
+add_executable(test_sim_nc_parser
+    test_nc_parser.cpp
+)
+target_link_libraries(test_sim_nc_parser PRIVATE camx_sim)
+
+add_executable(test_sim_stl_reader
+    test_stl_reader.cpp
+)
+target_link_libraries(test_sim_stl_reader PRIVATE camx_sim)
+
+add_executable(test_sim_mesh_stock
+    test_mesh_stock.cpp
+)
+target_link_libraries(test_sim_mesh_stock PRIVATE camx_sim)
+
+add_executable(test_sim_nc_milling_demo
+    test_nc_milling_demo.cpp
+)
+target_link_libraries(test_sim_nc_milling_demo PRIVATE camx_sim)
+
+add_executable(test_sim_roi_fast_path
+    test_roi_fast_path.cpp
+)
+target_link_libraries(test_sim_roi_fast_path PRIVATE camx_sim)
+
+add_executable(bench_nc_milling
+    bench_nc_milling.cpp
+)
+target_link_libraries(bench_nc_milling PRIVATE camx_sim)
+
 add_executable(bench_sweep_error
     bench_sweep_error.cpp
 )
@@ -239,6 +269,12 @@ if(MSVC)
         test_sim_flat_circle_demo
         test_sim_square_ring_demo
         test_sim_triangle_ring_demo
+        test_sim_nc_parser
+        test_sim_stl_reader
+        test_sim_mesh_stock
+        test_sim_nc_milling_demo
+        test_sim_roi_fast_path
+        bench_nc_milling
         bench_sweep_error
         bench_chunk_size
         bench_s_pipeline)
@@ -286,5 +322,10 @@ add_test(NAME sim.ball_hole_demo COMMAND test_sim_ball_hole_demo)
 add_test(NAME sim.flat_circle_demo COMMAND test_sim_flat_circle_demo)
 add_test(NAME sim.square_ring_demo COMMAND test_sim_square_ring_demo)
 add_test(NAME sim.triangle_ring_demo COMMAND test_sim_triangle_ring_demo)
+add_test(NAME sim.nc_parser COMMAND test_sim_nc_parser)
+add_test(NAME sim.stl_reader COMMAND test_sim_stl_reader)
+add_test(NAME sim.mesh_stock COMMAND test_sim_mesh_stock)
+add_test(NAME sim.nc_milling_demo COMMAND test_sim_nc_milling_demo)
+add_test(NAME sim.roi_fast_path COMMAND test_sim_roi_fast_path)
 add_test(NAME sim.bench_sweep_error COMMAND bench_sweep_error)
 add_test(NAME sim.bench_chunk_size COMMAND bench_chunk_size)

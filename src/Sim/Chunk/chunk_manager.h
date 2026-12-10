@@ -59,6 +59,9 @@ public:
     // 由候选世界 AABB 粗标记 dirty(§10.4 布尔前候选 B_sweep ∩ B_workpiece)。
     void markDirtyRegion(const Aabb& roi, std::uint64_t version);
 
+    // 直接标记一组 Chunk(用于「只标记毛坯表面」的轻量初始化)。
+    void markDirtyCoords(const std::vector<ChunkCoord>& coords, std::uint64_t version);
+
     // 取出可重建的 dirty chunk(Dirty/Failed → Building),返回 (coord, requestedVersion)。
     std::vector<ChunkRebuildRequest> consumeDirtyChunks();
 

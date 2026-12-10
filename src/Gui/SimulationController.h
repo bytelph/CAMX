@@ -104,6 +104,9 @@ public:
     Q_INVOKABLE void runSquareRingDemo();
     // 启动三轴三角环槽铣削测试:Φ6 平底刀沿边长 30 的等边三角形走一圈,切深 2 mm。
     Q_INVOKABLE void runTriangleRingDemo();
+    // 启动模具镶块实测 NC 案例:Φ33×50 平底刀,blank.stl 毛坯,
+    // O001_ucut_original.nc 前 6000 行,全量材料去除（最终结果式预览）。
+    Q_INVOKABLE void runMoldInsertNcDemo();
     // 请求暂停:worker 在当前运动段结束后退出,保留当前网格。
     Q_INVOKABLE void pause();
     // 停止并清空仿真显示/状态。
@@ -130,7 +133,15 @@ signals:
     void simulationFailed(const QString& message);
 
 private:
-    enum class Scenario { FiveAxisS, ThreeAxisTwoLines, BallHole, FlatCircle, SquareRing, TriangleRing };
+    enum class Scenario {
+        FiveAxisS,
+        ThreeAxisTwoLines,
+        BallHole,
+        FlatCircle,
+        SquareRing,
+        TriangleRing,
+        MoldInsertNc
+    };
 
     // 回放缓存:每一步只记录该段重建过的 Chunk(局部网格),seek 时从基线圈中合并,
     // 避免为 60 帧各存一份完整网格(细分辨率下内存会爆炸)。
@@ -153,6 +164,7 @@ private:
     void runWorkerFlatCircle(std::uint64_t generation, double dexelStep, bool finalOnly);
     void runWorkerSquareRing(std::uint64_t generation, double dexelStep, bool finalOnly);
     void runWorkerTriangleRing(std::uint64_t generation, double dexelStep, bool finalOnly);
+    void runWorkerMoldInsertNc(std::uint64_t generation, double dexelStep, bool finalOnly);
     void postStatus(std::uint64_t generation, const QString& text);
     void postProgress(std::uint64_t generation, int step, int total);
     void postFrame(std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,

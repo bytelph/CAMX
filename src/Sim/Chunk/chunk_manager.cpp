@@ -44,6 +44,11 @@ void ChunkManager::markDirtyRegion(const Aabb& roi, std::uint64_t version) {
     tracker_.markAabb(roi, cfg_.origin, cfg_.chunkSize, version);
 }
 
+void ChunkManager::markDirtyCoords(const std::vector<ChunkCoord>& coords,
+                                   std::uint64_t version) {
+    for (const ChunkCoord& c : coords) tracker_.mark(c, version);
+}
+
 std::vector<ChunkRebuildRequest> ChunkManager::consumeDirtyChunks() {
     // 1) 把 pending 标记合并进 chunk 状态。
     for (const ChunkRebuildRequest& req : tracker_.consume()) {

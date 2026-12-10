@@ -81,6 +81,9 @@ ApplicationWindow {
     function runTriangleRingDemo() {
         simulation.runTriangleRingDemo()
     }
+    function runMoldInsertNcDemo() {
+        simulation.runMoldInsertNcDemo()
+    }
     function pauseSimulation() {
         simulation.pause()
     }

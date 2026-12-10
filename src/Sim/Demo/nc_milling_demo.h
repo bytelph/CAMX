@@ -1,0 +1,102 @@
+#pragma once
+
+// 全量 NC 材料去除仿真 job（模具镶块测试案例的核心，Qt-free / OCCT-free）。
+//
+// 流程：解析 NC → 读取 STL → Tri-Dexel 毛坯 → 只标记毛坯表面 Chunk →
+//       逐 NC 块处理（圆弧按弦高切分为共线小段，每段走现有 GPU 单区间扫掠）→
+//       按进度里程碑重建脏 Chunk 并回调预览 → 最终重建/预览。
+//
+// 说明：
+//   - 运行中不做逐段动画/时间轴缓存；进度按 NC 运动块计；
+//   - G0 在毛坯顶面以上时跳过材料去除（刀轴 +Z）；
+//   - 单段 Rejected/Error 计入 rejectedMoves 并继续，首个错误写入 message；
+//   - 取消在每块 / 每个圆弧小段检查；取消后不做最终重建，保留最后预览。
+
+#include "Sim/Common/sim_types.h"
+#include "Sim/Dexel/dexel_grid.h"
+#include "Sim/NC/tool_pose.h"
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace camx::sim {
+
+struct NcMillingJob {
+    std::string ncPath;
+    std::string blankStlPath;
+
+    double dexelStep = 1.0;          // mm
+    double toolDiameter = 33.0;      // mm
+    double toolLength = 50.0;        // mm(平底刀圆柱长度)
+    double chunkSize = 20.0;         // mm
+    // 圆弧离散弦高(mm);<=0 时取 max(0.05, dexelStep * 0.5)。
+    double arcSagittaTolerance = 0.0;
+    double arcMaxAngleDeg = 10.0;
+    // 0 = 解析整个 NC;>0 时只读取前 N 行(本测试案例取 6000 行)。
+    std::size_t maxNcLines = 0;
+    std::size_t maxBlocks = 0;       // 0 = 全量;>0 时只跑前 N 块(调试/基准)
+    bool includeRapids = true;
+    double previewPercentStep = 10.0;
+    // 测试/调试用:保留最终 Tri-Dexel 模型 / 最终网格。GUI 均设为 false 以省内存。
+    bool retainStock = false;
+    bool retainFinalMesh = true;
+};
+
+struct NcMillingProgress {
+    std::size_t block = 0;
+    std::size_t totalBlocks = 0;
+    int percent = 0;
+};
+
+struct NcMillingSummary {
+    bool ok = false;
+    bool cancelled = false;
+    std::string message;
+
+    std::size_t totalBlocks = 0;
+    std::size_t processedBlocks = 0;
+    std::size_t appliedMoves = 0;   // Applied + NoInteraction 的 process 调用数
+    std::size_t rejectedMoves = 0;  // Rejected / Error
+    std::size_t skippedRapids = 0;  // 毛坯上方快速移动
+    std::size_t arcChords = 0;      // 圆弧切分后的共线小段数
+    std::size_t initialChunks = 0;  // 初始标记的毛坯表面 Chunk 数
+    std::size_t finalChunks = 0;    // 最终重建的可见 Chunk 数
+
+    bool gpuAvailable = false;
+    double stockBuildSeconds = 0.0;
+    double simulationSeconds = 0.0;
+    double rebuildSeconds = 0.0;
+
+    // 分阶段累计(来自 MotionSegmentResult.stats),用于性能诊断。
+    std::size_t processCalls = 0;
+    std::size_t poseSamples = 0;
+    std::size_t gpuAxisCalls = 0;
+    std::size_t fallbackAxisCalls = 0;
+    double interpSeconds = 0.0;
+    double samplingSeconds[3] = {0.0, 0.0, 0.0};
+    double validateSeconds = 0.0;
+    double booleanSeconds = 0.0;
+    double chunkMarkSeconds = 0.0;
+
+    TriMesh toolMesh;
+    TriMesh finalMesh;
+    TriDexelModel stock; // 仅 retainStock=true 时有效
+};
+
+struct NcMillingCallbacks {
+    std::function<void(const std::string&)> onStatus;
+    std::function<void(const NcMillingProgress&)> onProgress;
+    // 返回 false 表示取消。网格用 shared_ptr 传递，GUI 可直接交给视口，避免大网格复制。
+    std::function<bool(const NcMillingProgress&, const std::shared_ptr<const TriMesh>&)>
+        onPreview;
+    std::function<void(const TriMesh&)> onToolMesh;
+    std::function<void(const ToolPose&)> onToolPose;
+    std::function<bool()> cancelled;
+};
+
+NcMillingSummary runNcMillingJob(const NcMillingJob& job,
+                                 const NcMillingCallbacks& callbacks = {});
+
+} // namespace camx::sim

@@ -6,11 +6,9 @@
 
 namespace camx::sim {
 
-namespace {
-
 // 被移除区间 → 该射线的世界 AABB(u/v ±1 采样单元,深度取移除区间范围)。
-Aabb removedRayBounds(const DexelGrid& grid, DexelAxis axis, int u, int v,
-                      const DexelIntervals& removed) {
+Aabb removedRayWorldBounds(const DexelGrid& grid, DexelAxis axis, int u, int v,
+                           const DexelIntervals& removed) {
     Aabb empty;
     empty.min = Vec3{1.0, 0.0, 0.0};
     empty.max = Vec3{0.0, 0.0, 0.0};
@@ -37,8 +35,6 @@ Aabb removedRayBounds(const DexelGrid& grid, DexelAxis axis, int u, int v,
     hi[pr.depthAxis] = dMax;
     return {lo, hi};
 }
-
-} // namespace
 
 BooleanUpdateResult TriDexelBoolean::subtractAxis(DexelAxis axis, DexelGrid& grid,
                                                   const DexelGrid& sweep) {
@@ -75,7 +71,7 @@ BooleanUpdateResult TriDexelBoolean::subtractAxis(DexelAxis axis, DexelGrid& gri
         const int v = static_cast<int>(idx / static_cast<std::size_t>(grid.uCount));
         result.changedRays.push_back({axis, static_cast<std::uint32_t>(u),
                                       static_cast<std::uint32_t>(v),
-                                      removedRayBounds(grid, axis, u, v, removed)});
+                                      removedRayWorldBounds(grid, axis, u, v, removed)});
     }
 
     result.ok = true;

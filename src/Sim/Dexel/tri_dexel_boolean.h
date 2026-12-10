@@ -14,6 +14,11 @@
 
 namespace camx::sim {
 
+// 被移除区间 → 该射线的世界 AABB(u/v ±1 采样单元,深度取移除区间范围)。
+// 供 TriDexelBoolean 与 ROI 就地快速路径共用，保证 changedBounds 完全一致。
+Aabb removedRayWorldBounds(const DexelGrid& grid, DexelAxis axis, int u, int v,
+                           const DexelIntervals& removed);
+
 struct BooleanUpdateResult {
     bool ok = true;
     std::string error;                          // 非空表示失败原因

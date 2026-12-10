@@ -266,6 +266,88 @@ MotionSegmentResult MotionSegmentProcessor::applySweepResults(
             return result;
         }
 
+        // ---- 2a. ROI 就地快速路径 ----
+        // 三方向校验已通过;只对 ROI 内非空射线就地做差。changedBounds 与完整路径
+        // 共用 removedRayWorldBounds,因此输出与默认事务路径一致。
+        if (options_.roiFastPath) {
+            const Clock::time_point tBool = Clock::now();
+            const double eps = tol_.intervalMergeEpsilon;
+            std::vector<ChangedDexelRay> changed;
+            Aabb region;
+            bool haveRegion = false;
+
+            for (int i = 0; i < 3; ++i) {
+                const DexelAxis axis = static_cast<DexelAxis>(i);
+                const SweepDepthResult& res = results[static_cast<std::size_t>(i)];
+                DexelGrid& grid = model.grid(axis);
+                const int w = std::min(res.width, std::max(0, grid.uCount - res.u0));
+                const int h = std::min(res.height, std::max(0, grid.vCount - res.v0));
+                for (int py = 0; py < h; ++py) {
+                    for (int px = 0; px < w; ++px) {
+                        const std::size_t idx =
+                            static_cast<std::size_t>(py) *
+                                static_cast<std::size_t>(res.width) +
+                            static_cast<std::size_t>(px);
+                        if (idx >= res.rays.size() || res.rays[idx].empty()) continue;
+
+                        DexelIntervals sweepIv = res.rays[idx];
+                        sortAndMerge(sweepIv, eps);
+                        if (sweepIv.empty()) continue;
+
+                        const int u = res.u0 + px;
+                        const int v = res.v0 + py;
+                        const DexelIntervals& before = grid.ray(u, v);
+                        DexelIntervals after = subtractIntervals(before, sweepIv, tol_);
+                        if (intervalsEqual(before, after, eps)) continue;
+
+                        const DexelIntervals removed = subtractIntervals(before, after, tol_);
+                        grid.ray(u, v) = std::move(after);
+                        const Aabb b = removedRayWorldBounds(grid, axis, u, v, removed);
+                        changed.push_back({axis, static_cast<std::uint32_t>(u),
+                                           static_cast<std::uint32_t>(v), b});
+                        if (!haveRegion) {
+                            region = b;
+                            haveRegion = true;
+                        } else {
+                            region.min.x = std::min(region.min.x, b.min.x);
+                            region.min.y = std::min(region.min.y, b.min.y);
+                            region.min.z = std::min(region.min.z, b.min.z);
+                            region.max.x = std::max(region.max.x, b.max.x);
+                            region.max.y = std::max(region.max.y, b.max.y);
+                            region.max.z = std::max(region.max.z, b.max.z);
+                        }
+                    }
+                }
+            }
+
+            model.version = result.beforeVersion + 1;
+            result.afterVersion = model.version;
+            result.changedRays = std::move(changed);
+            result.stats.changedRayCount = result.changedRays.size();
+            if (haveRegion) {
+                result.changedRegion = region;
+            } else {
+                result.changedRegion.min = Vec3{1.0, 0.0, 0.0};
+                result.changedRegion.max = Vec3{0.0, -1.0, 0.0};
+            }
+            result.stats.booleanMs = msSince(tBool);
+
+            if (chunks != nullptr) {
+                const Clock::time_point tChunk = Clock::now();
+                try {
+                    chunks->markDirty(model, result.changedRays, model.version);
+                    result.stats.dirtyChunkCount = chunks->pendingDirtyCount();
+                } catch (const std::exception& e) {
+                    result.message =
+                        std::string("chunk marking failed: ") + e.what();
+                }
+                result.stats.chunkMarkMs = msSince(tChunk);
+            }
+
+            result.status = MotionSegmentStatus::Applied;
+            return result;
+        }
+
         // ---- 2. 构造扫掠网格并三方向事务布尔 ----
         TriDexelModel sweepModel;
         for (int i = 0; i < 3; ++i) {

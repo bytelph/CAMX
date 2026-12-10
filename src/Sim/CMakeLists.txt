@@ -18,6 +18,12 @@ add_library(camx_sim STATIC
     NC/tool_pose.h
     NC/tool_pose_interpolator.h
     NC/tool_pose_interpolator.cpp
+    NC/nc_program.h
+    NC/nc_program.cpp
+    Stock/stl_reader.h
+    Stock/stl_reader.cpp
+    Stock/mesh_stock.h
+    Stock/mesh_stock.cpp
     Tool/revolved_profile.h
     Tool/revolved_profile.cpp
     Tool/tool_factory.h
@@ -90,6 +96,8 @@ add_library(camx_sim STATIC
     Pipeline/sweep_batch.cpp
     Demo/three_axis_demo.h
     Demo/three_axis_demo.cpp
+    Demo/nc_milling_demo.h
+    Demo/nc_milling_demo.cpp
 )
 
 # 遵循 src/ 根目录 include 约定:src/ 内部 #include "Sim/xxx.h"

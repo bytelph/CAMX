@@ -8,6 +8,7 @@
 #include "Sim/Chunk/chunk_snapshot.h"
 #include "Sim/Common/dexel_axis.h"
 #include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Demo/nc_milling_demo.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
@@ -18,9 +19,11 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -345,6 +348,11 @@ void SimulationController::runTriangleRingDemo()
     startScenario(Scenario::TriangleRing);
 }
 
+void SimulationController::runMoldInsertNcDemo()
+{
+    startScenario(Scenario::MoldInsertNc);
+}
+
 void SimulationController::startScenario(Scenario scenario)
 {
     if (m_running) return;
@@ -360,6 +368,7 @@ void SimulationController::startScenario(Scenario scenario)
     case Scenario::FlatCircle:        m_totalSteps = kFlatCircleSegments; break;
     case Scenario::SquareRing:        m_totalSteps = kSquareRingSegments; break;
     case Scenario::TriangleRing:      m_totalSteps = kTriangleRingSegments; break;
+    case Scenario::MoldInsertNc:      m_totalSteps = 0; break; // 解析后由 worker 回填
     case Scenario::FiveAxisS:         m_totalSteps = kSegments; break;
     }
     startTiming();
@@ -386,6 +395,9 @@ void SimulationController::startScenario(Scenario scenario)
     case Scenario::FiveAxisS:
         setStatus(QStringLiteral("准备五轴 S 件仿真…"));
         break;
+    case Scenario::MoldInsertNc:
+        setStatus(QStringLiteral("准备模具镶块 NC 仿真（前 6000 行）…"));
+        break;
     }
     m_sweptMesh.reset();
     m_sweptTriangleSteps.reset();
@@ -411,6 +423,7 @@ void SimulationController::startScenario(Scenario scenario)
         case Scenario::FlatCircle:        this->runWorkerFlatCircle(gen, step, finalOnly); break;
         case Scenario::SquareRing:        this->runWorkerSquareRing(gen, step, finalOnly); break;
         case Scenario::TriangleRing:      this->runWorkerTriangleRing(gen, step, finalOnly); break;
+        case Scenario::MoldInsertNc:      this->runWorkerMoldInsertNc(gen, step, finalOnly); break;
         case Scenario::FiveAxisS:         this->runWorkerS(gen, step, finalOnly); break;
         }
     });
@@ -1627,6 +1640,108 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
                          .arg(kTriangleRingSegments)
                          .arg(static_cast<qulonglong>(model.version)),
                      false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
+}
+
+// 模具镶块实测 NC 案例:Φ33×50 平底刀 + blank.stl + NC 前 6000 行。
+// 说明:本场景按「最终结果式」处理,不做逐段动画/时间轴,不构建扫掠体;
+// 运行中每 10% 重建脏 Chunk 并预览,结束后显示最终网格。
+void SimulationController::runWorkerMoldInsertNc(std::uint64_t generation,
+                                                 double dexelStep, bool /*finalOnly*/)
+{
+    using namespace camx::sim;
+    try {
+        const QString ncPath = QStringLiteral(
+            "C:/Users/Administrator/Desktop/UCUT Files/MoldInsert_VT/MoldInsert_VT/NC/"
+            "O001_ucut_original.nc");
+        const QString blankPath = QStringLiteral(
+            "C:/Users/Administrator/Desktop/UCUT Files/MoldInsert_VT/MoldInsert_VT/Part/"
+            "blank.stl");
+
+        NcMillingJob job;
+        job.ncPath = ncPath.toStdString();
+        job.blankStlPath = blankPath.toStdString();
+        job.dexelStep = dexelStep;
+        job.toolDiameter = 33.0;
+        job.toolLength = 50.0;
+        job.chunkSize = 20.0;
+        job.arcSagittaTolerance = std::max(0.1, dexelStep * 0.5);
+        job.arcMaxAngleDeg = 10.0;
+        job.maxNcLines = 6000; // 用户指定:只取 NC 前 6000 行
+        job.previewPercentStep = 10.0;
+        job.retainStock = false;
+        job.retainFinalMesh = false;
+
+        auto lastProgress = std::chrono::steady_clock::now();
+        auto lastPose = std::chrono::steady_clock::now();
+
+        NcMillingCallbacks cb;
+        cb.onStatus = [this, generation](const std::string& text) {
+            postStatus(generation, QString::fromStdString(text));
+        };
+        cb.onProgress = [this, generation,
+                         &lastProgress](const NcMillingProgress& p) {
+            const auto now = std::chrono::steady_clock::now();
+            if (p.percent != 100 &&
+                std::chrono::duration<double>(now - lastProgress).count() < 0.2)
+                return;
+            lastProgress = now;
+            postProgress(generation, static_cast<int>(p.block),
+                         static_cast<int>(p.totalBlocks));
+            postStatus(generation, QStringLiteral("模具镶块 NC：%1/%2 块（%3%）")
+                                      .arg(p.block)
+                                      .arg(p.totalBlocks)
+                                      .arg(p.percent));
+        };
+        cb.onPreview = [this, generation](
+                           const NcMillingProgress& p,
+                           const std::shared_ptr<const TriMesh>& mesh) {
+            postFrame(generation, mesh, p.percent == 0);
+            return !m_cancel.load();
+        };
+        cb.onToolMesh = [this, generation](const TriMesh& mesh) {
+            postToolMesh(generation, std::make_shared<const TriMesh>(mesh));
+        };
+        cb.onToolPose = [this, generation, &lastPose](const ToolPose& pose) {
+            const auto now = std::chrono::steady_clock::now();
+            if (std::chrono::duration<double>(now - lastPose).count() < 0.1) return;
+            lastPose = now;
+            postToolPose(generation, pose);
+        };
+        cb.cancelled = [this] { return m_cancel.load(); };
+
+        const NcMillingSummary r = runNcMillingJob(job, cb);
+
+        if (r.cancelled) {
+            postFinished(generation, true,
+                         QStringLiteral("已暂停：%1/%2 块")
+                             .arg(r.processedBlocks)
+                             .arg(r.totalBlocks),
+                         true);
+            return;
+        }
+        if (!r.ok) {
+            postFinished(generation, false, QString::fromStdString(r.message), false);
+            return;
+        }
+
+        QString summary =
+            QStringLiteral("模具镶块 NC 完成：前 6000 行，%1/%2 块，%3 次切削调用，"
+                           "%4 圆弧小段，仿真 %5 秒")
+                .arg(r.processedBlocks)
+                .arg(r.totalBlocks)
+                .arg(r.appliedMoves)
+                .arg(r.arcChords)
+                .arg(QString::number(r.simulationSeconds, 'f', 1));
+        if (!r.message.empty())
+            summary += QStringLiteral("；") + QString::fromStdString(r.message);
+        postFinished(generation, true, summary, false);
     } catch (const std::exception& e) {
         postFinished(generation, false,
                      QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),

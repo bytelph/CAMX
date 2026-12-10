@@ -1,0 +1,64 @@
+// 手动性能基准：用真实 NC/STL 跑全量（或前 N 块）材料去除，打印耗时与段统计。
+// 用法: bench_nc_milling <nc> <blank.stl> [dexelStep=1.0] [maxBlocks=200]
+//        [chunkSize=20] [previewPercentStep=1000] [maxNcLines=0]
+
+#include "Sim/Demo/nc_milling_demo.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+using namespace camx::sim;
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::printf("usage: %s <nc> <blank.stl> [dexelStep=1.0] [maxBlocks=200] "
+                    "[chunkSize=20] [previewPercentStep=1000] [maxNcLines=0]\n",
+                    argv[0]);
+        return 2;
+    }
+
+    NcMillingJob job;
+    job.ncPath = argv[1];
+    job.blankStlPath = argv[2];
+    job.dexelStep = argc > 3 ? std::atof(argv[3]) : 1.0;
+    job.maxBlocks = argc > 4 ? static_cast<std::size_t>(std::atol(argv[4])) : 200;
+    job.chunkSize = argc > 5 ? std::atof(argv[5]) : 20.0;
+    job.previewPercentStep = argc > 6 ? std::atof(argv[6]) : 1000.0;
+    job.maxNcLines = argc > 7 ? static_cast<std::size_t>(std::atol(argv[7])) : 0;
+    job.retainStock = false;
+    job.retainFinalMesh = false;
+
+    NcMillingCallbacks cb;
+    cb.onStatus = [](const std::string& s) { std::printf("[status] %s\n", s.c_str()); };
+    cb.onProgress = [](const NcMillingProgress& p) {
+        if (p.percent % 10 == 0 || p.block == p.totalBlocks)
+            std::printf("[%3d%%] %zu/%zu\n", p.percent, p.block, p.totalBlocks);
+    };
+    cb.onPreview = [](const NcMillingProgress& p,
+                      const std::shared_ptr<const TriMesh>& mesh) {
+        std::printf("[preview %3d%%] %zu tris\n", p.percent, mesh->triangles.size());
+        return true;
+    };
+
+    const NcMillingSummary r = runNcMillingJob(job, cb);
+    std::printf("\nok=%d cancelled=%d msg=%s\n", r.ok ? 1 : 0, r.cancelled ? 1 : 0,
+                r.message.c_str());
+    std::printf("blocks: %zu/%zu  applied=%zu rejected=%zu skippedRapids=%zu "
+                "arcChords=%zu\n",
+                r.processedBlocks, r.totalBlocks, r.appliedMoves, r.rejectedMoves,
+                r.skippedRapids, r.arcChords);
+    std::printf("chunks: initial=%zu final=%zu  gpu=%d\n", r.initialChunks,
+                r.finalChunks, r.gpuAvailable ? 1 : 0);
+    std::printf("seconds: stock=%.2f sim=%.2f rebuild=%.2f\n", r.stockBuildSeconds,
+                r.simulationSeconds, r.rebuildSeconds);
+    std::printf("calls=%zu poses=%zu gpuAxes=%zu fallbackAxes=%zu\n", r.processCalls,
+                r.poseSamples, r.gpuAxisCalls, r.fallbackAxisCalls);
+    std::printf("phase sec: interp=%.2f sample=[%.2f %.2f %.2f] validate=%.2f "
+                "boolean=%.2f chunkMark=%.2f\n",
+                r.interpSeconds, r.samplingSeconds[0], r.samplingSeconds[1],
+                r.samplingSeconds[2], r.validateSeconds, r.booleanSeconds,
+                r.chunkMarkSeconds);
+    return r.ok ? 0 : 1;
+}
