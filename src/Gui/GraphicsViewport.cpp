@@ -80,8 +80,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <exception>
+#include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -136,6 +139,33 @@ void splitStockAndCutTris(const camx::sim::TriMesh& mesh, const camx::sim::Aabb&
     }
 }
 
+// 轴对齐包围盒的 12 三角面网格(仅用于首帧 FitAll 的临时显示对象)。
+camx::sim::TriMesh makeAabbMesh(const camx::sim::Aabb& box)
+{
+    camx::sim::TriMesh mesh;
+    if (box.empty())
+        return mesh;
+    for (int i = 0; i < 8; ++i) {
+        const camx::sim::Vec3 c = box.corner(i);
+        mesh.vertices.push_back(c);
+    }
+    auto quad = [&mesh](int a, int b, int c, int d) {
+        mesh.triangles.push_back(
+            {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b),
+             static_cast<std::uint32_t>(c)});
+        mesh.triangles.push_back(
+            {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(c),
+             static_cast<std::uint32_t>(d)});
+    };
+    quad(0, 2, 3, 1); // -Z
+    quad(4, 5, 7, 6); // +Z
+    quad(0, 1, 5, 4); // -Y
+    quad(2, 6, 7, 3); // +Y
+    quad(0, 4, 6, 2); // -X
+    quad(1, 3, 7, 5); // +X
+    return mesh;
+}
+
 // 把 QML 拾取模式映射为 AIS/MeshVS 的选择模式。
 // AIS_Shape（实体）：AIS_Shape::SelectionMode(TopAbs_*)（0=体/整形状，4=面，2=边，1=点）。
 // MeshVS_Mesh（STL 等网格）：MeshVS_SMF_Mesh/Node/Link/Face（体/点/边/面）。
@@ -175,6 +205,16 @@ int pickSelectionMode(const Mayo::GraphicsObjectPtr& object, GraphicsViewport::P
 
 class GraphicsViewportRenderer : public QQuickFramebufferObject::Renderer {
 public:
+    // —— 分页工件（阶段 4）——
+    struct SimPageEntry {
+        std::shared_ptr<const camx::sim::TriMesh> mesh; // CPU 网格（始终保留）
+        camx::sim::Aabb bounds;
+        Mayo::GraphicsObjectPtr stock; // 毛坯面显示对象（GPU 驻留）
+        Mayo::GraphicsObjectPtr cut;   // 切削面显示对象（GPU 驻留）
+        std::uint64_t lastSeenFrame = 0;
+    };
+    static constexpr std::size_t kMaxResidentSimPages = 512; // 页对象数上限
+
     QOpenGLFramebufferObject* createFramebufferObject(const QSize& size) override
     {
         QOpenGLFramebufferObjectFormat fmt;
@@ -210,6 +250,10 @@ public:
         viewport->m_input->pendingSimSmooth = -1;     // 消费待切换毛坯着色模式请求
         // 仿真帧已拷贝进 m_input，清空源侧待处理字段（渲染线程在本帧消费）
         viewport->m_input->pendingSimWorkpiece.reset();
+        viewport->m_input->pendingSimPageSet.reset();
+        viewport->m_input->pendingSimPageUpserts.clear();
+        viewport->m_input->pendingSimPageRemovals.clear();
+        viewport->m_input->pendingSimPageFit = false;
         viewport->m_input->pendingSimToolMesh.reset();
         viewport->m_input->pendingSimToolPose.reset();
         viewport->m_input->pendingSimSweptVolume.reset();
@@ -280,6 +324,7 @@ public:
                 m_simSmoothShading = smooth;
                 if (m_lastSimWorkpiece)
                     this->rebuildWorkpieceShapes(*m_lastSimWorkpiece);
+                this->rebuildResidentSimulationPageObjects();
             }
         }
         if (m_input.pendingSimToolVisible >= 0) {
@@ -302,6 +347,22 @@ public:
             this->setSimulationSweptVolume(*m_input.pendingSimSweptVolume);
             m_input.pendingSimSweptVolume.reset();
         }
+        // 分页工件:先应用整体替换,再应用其后的增量(simulationSetPages 会清掉更早
+        // 的增量,所以同一帧内「集合之后到达的增量」一定更新,不能被丢弃)。
+        if (m_input.pendingSimPageSet) {
+            this->applySimulationPageSet(*m_input.pendingSimPageSet,
+                                         m_input.pendingSimStockBounds,
+                                         m_input.pendingSimPageFit);
+            m_input.pendingSimPageSet.reset();
+            m_input.pendingSimPageFit = false;
+        }
+        if (!m_input.pendingSimPageUpserts.empty() ||
+            !m_input.pendingSimPageRemovals.empty()) {
+            this->applySimulationPageDelta(m_input.pendingSimPageUpserts,
+                                           m_input.pendingSimPageRemovals);
+            m_input.pendingSimPageUpserts.clear();
+            m_input.pendingSimPageRemovals.clear();
+        }
         if (m_input.pendingSimWorkpiece) {
             m_lastSimWorkpiece = m_input.pendingSimWorkpiece; // 供着色模式切换时重建
             this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece,
@@ -315,6 +376,9 @@ public:
         }
 
         this->applyNavigation();
+
+        // 每帧按页更新可见性:创建新进入视锥的页对象,换出超出 GPU 预算的不可见页。
+        this->updateSimulationPageResidency();
 
         // Qt 6 的 QQuickFramebufferObject 不会在 render() 前自动绑定 FBO（GL_FRAMEBUFFER_BINDING==0），
         // OCCT 的 initializeGlFramebufferObject 依赖当前已绑定的 FBO，因此这里显式绑定。
@@ -360,19 +424,20 @@ public:
     }
 
 private:
-    // 每帧把相机 view-projection / 视口尺寸发布给 GUI 侧(供 LOD / 视锥裁剪)。
-    void publishCameraSnapshotToViewport()
+    // 当前相机 view-projection / 视口尺寸。渲染线程内用于逐页可见性判断,
+    // 同时发布给 GUI 侧(供后续按帧剔除使用)。
+    camx::sim::ViewCameraSnapshot buildCameraSnapshot() const
     {
-        if (m_viewport == nullptr || m_view.IsNull())
-            return;
+        camx::sim::ViewCameraSnapshot snap;
+        if (m_view.IsNull())
+            return snap;
         const Handle(Graphic3d_Camera)& camera = m_view->Camera();
         if (camera.IsNull())
-            return;
+            return snap;
         const Graphic3d_Mat4d& viewMatrix = camera->OrientationMatrix();
         const Graphic3d_Mat4d& projMatrix = camera->ProjectionMatrix();
         const Graphic3d_Mat4d vp = projMatrix * viewMatrix;
 
-        camx::sim::ViewCameraSnapshot snap;
         snap.valid = true;
         const gp_Pnt eye = camera->Eye();
         snap.eye[0] = eye.X();
@@ -382,7 +447,16 @@ private:
             for (int c = 0; c < 4; ++c) snap.vp[r][c] = vp.GetValue(r, c);
         snap.width = m_size.width();
         snap.height = m_size.height();
-        m_viewport->publishCameraSnapshot(snap);
+        return snap;
+    }
+
+    void publishCameraSnapshotToViewport()
+    {
+        if (m_viewport == nullptr || m_view.IsNull())
+            return;
+        const camx::sim::ViewCameraSnapshot snap = this->buildCameraSnapshot();
+        if (snap.valid)
+            m_viewport->publishCameraSnapshot(snap);
     }
 
     void initOcct()
@@ -627,6 +701,10 @@ private:
 
     void setSimulationWorkpiece(const camx::sim::TriMesh& mesh, bool isInitial)
     {
+        if (isInitial) {
+            // 切到兼容路径:清掉分页显示对象。
+            this->eraseAllSimulationPages();
+        }
         // 首帧（未加工毛坯）的包围盒作为「原始毛坯表面」基准，后续帧沿用。
         if (isInitial || !m_simStockBoundsValid) {
             m_simStockBounds = mesh.boundingBox();
@@ -668,12 +746,191 @@ private:
         m_view->Invalidate();
     }
 
+    // —— 分页工件显示（阶段 4）——
+    // 每页一个（最多两个：毛坯面 / 切削面）独立 AIS 对象，由 OCCT 每帧按页包围盒做
+    // 视锥剔除；视口按 GPU 预算换出不可见页的显示对象，CPU 网格保留，重新可见时重建。
+
+    void eraseSimulationPageObjects(SimPageEntry& page)
+    {
+        if (!page.stock.IsNull()) {
+            m_scene->eraseObject(page.stock);
+            page.stock = Mayo::GraphicsObjectPtr();
+        }
+        if (!page.cut.IsNull()) {
+            m_scene->eraseObject(page.cut);
+            page.cut = Mayo::GraphicsObjectPtr();
+        }
+    }
+
+    void eraseAllSimulationPages()
+    {
+        for (auto& kv : m_simPages) this->eraseSimulationPageObjects(kv.second);
+        m_simPages.clear();
+    }
+
+    void ensureSimulationPageObjects(SimPageEntry& page)
+    {
+        if (!page.stock.IsNull() || !page.cut.IsNull()) return;
+        if (!page.mesh || page.mesh->triangles.empty()) return;
+
+        camx::sim::TriMesh stockMesh;
+        camx::sim::TriMesh cutMesh;
+        if (m_simStockBoundsValid) {
+            splitStockAndCutTris(*page.mesh, m_simStockBounds, m_simPageEps, stockMesh,
+                                 cutMesh);
+        } else {
+            stockMesh = *page.mesh;
+        }
+        page.stock = createSimulationShape(stockMesh, rgbColor(0x0A, 0xAE, 0xEE),
+                                           m_simSmoothShading);
+        page.cut = createSimulationShape(cutMesh, rgbColor(0x60, 0x83, 0xD6),
+                                         m_simSmoothShading);
+    }
+
+    // 整体替换页面集合（首帧 / 拖动回放 seek）。stockBounds 来自仿真真值，
+    // 用于区分毛坯表面与切削面。
+    void applySimulationPageSet(const std::vector<camx::sim::ChunkPageMesh>& pages,
+                                const camx::sim::Aabb& stockBounds, bool fit)
+    {
+        // 切到分页路径：清掉兼容路径的单网格工件。
+        this->eraseSimulationWorkpiece();
+        m_lastSimWorkpiece.reset();
+        this->eraseAllSimulationPages();
+
+        m_simStockBounds = stockBounds;
+        m_simStockBoundsValid = true;
+        const camx::sim::Vec3 e = stockBounds.extent();
+        const double diag = std::sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
+        m_simPageEps = std::max(1e-6, 1e-5 * diag);
+
+        for (const camx::sim::ChunkPageMesh& p : pages) {
+            if (!p.mesh || p.mesh->triangles.empty()) continue;
+            SimPageEntry entry;
+            entry.mesh = p.mesh;
+            entry.bounds = p.mesh->boundingBox();
+            entry.lastSeenFrame = m_simPageFrame;
+            m_simPages[p.key] = std::move(entry);
+        }
+        if (fit) this->fitViewToSimulationPages();
+        m_view->Invalidate();
+    }
+
+    void applySimulationPageDelta(
+        const std::map<camx::sim::ChunkCoord,
+                       std::shared_ptr<const camx::sim::TriMesh>>& pages,
+        const std::set<camx::sim::ChunkCoord>& removals)
+    {
+        for (const camx::sim::ChunkCoord& key : removals) {
+            auto it = m_simPages.find(key);
+            if (it == m_simPages.end()) continue;
+            this->eraseSimulationPageObjects(it->second);
+            m_simPages.erase(it);
+        }
+        for (const auto& kv : pages) {
+            if (!kv.second) continue;
+            auto it = m_simPages.find(kv.first);
+            if (it != m_simPages.end()) this->eraseSimulationPageObjects(it->second);
+            SimPageEntry entry;
+            entry.mesh = kv.second;
+            entry.bounds = kv.second->boundingBox();
+            entry.lastSeenFrame = m_simPageFrame;
+            m_simPages[kv.first] = std::move(entry);
+        }
+        m_view->Invalidate();
+    }
+
+    // 首帧 FitAll：用一个临时包围盒显示对象覆盖所有页的并集，避免为了 FitAll
+    // 先把所有页都创建成 AIS 对象（大工件会卡顿）。
+    void fitViewToSimulationPages()
+    {
+        camx::sim::Aabb box{};
+        bool any = false;
+        for (const auto& kv : m_simPages) {
+            const camx::sim::Aabb& b = kv.second.bounds;
+            if (b.empty()) continue;
+            if (!any) {
+                box = b;
+                any = true;
+                continue;
+            }
+            box.min.x = std::min(box.min.x, b.min.x);
+            box.min.y = std::min(box.min.y, b.min.y);
+            box.min.z = std::min(box.min.z, b.min.z);
+            box.max.x = std::max(box.max.x, b.max.x);
+            box.max.y = std::max(box.max.y, b.max.y);
+            box.max.z = std::max(box.max.z, b.max.z);
+        }
+        if (!any) return;
+        Mayo::GraphicsObjectPtr temp =
+            createSimulationShape(makeAabbMesh(box), Quantity_NOC_WHITE, false);
+        if (temp.IsNull()) return;
+        m_view->FitAll(0.1, false);
+        m_view->ZFitAll();
+        m_scene->eraseObject(temp);
+        m_view->Invalidate();
+    }
+
+    // 每帧：可见页按需创建显示对象；超出 GPU 驻留预算时按最近可见帧换出不可见页。
+    void updateSimulationPageResidency()
+    {
+        if (m_simPages.empty()) return;
+        const camx::sim::ViewCameraSnapshot cam = this->buildCameraSnapshot();
+        ++m_simPageFrame;
+
+        std::size_t resident = 0;
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            if (camx::sim::aabbVisible(cam, page.bounds)) {
+                page.lastSeenFrame = m_simPageFrame;
+                this->ensureSimulationPageObjects(page);
+            }
+            if (!page.stock.IsNull() || !page.cut.IsNull()) ++resident;
+        }
+        if (resident <= kMaxResidentSimPages) return;
+
+        std::vector<SimPageEntry*> candidates;
+        candidates.reserve(m_simPages.size());
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            if ((!page.stock.IsNull() || !page.cut.IsNull()) &&
+                page.lastSeenFrame != m_simPageFrame) {
+                candidates.push_back(&page);
+            }
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const SimPageEntry* a, const SimPageEntry* b) {
+                      return a->lastSeenFrame < b->lastSeenFrame;
+                  });
+        const std::size_t target = kMaxResidentSimPages * 3 / 4;
+        for (SimPageEntry* page : candidates) {
+            if (resident <= target) break;
+            this->eraseSimulationPageObjects(*page);
+            --resident;
+        }
+    }
+
+    // 着色模式切换：重建当前驻留页的显示对象（不改变仿真状态）。
+    void rebuildResidentSimulationPageObjects()
+    {
+        bool any = false;
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            if (page.stock.IsNull() && page.cut.IsNull()) continue;
+            this->eraseSimulationPageObjects(page);
+            this->ensureSimulationPageObjects(page);
+            any = true;
+        }
+        if (any) m_view->Invalidate();
+    }
+
     void clearSimulation()
     {
         this->clearSimulationSweptVolume();
         this->eraseSimulationWorkpiece();
+        this->eraseAllSimulationPages();
         m_lastSimWorkpiece.reset();
         m_simStockBoundsValid = false;
+        m_simPageEps = 1e-6;
         if (!m_simTool.IsNull()) {
             m_scene->eraseObject(m_simTool);
             m_simTool = Mayo::GraphicsObjectPtr();
@@ -1377,6 +1634,10 @@ private:
     TopoDS_Shape m_currentShape;                                // 原始几何（供导出）
     Mayo::OccHandle<TDocStd_Document> m_document;               // 当前 STEP/IGES 的 XCAF 文档（保活供着色）
     std::vector<Mayo::GraphicsObjectPtr> m_currentObjects;      // AIS 显示对象（AIS_Shape / MeshVS_Mesh / XCAFPrs_AISObject）
+    std::map<camx::sim::ChunkCoord, SimPageEntry> m_simPages;
+    std::uint64_t m_simPageFrame = 0;
+    double m_simPageEps = 1e-6;
+
     Mayo::GraphicsObjectPtr m_simWorkpiece;                     // 仿真工件（独立于导入模型）
     Mayo::GraphicsObjectPtr m_simWorkpieceCut;                  // 仿真工件切削表面（异色）
     Mayo::GraphicsObjectPtr m_simTool;                          // 仿真刀具（独立于导入模型）
@@ -1577,6 +1838,10 @@ void GraphicsViewport::setSimulationSmoothShading(bool on)
 
 void GraphicsViewport::simulationBegin(const camx::sim::TriMesh& initialMesh)
 {
+    // 兼容路径：清掉待处理的分页数据，避免两条显示路径同时生效。
+    m_input->pendingSimPageSet.reset();
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
     m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(initialMesh);
     m_input->pendingSimFit = true;
     m_input->pendingSimClear = false;
@@ -1585,7 +1850,45 @@ void GraphicsViewport::simulationBegin(const camx::sim::TriMesh& initialMesh)
 
 void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh)
 {
+    m_input->pendingSimPageSet.reset();
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
     m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationSetPages(const camx::sim::Aabb& stockBounds,
+                                          std::vector<camx::sim::ChunkPageMesh> pages,
+                                          bool fit)
+{
+    m_input->pendingSimPageSet =
+        std::make_shared<const std::vector<camx::sim::ChunkPageMesh>>(std::move(pages));
+    m_input->pendingSimStockBounds = stockBounds;
+    m_input->pendingSimPageFit = fit;
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
+    // 分页与兼容路径互斥。
+    m_input->pendingSimWorkpiece.reset();
+    m_input->pendingSimFit = false;
+    update();
+}
+
+void GraphicsViewport::simulationShowPages(std::vector<camx::sim::ChunkPageMesh> pages)
+{
+    for (camx::sim::ChunkPageMesh& page : pages) {
+        if (!page.mesh) continue;
+        m_input->pendingSimPageRemovals.erase(page.key);
+        m_input->pendingSimPageUpserts[page.key] = std::move(page.mesh);
+    }
+    update();
+}
+
+void GraphicsViewport::simulationRemovePages(std::vector<camx::sim::ChunkCoord> keys)
+{
+    for (const camx::sim::ChunkCoord& key : keys) {
+        m_input->pendingSimPageUpserts.erase(key);
+        m_input->pendingSimPageRemovals.insert(key);
+    }
     update();
 }
 
@@ -1636,6 +1939,10 @@ void GraphicsViewport::simulationClear()
 {
     m_input->pendingSimClear = true;
     m_input->pendingSimWorkpiece.reset();
+    m_input->pendingSimPageSet.reset();
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
+    m_input->pendingSimPageFit = false;
     update();
 }
 

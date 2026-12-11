@@ -2,6 +2,7 @@
 
 #include "Sim/Common/sim_types.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/Render/chunk_page.h"
 #include "Sim/Render/view_camera.h"
 
 #include <QQuickFramebufferObject>
@@ -10,8 +11,11 @@
 #include <QUrl>
 #include <QVariantAnimation>
 
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <vector>
 
 class QMouseEvent;
 class QWheelEvent;
@@ -130,6 +134,17 @@ public:
 
     // —— 仿真工件显示（由 SimulationController 在 GUI 线程调用）——
     // 独立的 AIS 对象，与导入模型 / 导出 / 显示模式解耦。
+    //
+    // 分页显示（阶段 4）：每页一个独立 AIS 对象，OCCT 每帧按页做视锥剔除；
+    // 视口按 GPU 预算对不可见页做 LRU 换出（CPU 网格保留，重新可见时重建对象）。
+    // stockBounds 是原始毛坯包围盒，用于区分毛坯表面与切削面（必须来自仿真真值，
+    // 不能用某一帧显示网格的包围盒）。
+    void simulationSetPages(const camx::sim::Aabb& stockBounds,
+                            std::vector<camx::sim::ChunkPageMesh> pages, bool fit);
+    void simulationShowPages(std::vector<camx::sim::ChunkPageMesh> pages);
+    void simulationRemovePages(std::vector<camx::sim::ChunkCoord> keys);
+
+    // 兼容路径（模具镶块 NC 预览提供的是已合并的整网格）：单对象显示。
     // 首帧：显示初始毛坯并 FitAll；后续：仅替换工件网格，保持相机。
     void simulationBegin(const camx::sim::TriMesh& initialMesh);
     void simulationShowWorkpiece(const camx::sim::TriMesh& mesh);
@@ -194,7 +209,14 @@ private:
         int pendingOriginVisible = -1;   // 待切换的原点坐标系显示状态（0/1）
         int pendingSimSmooth = -1;       // 待切换的仿真毛坯着色模式（0=哑光/1=光滑）
         // 仿真工件显示（GUI 线程写入，渲染线程消费后清空）
-        std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece; // 待显示的仿真重建网格
+        std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece; // 兼容路径:整网格
+        // 分页显示:整体替换 / 增量更新 / 移除。
+        std::shared_ptr<const std::vector<camx::sim::ChunkPageMesh>> pendingSimPageSet;
+        camx::sim::Aabb pendingSimStockBounds;
+        bool pendingSimPageFit = false;
+        std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::TriMesh>>
+            pendingSimPageUpserts;
+        std::set<camx::sim::ChunkCoord> pendingSimPageRemovals;
         std::shared_ptr<camx::sim::TriMesh> pendingSimToolMesh;  // 刀具模板网格(一次)
         std::shared_ptr<camx::sim::ToolPose> pendingSimToolPose; // 刀具位姿(每段)
         int pendingSimToolVisible = -1;   // 待切换的仿真刀具显示状态（0/1，-1=无请求）

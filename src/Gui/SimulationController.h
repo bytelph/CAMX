@@ -30,6 +30,7 @@
 #include "Sim/Chunk/chunk_coord.h"
 #include "Sim/Common/sim_types.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/Render/chunk_page.h"
 
 namespace camx::sim {
 class ChunkManager;
@@ -185,14 +186,26 @@ private:
                           std::shared_ptr<std::vector<ScrubChangedChunk>> changed,
                           const camx::sim::ToolPose& pose,
                           std::shared_ptr<const camx::sim::TriMesh> toolMesh);
-    // 合并可见 chunk 为显示 TriMesh(全分辨率)。
-    // 不在此做视锥剔除/几何 LOD:两者都依赖「合并那一刻」的相机,而合并网格不会随
-    // 相机变化重建,事后转动/缩放会留下缺块或改变毛坯表面(进而破坏毛坯面/切削面
-    // 的着色判定)。按帧生效的剔除需要 per-chunk AIS 结构。
-    camx::sim::TriMesh mergeForDisplay(
-        const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const;
-    camx::sim::TriMesh mergeForDisplayPtrs(
-        const std::map<camx::sim::ChunkCoord, const camx::sim::ChunkMesh*>& visible) const;
+    // —— 分页显示（阶段 4）——
+    // 以页（kChunksPerPage³ 个 chunk）为单位合并/上报网格：
+    //   - 帧上报只传内容版本变化的页（按 chunk meshVersion 哈希判断），不再整模型重传；
+    //   - 视口为每页建独立 AIS 对象，OCCT 每帧按页剔除，并按 GPU 预算 LRU 换出；
+    //   - 不在合并时做依赖相机的剔除/抽稀：合并结果会缓存，相机事后变化会把错误状态
+    //     烘焙进去（缺块 / 毛坯表面偏移导致着色错误）。
+    struct PageBatch {
+        camx::sim::Aabb stockBounds;
+        std::vector<camx::sim::ChunkPageMesh> pages;
+        std::vector<camx::sim::ChunkCoord> removals;
+        bool replaceAll = false;
+        bool fit = false;
+    };
+    // worker 线程调用：构建本帧的页增量（fit/首次帧为整体替换）。
+    PageBatch buildPageBatch(
+        const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible, bool fit);
+    // GUI 线程调用（拖动回放 seek）：从指针表构建整页替换。
+    PageBatch buildPageBatchPtrs(
+        const std::map<camx::sim::ChunkCoord, const camx::sim::ChunkMesh*>& visible);
+    void postPageBatch(std::uint64_t generation, PageBatch batch);
 
     // 回放缓存构造(worker 线程调用):复制基线 Chunk 网格 / 单帧元数据。
     std::shared_ptr<const ScrubBaseline> makeScrubBaseline(
@@ -221,6 +234,12 @@ private:
         std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible);
 
     GraphicsViewport* m_viewport = nullptr;
+    // 分页显示状态。m_postedPages / m_stockBoundsWorker 只由 worker 线程访问；
+    // m_stockBoundsGui 只由 GUI 线程访问（seek 需要参考毛坯包围盒）。
+    std::map<camx::sim::ChunkCoord, std::uint64_t> m_postedPages;
+    camx::sim::Aabb m_stockBoundsWorker;
+    camx::sim::Aabb m_stockBoundsGui;
+    std::atomic<bool> m_pagesNeedFullSet{true};
     bool m_running = false;
     QString m_status;
     qreal m_progress = 0.0;

@@ -95,6 +95,23 @@ TriMesh mergeChunkList(const std::vector<const ChunkMesh*>& chunks) {
     return out;
 }
 
+// 一页内容的版本哈希:任一 chunk 重建(meshVersion 变化)或网格规模变化都会改变它,
+// 用于帧上报时只重传变化的页。
+std::uint64_t pageContentHash(const std::vector<const ChunkMesh*>& chunks) {
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    for (const ChunkMesh* cm : chunks) {
+        if (!cm) continue;
+        mix(cm->meshVersion);
+        mix(static_cast<std::uint64_t>(cm->vertices.size()));
+        mix(static_cast<std::uint64_t>(cm->indices.size()));
+    }
+    return h;
+}
+
 // 按三角形质心到刀尖折线的最近段号,给扫掠体每个三角形标注「第几步出现」,
 // 供动画/拖动回放时按帧截取扫掠体前段。
 std::vector<std::uint32_t> sweptTriangleSteps(const TriMesh& mesh,
@@ -184,30 +201,99 @@ TriMesh makeSweptEnvelope(const ToolProfile& profile, const ToolMesh& tool, doub
 
 } // namespace
 
-camx::sim::TriMesh SimulationController::mergeForDisplay(
-    const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const
+SimulationController::PageBatch SimulationController::buildPageBatch(
+    const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible, bool fit)
 {
-    // 只做合并,不做任何依赖相机的筛选/抽稀:
-    //   - 视锥剔除若烘焙进合并网格,相机事后转动/缩放不会重建,会留下永久缺块;
-    //   - 顶点聚类 LOD 会移动毛坯表面(网格吸附可能把顶面 z=40 吸到 50),
-    //     而显示侧按「初始毛坯包围盒」区分毛坯面/切削面,表面一旦偏移,整个顶面
-    //     就会被误判成切削面而整体变色。
-    // 两者都需要按帧生效的实现(per-chunk AIS)或保平面的抽稀,当前先保证正确性。
-    std::vector<const camx::sim::ChunkMesh*> full;
-    full.reserve(visible.size());
-    for (const auto& kv : visible) full.push_back(&kv.second);
-    return mergeChunkList(full);
+    PageBatch batch;
+    batch.stockBounds = m_stockBoundsWorker;
+    batch.fit = fit;
+    const bool resetPending = m_pagesNeedFullSet.exchange(false);
+    batch.replaceAll = fit || resetPending;
+
+    std::map<camx::sim::ChunkCoord, std::vector<const camx::sim::ChunkMesh*>> groups;
+    for (const auto& kv : visible) {
+        if (kv.second.empty()) continue;
+        groups[camx::sim::pageOfChunk(kv.first)].push_back(&kv.second);
+    }
+
+    if (batch.replaceAll) {
+        m_postedPages.clear();
+        for (const auto& kv : groups) {
+            batch.pages.push_back(
+                {kv.first, std::make_shared<const camx::sim::TriMesh>(
+                               mergeChunkList(kv.second))});
+            m_postedPages[kv.first] = pageContentHash(kv.second);
+        }
+        return batch;
+    }
+
+    // 增量:只合并内容版本变化的页。
+    for (const auto& kv : groups) {
+        const std::uint64_t hash = pageContentHash(kv.second);
+        const auto it = m_postedPages.find(kv.first);
+        if (it == m_postedPages.end() || it->second != hash) {
+            batch.pages.push_back(
+                {kv.first, std::make_shared<const camx::sim::TriMesh>(
+                               mergeChunkList(kv.second))});
+            m_postedPages[kv.first] = hash;
+        }
+    }
+    // 页面变空(该页所有 chunk 都无材料)→ 通知视口移除。
+    for (auto it = m_postedPages.begin(); it != m_postedPages.end();) {
+        if (groups.find(it->first) == groups.end()) {
+            batch.removals.push_back(it->first);
+            it = m_postedPages.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return batch;
 }
 
-camx::sim::TriMesh SimulationController::mergeForDisplayPtrs(
-    const std::map<camx::sim::ChunkCoord, const camx::sim::ChunkMesh*>& visible) const
+SimulationController::PageBatch SimulationController::buildPageBatchPtrs(
+    const std::map<camx::sim::ChunkCoord, const camx::sim::ChunkMesh*>& visible)
 {
-    std::vector<const camx::sim::ChunkMesh*> full;
-    full.reserve(visible.size());
+    PageBatch batch;
+    batch.stockBounds = m_stockBoundsGui; // seek 在 GUI 线程运行
+    batch.replaceAll = true;
+    batch.fit = false;
+
+    std::map<camx::sim::ChunkCoord, std::vector<const camx::sim::ChunkMesh*>> groups;
     for (const auto& kv : visible) {
-        if (kv.second) full.push_back(kv.second);
+        if (!kv.second || kv.second->empty()) continue;
+        groups[camx::sim::pageOfChunk(kv.first)].push_back(kv.second);
     }
-    return mergeChunkList(full);
+    for (const auto& kv : groups) {
+        batch.pages.push_back(
+            {kv.first,
+             std::make_shared<const camx::sim::TriMesh>(mergeChunkList(kv.second))});
+    }
+    // 回放画面与实时画面是两套页集合,下一次实时帧必须整体替换。
+    m_pagesNeedFullSet.store(true);
+    return batch;
+}
+
+void SimulationController::postPageBatch(std::uint64_t generation, PageBatch batch)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation, batch = std::move(batch)] {
+            if (generation != m_generation.load()) return;
+            if (!m_viewport) return;
+            if (m_seeking) return; // 用户正在拖动回放,忽略实时帧
+            m_scrubAppliedStep = -1; // 实时帧覆盖了画面,下次 seek 必须重建
+            if (batch.replaceAll) {
+                m_stockBoundsGui = batch.stockBounds;
+                m_viewport->simulationSetPages(batch.stockBounds, std::move(batch.pages),
+                                               batch.fit);
+            } else {
+                if (!batch.pages.empty())
+                    m_viewport->simulationShowPages(std::move(batch.pages));
+                if (!batch.removals.empty())
+                    m_viewport->simulationRemovePages(std::move(batch.removals));
+            }
+        },
+        Qt::QueuedConnection);
 }
 
 SimulationController::SimulationController(QObject* parent) : QObject(parent)
@@ -715,7 +801,11 @@ void SimulationController::applyScrubFrame(int step)
         m_seekTool = frame.toolMesh;
     }
 
-    m_viewport->simulationShowWorkpiece(mergeForDisplayPtrs(visible));
+    {
+        PageBatch batch = buildPageBatchPtrs(visible);
+        m_viewport->simulationSetPages(batch.stockBounds, std::move(batch.pages),
+                                       false);
+    }
     m_viewport->simulationShowTool(frame.pose);
     updateSweptForStep(n);
     m_scrubAppliedStep = n;
@@ -802,6 +892,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         postStatus(generation, QStringLiteral("准备毛坯（Tri-Dexel %1 mm）…")
                                    .arg(dexelStep));
         TriDexelModel model = makeSolidStock(kSStock, dexelStep);
+        m_stockBoundsWorker = triDexelModelAabb(model);
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
 
@@ -832,8 +923,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         if (!finalOnly) {
             // 刀具模板只上传一次;之后每段只更新位姿。首帧与毛坯一起显示。
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             // 回放缓存:第 0 帧 = 未加工的毛坯。
@@ -877,8 +967,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
-                postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
+                postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, poses[static_cast<std::size_t>(i) + 1]);
                 postTimelineStep(
                     generation, i + 1,
@@ -900,8 +989,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             // 运行期间不刷新中间帧;结束时一次重建全部待更新 Chunk 并显示最终结果。
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, std::make_shared<const TriMesh>(tool.mesh));
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -930,6 +1018,8 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
         ThreeAxisTwoLineDemo demo =
             buildThreeAxisTwoLineDemo(dexelStep, kThreeAxisSegmentsPerLine);
         TriDexelModel& model = demo.stock;
+        // 分页显示用原始毛坯包围盒区分毛坯面/切削面(必须来自仿真真值)。
+        m_stockBoundsWorker = triDexelModelAabb(model);
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
@@ -990,8 +1080,7 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
 
         if (!finalOnly) {
             postToolMesh(generation, flatToolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.flatOp.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1050,9 +1139,7 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
                 if (!finalOnly) {
                     std::vector<ScrubChangedChunk> changed;
                     rebuildDirty(model, chunks, visible, &changed);
-                    postFrame(generation,
-                              std::make_shared<const TriMesh>(mergeForDisplay(visible)),
-                              false);
+                    postPageBatch(generation, buildPageBatch(visible, false));
                     postToolPose(generation, op.poses[i + 1]);
                     postTimelineStep(
                         generation, completed,
@@ -1080,8 +1167,7 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, ballToolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.ballOp.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1111,6 +1197,8 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
         BallHoleDemo demo =
             buildBallHoleDemo(dexelStep, kBallHoleSegments);
         TriDexelModel& model = demo.stock;
+        // 分页显示用原始毛坯包围盒区分毛坯面/切削面(必须来自仿真真值)。
+        m_stockBoundsWorker = triDexelModelAabb(model);
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
@@ -1149,8 +1237,7 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
 
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1197,8 +1284,7 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
-                postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
+                postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1211,8 +1297,7 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1241,6 +1326,8 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
 
         FlatCircleDemo demo = buildFlatCircleDemo(dexelStep, kFlatCircleSegments);
         TriDexelModel& model = demo.stock;
+        // 分页显示用原始毛坯包围盒区分毛坯面/切削面(必须来自仿真真值)。
+        m_stockBoundsWorker = triDexelModelAabb(model);
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
@@ -1278,8 +1365,7 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
 
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1326,8 +1412,7 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
-                postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
+                postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1340,8 +1425,7 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1370,6 +1454,8 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
 
         SquareRingDemo demo = buildSquareRingDemo(dexelStep, kSquareRingSegmentsPerSide);
         TriDexelModel& model = demo.stock;
+        // 分页显示用原始毛坯包围盒区分毛坯面/切削面(必须来自仿真真值)。
+        m_stockBoundsWorker = triDexelModelAabb(model);
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
@@ -1421,8 +1507,7 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
 
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1469,8 +1554,7 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
-                postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
+                postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1483,8 +1567,7 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1513,6 +1596,8 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
 
         TriangleRingDemo demo = buildTriangleRingDemo(dexelStep, kTriangleRingSegmentsPerSide);
         TriDexelModel& model = demo.stock;
+        // 分页显示用原始毛坯包围盒区分毛坯面/切削面(必须来自仿真真值)。
+        m_stockBoundsWorker = triDexelModelAabb(model);
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
@@ -1564,8 +1649,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
 
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1612,8 +1696,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
-                postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
+                postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1626,8 +1709,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
-            postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
+            postPageBatch(generation, buildPageBatch(visible, true));
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
