@@ -2,6 +2,7 @@
 
 #include "Sim/Common/sim_types.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/Render/view_camera.h"
 
 #include <QQuickFramebufferObject>
 #include <QPointF>
@@ -10,6 +11,7 @@
 #include <QVariantAnimation>
 
 #include <memory>
+#include <mutex>
 
 class QMouseEvent;
 class QWheelEvent;
@@ -131,6 +133,11 @@ public:
     // 首帧：显示初始毛坯并 FitAll；后续：仅替换工件网格，保持相机。
     void simulationBegin(const camx::sim::TriMesh& initialMesh);
     void simulationShowWorkpiece(const camx::sim::TriMesh& mesh);
+
+    // 最近一帧渲染线程发布的相机快照(view-projection + 视口像素尺寸),供
+    // SimulationController 在合并 chunk 网格时做 LOD 选择 / 视锥裁剪。
+    // 线程安全;尚未渲染过时 valid=false。
+    camx::sim::ViewCameraSnapshot cameraSnapshot() const;
     // 刀具:模板网格只在开始时设置一次,之后每段更新位姿(刀尖 + 刀轴)。
     void simulationSetToolMesh(const camx::sim::TriMesh& mesh);
     void simulationShowTool(const camx::sim::ToolPose& pose);
@@ -164,6 +171,12 @@ protected:
 
 private:
     friend class GraphicsViewportRenderer;
+
+    // 渲染线程每帧调用(内部加锁);只能由 friend renderer 调用。
+    void publishCameraSnapshot(const camx::sim::ViewCameraSnapshot& snapshot);
+
+    mutable std::mutex m_cameraMutex;
+    camx::sim::ViewCameraSnapshot m_cameraSnapshot;
 
     // GUI 线程累积的输入状态，renderer 在 synchronize() 中读取
     struct Input {

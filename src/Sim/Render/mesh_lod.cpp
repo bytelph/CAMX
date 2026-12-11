@@ -14,42 +14,35 @@ ChunkMesh decimateChunkMesh(const ChunkMesh& mesh, double cellSize) {
         return mesh;
     }
 
-    const Vec3 o = mesh.bounds.min; // chunk 局部原点(聚类网格对齐)
+    // 聚类网格固定在世界原点、步长 cellSize,所有 chunk 共享同一相位与格点。
+    // 代表点取格点本身(而不是格内顶点平均):同一世界位置在任何 chunk 中都会
+    // 吸附到同一个点,相邻 chunk 的公共边界因此逐点重合,不会出现块间裂缝。
+    auto gridCoord = [cellSize](double v) -> long long {
+        return static_cast<long long>(std::llround(v / cellSize));
+    };
 
-    // 聚类:key → 输出顶点索引。
-    std::map<std::tuple<int, int, int>, int> keyToIdx;
-    std::vector<MeshVertex> clusterRep; // 聚类代表点(平均)
-    std::vector<Vec3> accum;            // double 位置累计
-    std::vector<int> cnt;
+    // 聚类:key → 输出顶点索引;代表点 = key * cellSize(世界格点)。
+    std::map<std::tuple<long long, long long, long long>, int> keyToIdx;
+    std::vector<MeshVertex> clusterRep;
 
     auto clusterOf = [&](const MeshVertex& v) -> int {
-        const int ix = static_cast<int>(std::floor((static_cast<double>(v.px) - o.x) / cellSize));
-        const int iy = static_cast<int>(std::floor((static_cast<double>(v.py) - o.y) / cellSize));
-        const int iz = static_cast<int>(std::floor((static_cast<double>(v.pz) - o.z) / cellSize));
+        const long long ix = gridCoord(v.px);
+        const long long iy = gridCoord(v.py);
+        const long long iz = gridCoord(v.pz);
         const auto key = std::make_tuple(ix, iy, iz);
         auto it = keyToIdx.find(key);
         if (it != keyToIdx.end()) return it->second;
         const int idx = static_cast<int>(clusterRep.size());
         keyToIdx.emplace(key, idx);
-        clusterRep.push_back({});
-        accum.push_back({0.0, 0.0, 0.0});
-        cnt.push_back(0);
+        MeshVertex rep;
+        rep.px = static_cast<float>(static_cast<double>(ix) * cellSize);
+        rep.py = static_cast<float>(static_cast<double>(iy) * cellSize);
+        rep.pz = static_cast<float>(static_cast<double>(iz) * cellSize);
+        clusterRep.push_back(rep);
         return idx;
     };
 
-    // 第一遍:分配聚类并累计位置。
-    for (const MeshVertex& v : mesh.vertices) {
-        const int idx = clusterOf(v);
-        accum[idx] += Vec3{static_cast<double>(v.px), static_cast<double>(v.py),
-                           static_cast<double>(v.pz)};
-        cnt[idx] += 1;
-    }
-    for (std::size_t i = 0; i < clusterRep.size(); ++i) {
-        const double n = static_cast<double>(cnt[i]);
-        clusterRep[i].px = static_cast<float>(accum[i].x / n);
-        clusterRep[i].py = static_cast<float>(accum[i].y / n);
-        clusterRep[i].pz = static_cast<float>(accum[i].z / n);
-    }
+    for (const MeshVertex& v : mesh.vertices) clusterOf(v);
 
     // 第二遍:重建三角形,剔除退化(≥2 顶点同簇),重算法线(平面着色)。
     // 与全分辨率网格一致,按 (位置, 面法线) 去重顶点。

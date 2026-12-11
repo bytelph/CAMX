@@ -185,6 +185,15 @@ private:
                           std::shared_ptr<std::vector<ScrubChangedChunk>> changed,
                           const camx::sim::ToolPose& pose,
                           std::shared_ptr<const camx::sim::TriMesh> toolMesh);
+    // 合并可见 chunk 为显示 TriMesh(全分辨率)。
+    // 不在此做视锥剔除/几何 LOD:两者都依赖「合并那一刻」的相机,而合并网格不会随
+    // 相机变化重建,事后转动/缩放会留下缺块或改变毛坯表面(进而破坏毛坯面/切削面
+    // 的着色判定)。按帧生效的剔除需要 per-chunk AIS 结构。
+    camx::sim::TriMesh mergeForDisplay(
+        const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const;
+    camx::sim::TriMesh mergeForDisplayPtrs(
+        const std::map<camx::sim::ChunkCoord, const camx::sim::ChunkMesh*>& visible) const;
+
     // 回放缓存构造(worker 线程调用):复制基线 Chunk 网格 / 单帧元数据。
     std::shared_ptr<const ScrubBaseline> makeScrubBaseline(
         const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const;

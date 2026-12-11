@@ -70,38 +70,11 @@ std::vector<ToolPose> makeSPoses(int segments) {
     return poses;
 }
 
-// 合并所有非空 chunk 的前台网格为一个 TriMesh(世界坐标,索引平移)。
-TriMesh mergeVisible(const std::map<ChunkCoord, ChunkMesh>& visible) {
+// 把选定的 chunk 网格合并为一个 TriMesh(世界坐标,索引平移)。
+TriMesh mergeChunkList(const std::vector<const ChunkMesh*>& chunks) {
     TriMesh out;
     std::size_t verts = 0, tris = 0;
-    for (const auto& kv : visible) {
-        if (kv.second.empty() || kv.second.indices.size() % 3 != 0) continue;
-        verts += kv.second.vertices.size();
-        tris += kv.second.indices.size() / 3;
-    }
-    out.vertices.reserve(verts);
-    out.triangles.reserve(tris);
-
-    for (const auto& kv : visible) {
-        const ChunkMesh& cm = kv.second;
-        if (cm.empty() || cm.indices.size() % 3 != 0) continue;
-        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
-        for (const MeshVertex& v : cm.vertices)
-            out.vertices.push_back(Vec3{v.px, v.py, v.pz});
-        for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
-            out.triangles.push_back({base + cm.indices[k], base + cm.indices[k + 1],
-                                     base + cm.indices[k + 2]});
-        }
-    }
-    return out;
-}
-
-// 指针版合并:回放时避免复制整张 Chunk 网格表(只引用缓存中的网格)。
-TriMesh mergeVisiblePtrs(const std::map<ChunkCoord, const ChunkMesh*>& visible) {
-    TriMesh out;
-    std::size_t verts = 0, tris = 0;
-    for (const auto& kv : visible) {
-        const ChunkMesh* cm = kv.second;
+    for (const ChunkMesh* cm : chunks) {
         if (!cm || cm->empty() || cm->indices.size() % 3 != 0) continue;
         verts += cm->vertices.size();
         tris += cm->indices.size() / 3;
@@ -109,8 +82,7 @@ TriMesh mergeVisiblePtrs(const std::map<ChunkCoord, const ChunkMesh*>& visible) 
     out.vertices.reserve(verts);
     out.triangles.reserve(tris);
 
-    for (const auto& kv : visible) {
-        const ChunkMesh* cm = kv.second;
+    for (const ChunkMesh* cm : chunks) {
         if (!cm || cm->empty() || cm->indices.size() % 3 != 0) continue;
         const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
         for (const MeshVertex& v : cm->vertices)
@@ -211,6 +183,32 @@ TriMesh makeSweptEnvelope(const ToolProfile& profile, const ToolMesh& tool, doub
 }
 
 } // namespace
+
+camx::sim::TriMesh SimulationController::mergeForDisplay(
+    const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible) const
+{
+    // 只做合并,不做任何依赖相机的筛选/抽稀:
+    //   - 视锥剔除若烘焙进合并网格,相机事后转动/缩放不会重建,会留下永久缺块;
+    //   - 顶点聚类 LOD 会移动毛坯表面(网格吸附可能把顶面 z=40 吸到 50),
+    //     而显示侧按「初始毛坯包围盒」区分毛坯面/切削面,表面一旦偏移,整个顶面
+    //     就会被误判成切削面而整体变色。
+    // 两者都需要按帧生效的实现(per-chunk AIS)或保平面的抽稀,当前先保证正确性。
+    std::vector<const camx::sim::ChunkMesh*> full;
+    full.reserve(visible.size());
+    for (const auto& kv : visible) full.push_back(&kv.second);
+    return mergeChunkList(full);
+}
+
+camx::sim::TriMesh SimulationController::mergeForDisplayPtrs(
+    const std::map<camx::sim::ChunkCoord, const camx::sim::ChunkMesh*>& visible) const
+{
+    std::vector<const camx::sim::ChunkMesh*> full;
+    full.reserve(visible.size());
+    for (const auto& kv : visible) {
+        if (kv.second) full.push_back(kv.second);
+    }
+    return mergeChunkList(full);
+}
 
 SimulationController::SimulationController(QObject* parent) : QObject(parent)
 {
@@ -717,7 +715,7 @@ void SimulationController::applyScrubFrame(int step)
         m_seekTool = frame.toolMesh;
     }
 
-    m_viewport->simulationShowWorkpiece(mergeVisiblePtrs(visible));
+    m_viewport->simulationShowWorkpiece(mergeForDisplayPtrs(visible));
     m_viewport->simulationShowTool(frame.pose);
     updateSweptForStep(n);
     m_scrubAppliedStep = n;
@@ -835,7 +833,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             // 刀具模板只上传一次;之后每段只更新位姿。首帧与毛坯一起显示。
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             // 回放缓存:第 0 帧 = 未加工的毛坯。
@@ -880,7 +878,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
                 postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
                 postToolPose(generation, poses[static_cast<std::size_t>(i) + 1]);
                 postTimelineStep(
                     generation, i + 1,
@@ -903,7 +901,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, std::make_shared<const TriMesh>(tool.mesh));
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -993,7 +991,7 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
         if (!finalOnly) {
             postToolMesh(generation, flatToolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.flatOp.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1053,7 +1051,7 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
                     std::vector<ScrubChangedChunk> changed;
                     rebuildDirty(model, chunks, visible, &changed);
                     postFrame(generation,
-                              std::make_shared<const TriMesh>(mergeVisible(visible)),
+                              std::make_shared<const TriMesh>(mergeForDisplay(visible)),
                               false);
                     postToolPose(generation, op.poses[i + 1]);
                     postTimelineStep(
@@ -1083,7 +1081,7 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, ballToolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.ballOp.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1152,7 +1150,7 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1200,7 +1198,7 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
                 postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1214,7 +1212,7 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1281,7 +1279,7 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1329,7 +1327,7 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
                 postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1343,7 +1341,7 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1424,7 +1422,7 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1472,7 +1470,7 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
                 postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1486,7 +1484,7 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }
@@ -1567,7 +1565,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
         if (!finalOnly) {
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.front());
             postSweptVolume(generation, swept, sweptSteps);
             postTimelineBegin(generation, makeScrubBaseline(visible),
@@ -1615,7 +1613,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
                 std::vector<ScrubChangedChunk> changed;
                 rebuildDirty(model, chunks, visible, &changed);
                 postFrame(generation,
-                          std::make_shared<const TriMesh>(mergeVisible(visible)), false);
+                          std::make_shared<const TriMesh>(mergeForDisplay(visible)), false);
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
                     generation, completed,
@@ -1629,7 +1627,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
             postFrame(generation,
-                      std::make_shared<const TriMesh>(mergeVisible(visible)), true);
+                      std::make_shared<const TriMesh>(mergeForDisplay(visible)), true);
             postToolPose(generation, demo.op.poses.back());
             postSweptVolume(generation, swept, sweptSteps);
         }

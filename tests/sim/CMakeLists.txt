@@ -85,6 +85,11 @@ add_executable(test_sim_mesh_lod
 )
 target_link_libraries(test_sim_mesh_lod PRIVATE camx_sim)
 
+add_executable(test_sim_view_camera
+    test_view_camera.cpp
+)
+target_link_libraries(test_sim_view_camera PRIVATE camx_sim)
+
 add_executable(test_sim_fbo_pool
     test_fbo_pool.cpp
 )
@@ -249,6 +254,7 @@ if(MSVC)
         test_sim_chunk_manager
         test_sim_chunk_renderer
         test_sim_mesh_lod
+        test_sim_view_camera
         test_sim_fbo_pool
         test_sim_sweep_async
         test_sim_sweep_interval_classifier
@@ -300,6 +306,7 @@ add_test(NAME sim.unified_boundary_reconstruction
 add_test(NAME sim.chunk_manager COMMAND test_sim_chunk_manager)
 add_test(NAME sim.chunk_renderer COMMAND test_sim_chunk_renderer)
 add_test(NAME sim.mesh_lod COMMAND test_sim_mesh_lod)
+add_test(NAME sim.view_camera COMMAND test_sim_view_camera)
 add_test(NAME sim.fbo_pool COMMAND test_sim_fbo_pool)
 add_test(NAME sim.sweep_async COMMAND test_sim_sweep_async)
 add_test(NAME sim.sweep_interval_classifier

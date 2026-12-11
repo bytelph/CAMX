@@ -330,6 +330,9 @@ public:
             this->advanceCameraAnimation();
         m_view->Redraw();
 
+        // 发布相机快照(view-projection + 视口像素尺寸),供 LOD / 视锥裁剪使用。
+        this->publishCameraSnapshotToViewport();
+
         // TEMP 诊断：导入模型后截取一帧，用于定位「着色带边」边线虚线问题。
         // camx_fbo_dump.png = OCCT 实际渲染进 FBO 的画面（即 Qt Quick 采样显示的纹理）；
         // camx_occt_dump.png = 同一 GL 上下文下 OCCT 自己的离屏渲染，用于对比二者是否一致。
@@ -357,6 +360,31 @@ public:
     }
 
 private:
+    // 每帧把相机 view-projection / 视口尺寸发布给 GUI 侧(供 LOD / 视锥裁剪)。
+    void publishCameraSnapshotToViewport()
+    {
+        if (m_viewport == nullptr || m_view.IsNull())
+            return;
+        const Handle(Graphic3d_Camera)& camera = m_view->Camera();
+        if (camera.IsNull())
+            return;
+        const Graphic3d_Mat4d& viewMatrix = camera->OrientationMatrix();
+        const Graphic3d_Mat4d& projMatrix = camera->ProjectionMatrix();
+        const Graphic3d_Mat4d vp = projMatrix * viewMatrix;
+
+        camx::sim::ViewCameraSnapshot snap;
+        snap.valid = true;
+        const gp_Pnt eye = camera->Eye();
+        snap.eye[0] = eye.X();
+        snap.eye[1] = eye.Y();
+        snap.eye[2] = eye.Z();
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) snap.vp[r][c] = vp.GetValue(r, c);
+        snap.width = m_size.width();
+        snap.height = m_size.height();
+        m_viewport->publishCameraSnapshot(snap);
+    }
+
     void initOcct()
     {
         Mayo::setFunctionCreateGraphicsDriver(&createQmlGraphicsDriver);
@@ -1559,6 +1587,18 @@ void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh)
 {
     m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
     update();
+}
+
+camx::sim::ViewCameraSnapshot GraphicsViewport::cameraSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(m_cameraMutex);
+    return m_cameraSnapshot;
+}
+
+void GraphicsViewport::publishCameraSnapshot(const camx::sim::ViewCameraSnapshot& snapshot)
+{
+    std::lock_guard<std::mutex> lock(m_cameraMutex);
+    m_cameraSnapshot = snapshot;
 }
 
 void GraphicsViewport::simulationSetToolMesh(const camx::sim::TriMesh& mesh)
