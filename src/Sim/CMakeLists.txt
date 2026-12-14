@@ -9,6 +9,8 @@ add_library(camx_sim STATIC
     Common/mat4.h
     Common/process_cpu_meter.h
     Common/process_cpu_meter.cpp
+    Common/task_pool.h
+    Common/task_pool.cpp
     Dexel/dexel_interval.h
     Dexel/dexel_interval.cpp
     Dexel/dexel_grid.h

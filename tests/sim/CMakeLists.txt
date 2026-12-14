@@ -125,6 +125,11 @@ add_executable(test_sim_process_cpu_meter
 )
 target_link_libraries(test_sim_process_cpu_meter PRIVATE camx_sim)
 
+add_executable(test_sim_task_pool
+    test_task_pool.cpp
+)
+target_link_libraries(test_sim_task_pool PRIVATE camx_sim)
+
 add_executable(test_sim_motion_segment_processor
     test_motion_segment_processor.cpp
 )
@@ -271,6 +276,7 @@ if(MSVC)
         test_sim_sweep_result_validation
         test_sim_changed_region
         test_sim_process_cpu_meter
+        test_sim_task_pool
         test_sim_motion_segment_processor
         test_sim_sweep_axis_xyz
         test_sim_async_chunk_builder
@@ -327,6 +333,7 @@ add_test(NAME sim.sweep_result_validation
          COMMAND test_sim_sweep_result_validation)
 add_test(NAME sim.changed_region COMMAND test_sim_changed_region)
 add_test(NAME sim.process_cpu_meter COMMAND test_sim_process_cpu_meter)
+add_test(NAME sim.task_pool COMMAND test_sim_task_pool)
 add_test(NAME sim.motion_segment_processor COMMAND test_sim_motion_segment_processor)
 add_test(NAME sim.sweep_axis_xyz COMMAND test_sim_sweep_axis_xyz)
 add_test(NAME sim.async_chunk_builder COMMAND test_sim_async_chunk_builder)
