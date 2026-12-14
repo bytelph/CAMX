@@ -8,6 +8,7 @@
 #include "Sim/Sweep/sweep_shaders.h"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,29 @@
 namespace camx::sim {
 
 namespace {
+
+std::uint64_t hashMeshTemplate(const TriMesh& mesh,
+                               const std::vector<std::uint32_t>& idx) {
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](const void* data, std::size_t bytes) {
+        const unsigned char* p = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < bytes; ++i) {
+            h ^= p[i];
+            h *= 1099511628211ull;
+        }
+    };
+    for (const Vec3& v : mesh.vertices) mix(&v, sizeof(Vec3));
+    for (std::uint32_t i : idx) mix(&i, sizeof(i));
+    return h;
+}
+
+struct CtxBatchGuard {
+    WglContext& ctx;
+    bool owned = false;
+    ~CtxBatchGuard() {
+        if (owned) ctx.doneCurrent();
+    }
+};
 
 std::string shaderLog(GlProc& g, GLuint obj, bool isProgram) {
     GLint len = 0;
@@ -99,10 +123,13 @@ struct SweepGpuSampler::Impl {
     GLuint poseSsbo = 0;    // 4.3:mat4 pose[]
     std::size_t templateVertexCount = 0;
     std::size_t templateIndexCount = 0;
+    std::uint64_t templateHash = 0;
+    bool templateReady = false;
+    int batchDepth = 0;
 
     // FBO 池(§6.7)与 PBO 环形缓冲(§6.8)。
     SweepFboPool fboPool;
-    PboRingBuffer pboRing{16}; // 支持多组在飞（每组 3 轴）
+    PboRingBuffer pboRing{48}; // 多组在飞（10 组×3 轴）
 
     // 性能统计(§16.3)。
     SweepGpuStats lastStats;
@@ -214,6 +241,22 @@ SweepGpuStats SweepGpuSampler::stats() const {
     return s;
 }
 
+bool SweepGpuSampler::beginBatch() {
+    if (impl_->batchDepth > 0) {
+        ++impl_->batchDepth;
+        return true;
+    }
+    if (!impl_->available || !impl_->ctx.makeCurrent()) return false;
+    impl_->batchDepth = 1;
+    return true;
+}
+
+void SweepGpuSampler::endBatch() {
+    if (impl_->batchDepth <= 0) return;
+    --impl_->batchDepth;
+    if (impl_->batchDepth == 0) impl_->ctx.doneCurrent();
+}
+
 SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
                                    const Aabb& sweptAabb, const ToolMesh& tool,
                                    const std::vector<ToolPose>& poses,
@@ -246,10 +289,12 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
     }
 
     auto& ctx = impl_->ctx;
-    if (!ctx.makeCurrent()) {
+    const bool ownedContext = impl_->batchDepth == 0;
+    if (ownedContext && !ctx.makeCurrent()) {
         impl_->lastStats.lastError = "makeCurrent failed";
         return async;
     }
+    CtxBatchGuard ctxGuard{ctx, ownedContext};
     auto& g = ctx.gl;
 
     const TriMesh& mesh = tool.mesh;
@@ -274,15 +319,21 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
     }
 
     g.bindVertexArray(impl_->templateVao);
-    g.bindBuffer(GL_ARRAY_BUFFER, impl_->templateVbo);
-    g.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
-                 verts.data(), GL_STREAM_DRAW);
-    g.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, impl_->templateIbo);
-    g.bufferData(GL_ELEMENT_ARRAY_BUFFER,
-                 static_cast<GLsizeiptr>(idx.size() * sizeof(std::uint32_t)), idx.data(),
-                 GL_STREAM_DRAW);
-    impl_->templateVertexCount = nv;
-    impl_->templateIndexCount = idx.size();
+    const std::uint64_t tmplHash = hashMeshTemplate(mesh, idx);
+    if (!impl_->templateReady || tmplHash != impl_->templateHash ||
+        impl_->templateVertexCount != nv || impl_->templateIndexCount != idx.size()) {
+        g.bindBuffer(GL_ARRAY_BUFFER, impl_->templateVbo);
+        g.bufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+                     verts.data(), GL_STREAM_DRAW);
+        g.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, impl_->templateIbo);
+        g.bufferData(GL_ELEMENT_ARRAY_BUFFER,
+                     static_cast<GLsizeiptr>(idx.size() * sizeof(std::uint32_t)), idx.data(),
+                     GL_STREAM_DRAW);
+        impl_->templateVertexCount = nv;
+        impl_->templateIndexCount = idx.size();
+        impl_->templateHash = tmplHash;
+        impl_->templateReady = true;
+    }
 
     // 位姿矩阵:每实例 16 float(列主序)。
     std::vector<float> poseData;
@@ -311,7 +362,6 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
         impl_->lastStats.lastError =
             "FBO incomplete for ROI " + std::to_string(roi.width) + "x" +
             std::to_string(roi.height);
-        ctx.doneCurrent();
         return async;
     }
     g.bindFramebuffer(GL_FRAMEBUFFER, fbo.fbo);
@@ -377,7 +427,6 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
 
     g.bindFramebuffer(GL_FRAMEBUFFER, 0);
     g.bindVertexArray(0);
-    ctx.doneCurrent();
     return async;
 }
 
@@ -387,9 +436,11 @@ bool SweepGpuSampler::complete(SweepAsync& async, std::uint64_t timeoutNanos,
         return false;
     }
     auto& ctx = impl_->ctx;
-    if (!ctx.makeCurrent()) {
+    const bool ownedContext = impl_->batchDepth == 0;
+    if (ownedContext && !ctx.makeCurrent()) {
         return false;
     }
+    CtxBatchGuard ctxGuard{ctx, ownedContext};
     auto& g = ctx.gl;
     const std::size_t npix = static_cast<std::size_t>(async.result.width) * async.result.height;
     std::vector<float> buf(npix * 2);
@@ -402,7 +453,6 @@ bool SweepGpuSampler::complete(SweepAsync& async, std::uint64_t timeoutNanos,
             async.result.rays.assign(npix, DexelIntervals{});
             async.result.warnings.push_back("stale readback discarded");
             async.pboSlot = -1; // 消费掉该 PBO 槽,避免调用方重复 complete
-            ctx.doneCurrent();
             return false;
         }
         async.result.rays.assign(npix, DexelIntervals{});
@@ -429,7 +479,6 @@ bool SweepGpuSampler::complete(SweepAsync& async, std::uint64_t timeoutNanos,
         }
         async.pboSlot = -1; // 已完成,防止重复 complete
     }
-    ctx.doneCurrent();
     return ok;
 }
 

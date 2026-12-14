@@ -189,6 +189,9 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   7. finalOnly 的 CPU 8% 是 GPU 单线程采样阶段摊平的结果，应看 GPU 引擎利用率；
      已并行化位姿展开与掩码并集，并把在飞组提到 5。想让 finalOnly CPU 也高，
      只能接受 `batchPerPreview` 的重复区间重建，或改用较慢的 CPU 并行采样。
+  8. GPU 提交侧：批量上下文、刀具模板缓存、PBO 48 槽/10 组滚动在飞；NC 200 块
+     finalOnly sim 497→400 ms。0.5 mm 大案例实测 GPU 3D 仍约 23–27%，
+     瓶颈是每运动块 3 个小 draw 的 CPU 提交/回读次数，不是 GPU 算力。
 - `SweepMask` 默认预算 256 MB（实心毛坯模型内存太小，2× 模型不够物化掩码）；
   超限回退逐段应用。
 

@@ -91,6 +91,11 @@ public:
     // 性能统计(§16.3)。
     SweepGpuStats stats() const;
 
+    // 批量上下文：窗口内只 makeCurrent 一次，连续 submit/complete 后 endBatch。
+    // 非批量模式 submit/complete 仍各自 makeCurrent/doneCurrent。
+    bool beginBatch();
+    void endBatch();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

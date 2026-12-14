@@ -1212,3 +1212,14 @@ NC 33 mm：
 - `test_sim_gpu_adapter` 可直接运行确认：
   - 本机：`NVIDIA GeForce GT 730/PCIe/SSE2`，OpenGL `4.3.0 NVIDIA 475.14`；
   - 确认没有落到 Oray 虚拟显示或 `Microsoft Basic Render Driver`。
+
+### M. GPU 提交侧三项优化（2026-12-14）
+
+- `SweepGpuSampler` 增加 `beginBatch()/endBatch()`：一个分组窗口只 makeCurrent 一次。
+- 刀具模板 VBO/IBO 按网格内容哈希缓存，不再每次 submit 重传。
+- PBO 槽 16→48，在飞组 5→10，并改为滚动队列（提交新组时完成最老组），避免
+  GPU 在 CPU 回读时排空。
+- NC 200 块 1.0 mm finalOnly：sim 497→400 ms；全量 57/57 通过。
+- 实测 0.5 mm 1500 块 GPU 利用率仍约 23–27%（Copy/Compute≈0），CPU 采样阶段
+  约 7–10%：剩余瓶颈是“每个运动块 3 个小 draw”的 CPU 提交/回读次数，不是
+  GPU 算力；下一步应把多个运动块合并成更大的 draw 或多上下文并行提交。

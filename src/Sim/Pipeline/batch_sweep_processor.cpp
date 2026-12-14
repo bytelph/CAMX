@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <cmath>
 #include <exception>
 #include <limits>
@@ -272,36 +273,38 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 }
             }
 
-            constexpr std::size_t kInFlightGroups = 5;
-            if (allProven)
-            for (std::size_t base = 0; base < jobs.size(); base += kInFlightGroups) {
-                const std::size_t end =
-                    std::min(jobs.size(), base + kInFlightGroups);
-                for (std::size_t ji = base; ji < end; ++ji) {
-                    Job& job = jobs[ji];
-                    if (job.skip) continue;
-                    for (DexelAxis axis : kAllAxes) {
-                        job.async[static_cast<std::size_t>(axis)] = gpuBasic->submit(
-                            axis, model.grid(axis), job.swept, job.op->tool, *job.path,
-                            {static_cast<std::uint64_t>(job.opIndex + 1),
-                             model.version});
-                    }
+            constexpr std::size_t kInFlightGroups = 10;
+            struct GpuBatchGuard {
+                SweepGpuSampler* sampler = nullptr;
+                ~GpuBatchGuard() {
+                    if (sampler != nullptr) sampler->endBatch();
                 }
-                std::array<std::vector<SweepDepthResult>, 3> windowResults;
-                for (std::size_t ji = base; ji < end; ++ji) {
-                    Job& job = jobs[ji];
-                    if (job.skip) {
-                        done += job.segCount;
-                        result.sampledSegments += job.segCount;
-                        result.sampledPoses += job.path->size();
-                        if (!report()) {
-                            result.ok = false;
-                            result.message = "cancelled";
-                            result.afterVersion = model.version;
-                            return result;
-                        }
-                        continue;
+            };
+            if (allProven) {
+                // 整个分组阶段只 makeCurrent 一次；滚动队列保持 kInFlight 组在飞：
+                // 每提交一组就完成最老的一组，GPU 队列不会在 CPU 回读时排空。
+                gpuBasic->beginBatch();
+                GpuBatchGuard ctxGuard{gpuBasic.get()};
+                std::deque<std::size_t> inflight;
+                std::array<std::vector<SweepDepthResult>, 3> pendingMask;
+                std::size_t pendingGroups = 0;
+
+                auto flushMask = [&]() -> bool {
+                    if (pendingGroups == 0) return true;
+                    mask.addBatch(pendingMask, pool);
+                    for (auto& v : pendingMask) v.clear();
+                    pendingGroups = 0;
+                    if (mask.memoryBytes() > maxMaskBytes) {
+                        result.ok = false;
+                        result.message = "sweep mask memory limit exceeded";
+                        result.afterVersion = model.version;
+                        return false;
                     }
+                    return true;
+                };
+
+                auto completeOne = [&](std::size_t ji) -> bool {
+                    Job& job = jobs[ji];
                     for (DexelAxis axis : kAllAxes) {
                         SweepAsync& async = job.async[static_cast<std::size_t>(axis)];
                         if (async.pboSlot < 0 ||
@@ -316,7 +319,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                                 " fbos " + std::to_string(st.fboCreateCount) +
                                 " gpu " + st.lastError;
                             result.afterVersion = model.version;
-                            return result;
+                            return false;
                         }
                         SweepDepthResult r = std::move(async.result);
                         r.triDexelBaseVersion = model.version;
@@ -328,11 +331,12 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                             result.ok = false;
                             result.message = "GPU group validation failed";
                             result.afterVersion = model.version;
-                            return result;
+                            return false;
                         }
-                        windowResults[static_cast<std::size_t>(axis)].push_back(
+                        pendingMask[static_cast<std::size_t>(axis)].push_back(
                             std::move(r));
                     }
+                    ++pendingGroups;
                     done += job.segCount;
                     result.sampledSegments += job.segCount;
                     result.sampledPoses += job.path->size();
@@ -340,17 +344,45 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                         result.ok = false;
                         result.message = "cancelled";
                         result.afterVersion = model.version;
-                        return result;
+                        return false;
+                    }
+                    if (pendingGroups >= 4) return flushMask();
+                    return true;
+                };
+
+                for (std::size_t ji = 0; ji < jobs.size(); ++ji) {
+                    Job& job = jobs[ji];
+                    if (job.skip) {
+                        done += job.segCount;
+                        result.sampledSegments += job.segCount;
+                        result.sampledPoses += job.path->size();
+                        if (!report()) {
+                            result.ok = false;
+                            result.message = "cancelled";
+                            result.afterVersion = model.version;
+                            return result;
+                        }
+                        continue;
+                    }
+                    for (DexelAxis axis : kAllAxes) {
+                        job.async[static_cast<std::size_t>(axis)] = gpuBasic->submit(
+                            axis, model.grid(axis), job.swept, job.op->tool, *job.path,
+                            {static_cast<std::uint64_t>(job.opIndex + 1),
+                             model.version});
+                    }
+                    inflight.push_back(ji);
+                    while (inflight.size() >= kInFlightGroups) {
+                        const std::size_t oldest = inflight.front();
+                        inflight.pop_front();
+                        if (!completeOne(oldest)) return result;
                     }
                 }
-                // 一组窗口的结果按行并行并入掩码，替代逐轴串行 addResult。
-                mask.addBatch(windowResults, pool);
-                if (mask.memoryBytes() > maxMaskBytes) {
-                    result.ok = false;
-                    result.message = "sweep mask memory limit exceeded";
-                    result.afterVersion = model.version;
-                    return result;
+                while (!inflight.empty()) {
+                    const std::size_t oldest = inflight.front();
+                    inflight.pop_front();
+                    if (!completeOne(oldest)) return result;
                 }
+                if (!flushMask()) return result;
             }
             groupSampledAll = allProven;
         }
