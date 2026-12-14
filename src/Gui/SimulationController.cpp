@@ -17,10 +17,12 @@
 #include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Render/stock_display_mesh.h"
+#include "Sim/Sweep/gl_wgl.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
 
+#include <QDebug>
 #include <QTimer>
 
 #include <algorithm>
@@ -482,6 +484,17 @@ void SimulationController::startScenario(Scenario scenario)
 
     m_cancel.store(false);
     m_running = true;
+    {
+        const camx::sim::GpuAdapterInfo gpu = camx::sim::queryGpuAdapterInfo();
+        if (gpu.available) {
+            qInfo().noquote() << "CAMX GPU adapter:" << QString::fromStdString(gpu.renderer)
+                              << "| vendor:" << QString::fromStdString(gpu.vendor)
+                              << "| version:" << QString::fromStdString(gpu.version);
+        } else {
+            qInfo().noquote() << "CAMX GPU adapter unavailable:"
+                              << QString::fromStdString(gpu.error);
+        }
+    }
     m_currentStep = 0;
     m_progress = 0.0;
     switch (scenario) {

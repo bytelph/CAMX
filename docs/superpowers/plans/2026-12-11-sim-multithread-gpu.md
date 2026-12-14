@@ -1204,3 +1204,11 @@ NC 33 mm：
   - 5 轴姿态变化未证明时自动回退逐段多区间 CPU/连续路径，不会把空隙连起来；
   - 内层 per-op 分组分支同样门控。
 - 新增 `test_sim_adaptive_interpolation`；全量 56/56 通过。
+
+### L. GPU 适配器诊断（2026-12-14）
+
+- 新增 `queryGpuAdapterInfo()`（`Sim/Sweep/gl_wgl.*`），打印 WGL 上下文实际
+  `GL_VENDOR/GL_RENDERER/GL_VERSION`；GUI 启动仿真时 `qInfo` 输出。
+- `test_sim_gpu_adapter` 可直接运行确认：
+  - 本机：`NVIDIA GeForce GT 730/PCIe/SSE2`，OpenGL `4.3.0 NVIDIA 475.14`；
+  - 确认没有落到 Oray 虚拟显示或 `Microsoft Basic Render Driver`。

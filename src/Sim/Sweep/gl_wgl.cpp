@@ -229,4 +229,27 @@ bool WglContext::makeCurrent() {
 
 void WglContext::doneCurrent() { wglMakeCurrent(nullptr, nullptr); }
 
+GpuAdapterInfo queryGpuAdapterInfo() {
+    GpuAdapterInfo info;
+    WglContext ctx;
+    if (!ctx.valid()) {
+        info.error = ctx.error();
+        return info;
+    }
+    if (!ctx.makeCurrent()) {
+        info.error = ctx.error();
+        return info;
+    }
+    const auto str = [](GLenum name) -> std::string {
+        const GLubyte* p = glGetString(name);
+        return p == nullptr ? std::string() : std::string(reinterpret_cast<const char*>(p));
+    };
+    info.vendor = str(GL_VENDOR);
+    info.renderer = str(GL_RENDERER);
+    info.version = str(GL_VERSION);
+    ctx.doneCurrent();
+    info.available = true;
+    return info;
+}
+
 } // namespace camx::sim

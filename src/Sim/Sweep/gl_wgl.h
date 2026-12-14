@@ -274,4 +274,14 @@ private:
     std::string error_;
 };
 
+// 查询独立 WGL 上下文实际落到的 OpenGL 适配器（诊断用）。
+struct GpuAdapterInfo {
+    bool available = false;
+    std::string error;
+    std::string vendor;
+    std::string renderer;
+    std::string version;
+};
+GpuAdapterInfo queryGpuAdapterInfo();
+
 } // namespace camx::sim
