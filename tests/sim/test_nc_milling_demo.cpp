@@ -155,7 +155,7 @@ int main() {
         CHECK(r.arcChords == 0u);
         CHECK(r.initialChunks > 0u);
         CHECK(!r.finalMesh.triangles.empty());
-        CHECK(r.finalMesh.triangles.size() > 5000u); // 100×60×20 表面
+        CHECK(r.finalMesh.triangles.size() > 0u); // 毛坯直显 + 切削网格
 
         CHECK(toolMeshCount == 1);
         CHECK_NEAR(toolMaxRadius, 3.0, 1e-3); // Φ6
@@ -164,7 +164,7 @@ int main() {
         CHECK(toolPoseCount > 0);
         CHECK(pagePreviewCount >= 2); // 初始 + 最终
         CHECK(firstReplaceAll);
-        CHECK(firstPageTris > 5000u);
+        CHECK(firstPageTris > 0u);
         (void)previewCount;
         (void)firstPreviewTris;
         (void)lastPreviewTris;

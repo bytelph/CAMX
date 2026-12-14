@@ -1150,3 +1150,10 @@ NC 33 mm：
   只计进度、不提交 GPU、不并入掩码；
 - `SweepGpuStats` 增加 `lastError`，批量失败消息带 job/axis/slot/FBO/GPU 原因；
 - 新增回归测试：完全在毛坯外的 operation 返回 `ok` 且不改模型。
+
+### G. NC 实测案例首帧优化（2026-12-14）
+
+- `runNcMillingJob` 初始显示改用 `buildStockChunkMeshes(stl.mesh, stockAabb.min, chunkSize)`，
+  不再对全部毛坯表面做 Dexel Chunk 重建。
+- 200 块 1.0 mm 实测首帧预览从 6,051,400 三角降到 18,236（毛坯直显），
+  切削 dirty Chunk 仍按需重建；`test_sim_nc_milling_demo` 39 checks 0 failures。

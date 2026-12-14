@@ -7,6 +7,7 @@
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Common/task_pool.h"
 #include "Sim/Pipeline/batch_sweep_processor.h"
+#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/NC/nc_program.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Stock/mesh_stock.h"
@@ -161,14 +162,11 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
 
         ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1},
                             GeometryTolerance{});
-        const std::vector<ChunkCoord> surface =
-            collectStockSurfaceChunks(model, stockAabb.min, job.chunkSize);
-        summary.initialChunks = surface.size();
-        chunks.markDirtyCoords(surface, model.version);
-
-        std::map<ChunkCoord, ChunkMesh> visible;
-        status(callbacks, "重建毛坯表面…");
-        rebuildDirtyParallel(model, chunks, visible);
+        // 未切削区域直接用毛坯 STL 直显，避免 0.5 mm 大工件首帧重建数千个 Chunk。
+        std::map<ChunkCoord, ChunkMesh> visible =
+            buildStockChunkMeshes(stl.mesh, stockAabb.min, job.chunkSize);
+        summary.initialChunks = visible.size();
+        status(callbacks, "生成毛坯显示网格…");
         ChunkPageBuilder pageBuilder;
         pageBuilder.reset(stockAabb);
         if (callbacks.onPreviewPages) {
