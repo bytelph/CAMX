@@ -963,7 +963,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             bopts.tryWholePath = false;
             bopts.continuous = true;
             bopts.useGpu = false;
-            bopts.sampleBatchSegments = 64;
+            bopts.sampleBatchSegments = 256;
             bopts.progress = [this, generation](int done, int total) {
                 postProgress(generation, done, total);
                 return !m_cancel.load();

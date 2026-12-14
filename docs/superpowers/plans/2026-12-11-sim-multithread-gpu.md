@@ -41,11 +41,11 @@
 
 | 模式 | 指标 | 实测（2026-12-14） |
 |---|---|---|
-| FinalOnly S 0.5 mm | ≤1300 ms | 约 1095 ms，CPU 0.82 |
-| FinalOnly S 1.0 mm | ≤700 ms | 520 ms，CPU 0.75 |
-| Animated S 0.5 mm | ≤1800 ms | 286 ms，CPU 0.55 |
-| Animated S 1.0 mm | ≤450 ms | 139 ms，CPU 0.44 |
-| NC 200 块，FinalOnly | ≤1600 ms | 2646 ms；33 mm 回退逐块 GPU |
+| FinalOnly S 0.5 mm | ≤1300 ms | 约 1059 ms，CPU 0.85 |
+| FinalOnly S 1.0 mm | ≤700 ms | 494 ms，CPU 0.78 |
+| Animated S 0.5 mm | ≤1800 ms | 281 ms，CPU 0.53 |
+| Animated S 1.0 mm | ≤450 ms | 142 ms，CPU 0.39 |
+| NC 200 块，FinalOnly | ≤1600 ms | 2839 ms；33 mm 回退逐块 GPU |
 | 稳态 CPU 利用率 | FinalOnly ≥0.75；Animated 目标 0.85–0.92 | FinalOnly 0.75–0.82；Animated 0.55/0.44，0.90 目标未达 |
 | 峰值内存 | ≤1.10× 基线；SweepMask 默认 256 MB 地板 | 掩码超限回退 |
 

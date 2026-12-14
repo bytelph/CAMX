@@ -177,7 +177,7 @@ void run(double step, int maxWorkers, bool finalOnly) {
         bopts.tryWholePath = false;
         bopts.continuous = true;
         bopts.useGpu = false;
-        bopts.sampleBatchSegments = 32;
+        bopts.sampleBatchSegments = 256;
         BatchSweepProcessor batch(GeometryTolerance{}, bopts);
         const BatchSweepResult br =
             batch.apply(model, {op}, pool, &chunks);

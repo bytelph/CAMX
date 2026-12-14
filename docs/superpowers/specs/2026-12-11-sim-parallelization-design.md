@@ -167,8 +167,8 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   - FinalOnlyBatch（逐段并集路径）与逐段串行最终三网格在 0.1 mm（子 Dexel）内一致；
   - 整条扫掠体快路径只接受闭合网格；开放顶部的 S 件回退逐段并集。
 - 实测（本机 i7-12700KF / 20 逻辑核）：
-  - FinalOnly S 0.5 mm：约 1095 ms，CPU 0.82（插值展开后目标 ≤1300 ms，达标）；
-  - FinalOnly S 1.0 mm：520 ms，CPU 0.75（目标 700 ms，达标）；
+  - FinalOnly S 0.5 mm：约 1059 ms，CPU 0.85（插值展开后目标 ≤1300 ms，达标）；
+  - FinalOnly S 1.0 mm：494 ms，CPU 0.78（目标 700 ms，达标）；
   - Animated S 0.5 mm：286 ms（基线 3346 ms）；S 1.0 mm：139 ms（基线 1253 ms）；
     CPU 利用率 0.55/0.44（并行预构建 swept-volume 后从 0.20/0.15 提升），仍未达 0.85；
   - NC 200 块 FinalOnly：33 mm 刀具 CPU 离散批量 20 块耗时 512 s，已回退逐块 GPU
