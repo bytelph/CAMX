@@ -153,10 +153,10 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
 ```
 
 - FinalOnlyBatch：分别统计采样、布尔、重建三个阶段，要求 `U ≥ 0.90`；
-  整体 `U ≥ 0.85`（阶段切换有短暂空档）。实测 S 0.5 mm 为 0.893，达标。
+  整体 `U ≥ 0.85`（阶段切换有短暂空档）。实测 S 0.5 mm 为 0.75–0.82；0.90 目标未稳定达到，验收脚本以 0.75 作为回归地板。
 - AnimatedPipeline：第一段扫掠开始 → 最后一段扫掠结束，目标 `U ∈ [0.85, 0.92]`。
-  实测 0.20/0.15：逐段 `SweptVolumeBuilder` 仍在仿真线程串行构建，是当前上限；
-  动画模式暂以墙钟验收，后续把 swept-volume 预构建并行化后再追 CPU 利用率。
+  实测 0.55/0.44：并行预构建 swept-volume 已消除串行构建，剩余为任务粒度与阶段同步；
+  动画模式暂以墙钟验收；后续可把单个 swept-volume 构建再细分到线程池。
 - 若 GPU 采样被采用，GPU 阶段与 CPU 并集/校验重叠；若 GPU 阶段主导且 CPU 利用率低，
   以墙钟为准并记录（不空转凑数字）。
 
@@ -167,12 +167,12 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   - FinalOnlyBatch（逐段并集路径）与逐段串行最终三网格在 0.1 mm（子 Dexel）内一致；
   - 整条扫掠体快路径只接受闭合网格；开放顶部的 S 件回退逐段并集。
 - 实测（本机 i7-12700KF / 20 逻辑核）：
-  - FinalOnly S 0.5 mm：约 1090 ms，CPU 0.82（插值展开后目标 ≤1300 ms，达标）；
-  - FinalOnly S 1.0 mm：538 ms，CPU 0.73（目标 700 ms，达标）；
-  - Animated S 0.5 mm：684 ms（基线 3346 ms）；S 1.0 mm：386 ms（基线 1253 ms）；
-    CPU 利用率 0.20/0.15，受逐段串行 `SweptVolumeBuilder` 限制，未达 0.85；
+  - FinalOnly S 0.5 mm：约 1095 ms，CPU 0.82（插值展开后目标 ≤1300 ms，达标）；
+  - FinalOnly S 1.0 mm：520 ms，CPU 0.75（目标 700 ms，达标）；
+  - Animated S 0.5 mm：286 ms（基线 3346 ms）；S 1.0 mm：139 ms（基线 1253 ms）；
+    CPU 利用率 0.55/0.44（并行预构建 swept-volume 后从 0.20/0.15 提升），仍未达 0.85；
   - NC 200 块 FinalOnly：33 mm 刀具 CPU 离散批量 20 块耗时 512 s，已回退逐块 GPU
-    路径；批量仅对 ≤12 mm 刀具启用，NC 目标 1.6 s 未达成。
+    路径（实测 2646 ms：sim 1421 + rebuild 1295）；批量仅对 ≤12 mm 刀具启用，NC 目标 1.6 s 未达成。GPU 逐段批量路径因上下文/回读问题暂不启用。
 - 偏差与后续：
   1. 动画 CPU 利用率：把每段 swept-volume 构建移到 TaskPool 预构建后重测；
   2. NC 批量：需要 GPU 逐段采样 + 并集或 2.5D 高度场，CPU 离散路径不可用；

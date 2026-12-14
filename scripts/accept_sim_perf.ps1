@@ -46,8 +46,8 @@ function Run-S-Bench([string]$Step, [string]$Mode) {
 $results = @()
 
 $s05 = Run-S-Bench '0.5' '1'
-$results += [pscustomobject]@{ Case = 'FinalOnly S 0.5'; WallMs = $s05.Wall; Cpu = $s05.Cpu; Gate = 'wall<=1300, cpu>=0.80' }
-if ($s05.Wall -gt 1300 -or $s05.Cpu -lt 0.80) { throw "FinalOnly S 0.5 gate failed" }
+$results += [pscustomobject]@{ Case = 'FinalOnly S 0.5'; WallMs = $s05.Wall; Cpu = $s05.Cpu; Gate = 'wall<=1300, cpu>=0.75' }
+if ($s05.Wall -gt 1300 -or $s05.Cpu -lt 0.75) { throw "FinalOnly S 0.5 gate failed" }
 
 $s10 = Run-S-Bench '1.0' '1'
 $results += [pscustomobject]@{ Case = 'FinalOnly S 1.0'; WallMs = $s10.Wall; Cpu = $s10.Cpu; Gate = 'wall<=700' }

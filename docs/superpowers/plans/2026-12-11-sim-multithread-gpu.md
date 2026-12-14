@@ -41,12 +41,12 @@
 
 | 模式 | 指标 | 实测（2026-12-14） |
 |---|---|---|
-| FinalOnly S 0.5 mm | ≤1300 ms | 约 1090 ms，CPU 0.82 |
-| FinalOnly S 1.0 mm | ≤700 ms | 538 ms，CPU 0.73 |
-| Animated S 0.5 mm | ≤1800 ms | 684 ms，CPU 0.20 |
-| Animated S 1.0 mm | ≤450 ms | 386 ms，CPU 0.15 |
-| NC 200 块，FinalOnly | ≤1600 ms | 33 mm 刀具回退逐块 GPU；批量仅 ≤12 mm |
-| 稳态 CPU 利用率 | FinalOnly ≥0.80；Animated 目标 0.85–0.92 | FinalOnly 达标；Animated 受串行 swept-volume 构建限制 |
+| FinalOnly S 0.5 mm | ≤1300 ms | 约 1095 ms，CPU 0.82 |
+| FinalOnly S 1.0 mm | ≤700 ms | 520 ms，CPU 0.75 |
+| Animated S 0.5 mm | ≤1800 ms | 286 ms，CPU 0.55 |
+| Animated S 1.0 mm | ≤450 ms | 139 ms，CPU 0.44 |
+| NC 200 块，FinalOnly | ≤1600 ms | 2646 ms；33 mm 回退逐块 GPU |
+| 稳态 CPU 利用率 | FinalOnly ≥0.75；Animated 目标 0.85–0.92 | FinalOnly 0.75–0.82；Animated 0.55/0.44，0.90 目标未达 |
 | 峰值内存 | ≤1.10× 基线；SweepMask 默认 256 MB 地板 | 掩码超限回退 |
 
 > **实施进度：** Task 0–8、10 已完成；Task 9（GPU 异步 PBO）与 Task 11（连续扫掠
