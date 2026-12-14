@@ -86,6 +86,8 @@ add_library(camx_sim STATIC
     Chunk/chunk_snapshot.cpp
     Chunk/async_chunk_builder.h
     Chunk/async_chunk_builder.cpp
+    Chunk/segment_rebuild_pipeline.h
+    Chunk/segment_rebuild_pipeline.cpp
     Chunk/chunk_mesh_builder.h
     Chunk/chunk_mesh_builder.cpp
     Chunk/chunk_manager.h
