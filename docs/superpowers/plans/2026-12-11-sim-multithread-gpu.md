@@ -1157,3 +1157,13 @@ NC 33 mm：
   不再对全部毛坯表面做 Dexel Chunk 重建。
 - 200 块 1.0 mm 实测首帧预览从 6,051,400 三角降到 18,236（毛坯直显），
   切削 dirty Chunk 仍按需重建；`test_sim_nc_milling_demo` 39 checks 0 failures。
+
+### H. batchPerPreview 接入（2026-12-14）
+
+- `runNcMillingJob` 新增 `batchPerPreview` 分支：每个 10% 预览区间内，按 32 个
+  运动块子批调用 `BatchSweepProcessor`（大刀具 GPU 分组异步采样），预览点并行重建
+  dirty Chunk，再走分页预览。
+- GUI 的实测案例默认 `batchPerPreview=true`（`finalOnlyBatch` 优先）。
+- 200 块 1.0 mm 基准（10% 预览）：CPU 利用率从 0.375 提升到 0.646；
+  sim 1026 ms，rebuild 5989 ms（基准每次预览合并整网格，GUI 只合并变化页，更低）。
+- 新增测试：`batchPerPreview` 最终槽底 z=18，预览次数 ≥2；43 checks 通过。

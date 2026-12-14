@@ -314,6 +314,119 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             return callbacks.onPreview(p, mesh);
         };
 
+        if (job.batchPerPreview) {
+            // 每个预览区间内按 32 个运动块子批提交 GPU 分组异步采样；
+            // 预览点再并行重建 dirty Chunk。CPU 的并集/布尔/重建与 GPU 重叠。
+            TaskPool pool(std::max(1u, std::thread::hardware_concurrency() - 1), 64);
+            BatchSweepOptions bopts;
+            bopts.tryWholePath = false;
+            bopts.continuous = false;
+            bopts.useGpu = job.toolDiameter > 12.0;
+            bopts.gpuGroupSampling = job.toolDiameter > 12.0;
+            bopts.interpolation.maxLinearStep =
+                std::clamp(job.dexelStep, 0.25, 1.0);
+            bopts.interpolation.maxAngularStep = 0.05;
+            bopts.sampleBatchSegments = 64;
+            BatchSweepProcessor batch(GeometryTolerance{}, bopts);
+
+            auto appendOps = [&](const NcMove& move,
+                                 std::vector<BatchOperation>& out) -> std::size_t {
+                if (move.kind == NcMoveKind::Arc) {
+                    const std::vector<Vec3> pts = flattenArc(move, flatten);
+                    for (std::size_t k = 0; k + 1 < pts.size(); ++k) {
+                        out.push_back(BatchOperation{
+                            profile, tool,
+                            {makeToolPose(pts[k], toolAxis),
+                             makeToolPose(pts[k + 1], toolAxis)}});
+                    }
+                    return pts.size() > 1 ? pts.size() - 1 : 0;
+                }
+                out.push_back(BatchOperation{
+                    profile, tool,
+                    {makeToolPose(move.start, toolAxis),
+                     makeToolPose(move.end, toolAxis)}});
+                return 1;
+            };
+
+            std::size_t processed = 0;
+            std::size_t applied = 0;
+            std::size_t chords = 0;
+            double simSeconds = 0.0;
+            double rebuildSeconds = 0.0;
+            double nextPreviewPercent = previewStep;
+            std::vector<BatchOperation> ops;
+            constexpr std::size_t kMovesPerBatch = 32;
+
+            auto applyOps = [&]() -> bool {
+                if (ops.empty()) return true;
+                const Clock::time_point t0 = Clock::now();
+                const BatchSweepResult br = batch.apply(model, ops, pool, &chunks);
+                simSeconds += secondsSince(t0);
+                ops.clear();
+                if (!br.ok) {
+                    summary.message = br.message;
+                    return false;
+                }
+                return true;
+            };
+
+            for (std::size_t mi = 0; mi < totalBlocks; ++mi) {
+                if (callbacks.cancelled && callbacks.cancelled()) {
+                    summary.cancelled = true;
+                    return summary;
+                }
+                const NcMove& move = program.moves[mi];
+                const bool rapidAboveStock =
+                    move.kind == NcMoveKind::Rapid &&
+                    std::min(move.start.z, move.end.z) > stockTop + 1e-9;
+                if (rapidAboveStock ||
+                    (!job.includeRapids && move.kind == NcMoveKind::Rapid)) {
+                    ++summary.skippedRapids;
+                } else {
+                    chords += appendOps(move, ops);
+                    ++applied;
+                }
+                processed = mi + 1;
+                const int percent = static_cast<int>(
+                    100.0 * static_cast<double>(processed) /
+                    static_cast<double>(totalBlocks));
+                if (callbacks.onProgress)
+                    callbacks.onProgress({processed, totalBlocks, percent});
+                if (callbacks.onToolPose) callbacks.onToolPose(makeToolPose(move.end, toolAxis));
+
+                const bool previewDue =
+                    (processed < totalBlocks && percent >= nextPreviewPercent) ||
+                    processed == totalBlocks;
+                if (ops.size() >= kMovesPerBatch && !previewDue) {
+                    if (!applyOps()) return summary;
+                }
+                if (previewDue) {
+                    if (!applyOps()) return summary;
+                    const Clock::time_point tRebuild = Clock::now();
+                    rebuildDirtyParallel(model, chunks, visible);
+                    rebuildSeconds += secondsSince(tRebuild);
+                    if (!emitPreview({processed, totalBlocks, percent}, false)) {
+                        summary.cancelled = true;
+                        return summary;
+                    }
+                    while (nextPreviewPercent <= static_cast<double>(percent))
+                        nextPreviewPercent += previewStep;
+                }
+            }
+
+            summary.simulationSeconds = simSeconds;
+            summary.rebuildSeconds = rebuildSeconds;
+            summary.totalBlocks = totalBlocks;
+            summary.processedBlocks = processed;
+            summary.appliedMoves = applied;
+            summary.arcChords = chords;
+            summary.finalChunks = visible.size();
+            if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
+            if (job.retainStock) summary.stock = std::move(model);
+            summary.ok = true;
+            return summary;
+        }
+
         std::size_t processed = 0;
         std::uint64_t segmentId = 0;
         double rebuildSeconds = 0.0;

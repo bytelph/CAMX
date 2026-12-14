@@ -1914,7 +1914,7 @@ void SimulationController::runWorkerMoldInsertNc(std::uint64_t generation,
         job.maxNcLines = 6000; // 用户指定:只取 NC 前 6000 行
         job.previewPercentStep = 10.0;
         job.finalOnlyBatch = finalOnly;
-        job.batchPerPreview = false;
+        job.batchPerPreview = true;
         job.retainStock = false;
         job.retainFinalMesh = false;
 

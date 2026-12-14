@@ -201,6 +201,25 @@ int main() {
         CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 10.0), 20.0, 1e-9);
     }
 
+    // ---- 1c. batchPerPreview：每预览区间批量切削 ----
+    {
+        NcMillingJob job = smallJob(ncPath, stlPath);
+        job.batchPerPreview = true;
+        job.previewPercentStep = 10.0;
+        int previews = 0;
+        NcMillingCallbacks cb;
+        cb.onPreviewPages = [&](const NcMillingProgress&, const ChunkPageBatch&) {
+            ++previews;
+            return true;
+        };
+        cb.cancelled = [] { return false; };
+        const NcMillingSummary r = runNcMillingJob(job, cb);
+        CHECK(r.ok);
+        CHECK(previews >= 2);
+        CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 30.0), 18.0, 0.1);
+        CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 10.0), 20.0, 1e-9);
+    }
+
     // ---- 2. 取消：第一块进度后停止，不再做最终重建 ----
     {
         NcMillingJob job = smallJob(ncPath, stlPath);
