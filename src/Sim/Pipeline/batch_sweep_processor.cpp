@@ -180,12 +180,18 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 ? opts_.maxMaskBytes
                 : std::max<std::size_t>(modelBytes * 2, std::size_t{256} << 20);
 
-        std::vector<std::vector<ToolPose>> paths;
-        paths.reserve(ops.size());
+        // 位姿展开是纯 CPU、按 operation 独立；大 NC 案例可并行，避免采样阶段
+        // 只有一个线程做插值。
+        std::vector<std::vector<ToolPose>> paths(ops.size());
+        pool.parallelFor(0, static_cast<int>(ops.size()), [&](int b, int e) {
+            for (int i = b; i < e; ++i)
+                paths[static_cast<std::size_t>(i)] =
+                    expandPoses(ops[static_cast<std::size_t>(i)].poses,
+                                opts_.interpolation);
+        });
         std::size_t totalSegments = 0;
-        for (const BatchOperation& op : ops) {
-            paths.push_back(expandPoses(op.poses, opts_.interpolation));
-            if (paths.back().size() >= 2) totalSegments += paths.back().size() - 1;
+        for (const auto& p : paths) {
+            if (p.size() >= 2) totalSegments += p.size() - 1;
         }
         std::size_t done = 0;
 
@@ -249,7 +255,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 jobs.push_back(j);
             }
 
-            constexpr std::size_t kInFlightGroups = 3;
+            constexpr std::size_t kInFlightGroups = 5;
             for (std::size_t base = 0; base < jobs.size(); base += kInFlightGroups) {
                 const std::size_t end =
                     std::min(jobs.size(), base + kInFlightGroups);
@@ -263,6 +269,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                              model.version});
                     }
                 }
+                std::array<std::vector<SweepDepthResult>, 3> windowResults;
                 for (std::size_t ji = base; ji < end; ++ji) {
                     Job& job = jobs[ji];
                     if (job.skip) {
@@ -305,23 +312,26 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                             result.afterVersion = model.version;
                             return result;
                         }
-                        mask.addResult(r);
+                        windowResults[static_cast<std::size_t>(axis)].push_back(
+                            std::move(r));
                     }
                     done += job.segCount;
                     result.sampledSegments += job.segCount;
                     result.sampledPoses += job.path->size();
-                    if (mask.memoryBytes() > maxMaskBytes) {
-                        result.ok = false;
-                        result.message = "sweep mask memory limit exceeded";
-                        result.afterVersion = model.version;
-                        return result;
-                    }
                     if (!report()) {
                         result.ok = false;
                         result.message = "cancelled";
                         result.afterVersion = model.version;
                         return result;
                     }
+                }
+                // 一组窗口的结果按行并行并入掩码，替代逐轴串行 addResult。
+                mask.addBatch(windowResults, pool);
+                if (mask.memoryBytes() > maxMaskBytes) {
+                    result.ok = false;
+                    result.message = "sweep mask memory limit exceeded";
+                    result.afterVersion = model.version;
+                    return result;
                 }
             }
             groupSampledAll = true;

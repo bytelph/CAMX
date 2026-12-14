@@ -178,10 +178,13 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   2. NC 已从“逐子段 GPU 同步采样”改为“按操作组实例化 + PBO 多组在飞”，
      sim 从 1410→844 ms；仍未达 1.6 s，瓶颈转为最终 dirty Chunk 重建（1144 ms）。
   3. Task 9 已完成：基础采样器与修正采样器均支持 PBO + fence 的 submit/complete；
-     NC 使用基础采样器 3 组在飞。Task 11（连续扫掠 GPU 光栅化）未实施，默认关闭。
+     NC 使用基础采样器 **5 组在飞**。Task 11（连续扫掠 GPU 光栅化）未实施，默认关闭。
   4. NC 首帧改用毛坯 STL 直显（200 块首帧 6,051,400→18,236 三角）；
      动画模式默认 `batchPerPreview=true`，每 10% 区间批量采样/并行重建，
      200 块基准 CPU 0.375→0.646；GUI 分页预览比基准合并整网格更省。
+  5. finalOnly 的 CPU 8% 是 GPU 单线程采样阶段摊平的结果，应看 GPU 引擎利用率；
+     已并行化位姿展开与掩码并集，并把在飞组提到 5。想让 finalOnly CPU 也高，
+     只能接受 `batchPerPreview` 的重复区间重建，或改用较慢的 CPU 并行采样。
 - `SweepMask` 默认预算 256 MB（实心毛坯模型内存太小，2× 模型不够物化掩码）；
   超限回退逐段应用。
 

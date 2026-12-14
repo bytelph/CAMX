@@ -1167,3 +1167,15 @@ NC 33 mm：
 - 200 块 1.0 mm 基准（10% 预览）：CPU 利用率从 0.375 提升到 0.646；
   sim 1026 ms，rebuild 5989 ms（基准每次预览合并整网格，GUI 只合并变化页，更低）。
 - 新增测试：`batchPerPreview` 最终槽底 z=18，预览次数 ≥2；43 checks 通过。
+
+### I. finalOnly CPU 利用率说明（2026-12-14）
+
+- 只看结果时，NC 的 GPU 分组采样由**一个线程**负责提交/回读；CPU 其余核没有
+  可并行工作，因此任务管理器只有 8% 左右。此时应看 **GPU 引擎利用率**：
+  GPU 忙则 CPU 低是合理的 GPU-bound，不是 bug。
+- 已做的 CPU 侧优化：位姿展开并行（TaskPool）、每窗口掩码并集按行并行
+  `SweepMask::addBatch`、GPU 在飞组 3→5（15 个 PBO 槽）。
+- 200 块 1.0 mm finalOnly：sim 从 915→828 ms；CPU 仍约 0.45局（基准），
+  大型 GUI 的 8% 是长 GPU 阶段摊平后的结果。
+- 如果希望 finalOnly 也把 CPU 拉高，只能用 `batchPerPreview` 的区间重建
+  （会增加重复重建工作量），或改用 CPU 并行采样（大刀具会慢很多）。
