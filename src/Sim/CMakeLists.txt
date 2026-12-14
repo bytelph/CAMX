@@ -97,6 +97,8 @@ add_library(camx_sim STATIC
     Render/chunk_renderer.cpp
     Render/mesh_lod.h
     Render/mesh_lod.cpp
+    Render/chunk_page_builder.h
+    Render/chunk_page_builder.cpp
     Render/view_camera.h
     Pipeline/motion_segment_types.h
     Pipeline/motion_segment_processor.h
