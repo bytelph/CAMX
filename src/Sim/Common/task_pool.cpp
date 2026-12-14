@@ -18,12 +18,14 @@ struct ParallelJob {
 
 } // namespace
 
-TaskPool::TaskPool(unsigned workerCount, std::size_t maxLowPending)
+TaskPool::TaskPool(unsigned workerCount, std::size_t maxLowPending,
+                   unsigned highReserve)
     : workerCount_(std::max(1u, workerCount)),
-      maxLowPending_(std::max<std::size_t>(1, maxLowPending)) {
+      maxLowPending_(std::max<std::size_t>(1, maxLowPending)),
+      highReserve_(std::min(highReserve, workerCount_ > 0 ? workerCount_ - 1 : 0)) {
     workers_.reserve(workerCount_);
     for (unsigned i = 0; i < workerCount_; ++i)
-        workers_.emplace_back([this] { workerLoop(); });
+        workers_.emplace_back([this, i] { workerLoop(i); });
 }
 
 TaskPool::~TaskPool() { stop(); }
@@ -131,16 +133,18 @@ void TaskPool::stop() {
     workers_.clear();
 }
 
-void TaskPool::workerLoop() {
+void TaskPool::workerLoop(unsigned index) {
+    const bool mayTakeLow = index >= highReserve_;
     for (;;) {
         std::function<void()> task;
         bool isLow = false;
         {
             std::unique_lock<std::mutex> lock(mu_);
-            cvWork_.wait(lock, [this] {
-                return stopping_.load() || !high_.empty() || !low_.empty();
+            cvWork_.wait(lock, [this, mayTakeLow] {
+                return stopping_.load() || !high_.empty() ||
+                       (mayTakeLow && !low_.empty());
             });
-            if (high_.empty() && low_.empty()) {
+            if (high_.empty() && (!mayTakeLow || low_.empty())) {
                 if (stopping_.load()) return;
                 continue;
             }

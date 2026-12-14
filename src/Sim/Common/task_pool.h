@@ -19,8 +19,9 @@ namespace camx::sim {
 
 class TaskPool {
 public:
+    // highReserve: 前 N 个 worker 只取 High 任务，保证扫掠/布尔不被 Low 重建占满。
     explicit TaskPool(unsigned workerCount = std::thread::hardware_concurrency(),
-                      std::size_t maxLowPending = 64);
+                      std::size_t maxLowPending = 64, unsigned highReserve = 0);
     ~TaskPool();
 
     TaskPool(const TaskPool&) = delete;
@@ -42,11 +43,12 @@ public:
     void stop();
 
 private:
-    void workerLoop();
+    void workerLoop(unsigned index);
     void enqueueHigh(std::function<void()> fn);
 
     unsigned workerCount_ = 1;
     std::size_t maxLowPending_ = 64;
+    unsigned highReserve_ = 0;
 
     mutable std::mutex mu_;
     std::condition_variable cvWork_;

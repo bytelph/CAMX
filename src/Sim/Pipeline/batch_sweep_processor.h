@@ -35,6 +35,9 @@ struct BatchSweepOptions {
     bool tryWholePath = false; // 整条扫掠体快路径；默认关闭，基准通过后启用
     std::size_t maxWholePathTriangleTests = 50000000;
     bool useGpu = false; // 仅单区间时启用（Task 9/11）
+    // true: 一个 operation 的所有 poses 作为一次 GPU 实例化采样（NC 大刀具）。
+    // false: 逐相邻位姿对采样（连续 S 件 / 小刀具离散回退）。
+    bool gpuGroupSampling = false;
     bool continuous = true;
     InterpolationConfig interpolation{1.0, 0.05}; // 与逐段动画的段边界一致
     std::size_t sampleBatchSegments = 64;

@@ -9,6 +9,9 @@ int main() {
     using namespace camx::sim;
 
     CHECK(ProcessCpuMeter::logicalProcessorCount() >= 1u);
+    CHECK(ProcessCpuMeter::physicalCoreCount() >= 1u);
+    CHECK(ProcessCpuMeter::physicalCoreCount() <=
+          ProcessCpuMeter::logicalProcessorCount());
 
     ProcessCpuMeter meter;
     CHECK(meter.utilization() == 0.0);

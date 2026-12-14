@@ -17,6 +17,7 @@ public:
     double utilization() const;
 
     static unsigned logicalProcessorCount();
+    static unsigned physicalCoreCount();
 
 private:
     std::uint64_t startKernel100ns_ = 0;

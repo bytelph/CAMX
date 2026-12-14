@@ -195,11 +195,17 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
         std::unique_ptr<SweepGpuCorrectedSampler> gpuCorrected;
         std::unique_ptr<SweepGpuSampler> gpuBasic;
         if (opts_.useGpu && !opts_.continuous) {
-            gpuCorrected = std::make_unique<SweepGpuCorrectedSampler>(tol_);
-            if (!gpuCorrected->available()) {
-                gpuCorrected.reset();
+            if (opts_.gpuGroupSampling) {
+                // 一组位姿一次实例化 draw（NC 大刀具）；修正采样器有位姿数上限。
                 gpuBasic = std::make_unique<SweepGpuSampler>(tol_);
                 if (!gpuBasic->available()) gpuBasic.reset();
+            } else {
+                gpuCorrected = std::make_unique<SweepGpuCorrectedSampler>(tol_);
+                if (!gpuCorrected->available()) {
+                    gpuCorrected.reset();
+                    gpuBasic = std::make_unique<SweepGpuSampler>(tol_);
+                    if (!gpuBasic->available()) gpuBasic.reset();
+                }
             }
         }
         const bool gpuDiscrete = gpuCorrected != nullptr || gpuBasic != nullptr;
@@ -283,6 +289,53 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                     }
                 } else {
                     result.fallbackSegments += segCount;
+                }
+            }
+
+            if (!opSampled && opts_.gpuGroupSampling && gpuBasic) {
+                const Aabb swept = computeSweptAabb(op.tool.bounds, path, 0.0);
+                std::array<SweepDepthResult, 3> sampled;
+                bool ok = true;
+                for (DexelAxis axis : kAllAxes) {
+                    SweepDepthResult r =
+                        gpuBasic->sample(axis, model.grid(axis), swept, op.tool, path,
+                                         {static_cast<std::uint64_t>(oi + 1),
+                                          model.version});
+                    r.triDexelBaseVersion = model.version;
+                    r.motionSegmentId = static_cast<std::uint64_t>(oi + 1);
+                    if (!validateSweepDepthResult(r, model.grid(axis), model.version,
+                                                  tol_)
+                             .ok) {
+                        ok = false;
+                        break;
+                    }
+                    sampled[static_cast<std::size_t>(axis)] = std::move(r);
+                }
+                if (ok) {
+                    for (DexelAxis axis : kAllAxes)
+                        mask.addResult(sampled[static_cast<std::size_t>(axis)]);
+                    result.wholePathUsed = true; // 复用统计：整组一次采样
+                    result.sampledSegments += segCount;
+                    result.sampledPoses += path.size();
+                    done += segCount;
+                    if (mask.memoryBytes() > maxMaskBytes) {
+                        result.ok = false;
+                        result.message = "sweep mask memory limit exceeded";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                    if (!report()) {
+                        result.ok = false;
+                        result.message = "cancelled";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                    opSampled = true;
+                } else {
+                    result.ok = false;
+                    result.message = "GPU group sampling/validation failed";
+                    result.afterVersion = model.version;
+                    return result;
                 }
             }
 

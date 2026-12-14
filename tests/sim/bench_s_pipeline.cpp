@@ -15,6 +15,7 @@
 #include "Sim/Common/task_pool.h"
 #include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/batch_sweep_processor.h"
+#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
@@ -162,7 +163,9 @@ void run(double step, int maxWorkers, bool finalOnly) {
 
     ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                         GeometryTolerance{});
-    std::map<ChunkCoord, ChunkMesh> visible;
+    const Aabb stockAabb = triDexelModelAabb(model);
+    std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+        makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
 
     const ToolProfile profile = makeBallEndProfile(6.0, 20.0);
     const ToolMesh tool = revolveProfile(profile, 32, 8);
@@ -194,8 +197,7 @@ void run(double step, int maxWorkers, bool finalOnly) {
             std::printf("finalOnly batch failed: %s\n", br.message.c_str());
             return;
         }
-        // 最终结果模式不显示中间帧，但结束时必须重建整个毛坯表面（与 GUI 一致）。
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        // 只重建切削 dirty Chunk；未切削 Chunk 使用毛坯直显网格。
         ProcessCpuMeter rebuildCpu;
         rebuildCpu.start();
         const Clock::time_point tRebuild = Clock::now();
@@ -207,26 +209,30 @@ void run(double step, int maxWorkers, bool finalOnly) {
         std::printf("PHASE batchMs=%.1f batchCpu=%.3f rebuildMs=%.1f rebuildCpu=%.3f\n",
                     batchMs, batchCpu.utilization(), rebuildMs,
                     rebuildCpu.utilization());
-        std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u "
-                    "PERF_S_SNAPSHOT_MS=%.1f\n",
-                    cpu.utilization(), wallMs, ProcessCpuMeter::logicalProcessorCount(),
-                    g_snapshotMs);
+        {
+            const unsigned logical = ProcessCpuMeter::logicalProcessorCount();
+            const unsigned physical = ProcessCpuMeter::physicalCoreCount();
+            const double util = cpu.utilization();
+            std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_PHYSICAL_UTIL=%.3f "
+                        "PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u PERF_S_PHYS=%u "
+                        "PERF_S_SNAPSHOT_MS=%.1f\n",
+                        util, std::min(1.0, util * logical / physical), wallMs,
+                        logical, physical, g_snapshotMs);
+        }
         std::printf("FinalOnly: sampledSegments=%zu changedRays=%zu rebuilt=%zu tris=%zu\n",
                     br.sampledSegments, br.changedRays, rebuilt,
                     finalMesh.triangles.size());
         return;
     }
 
+    // 初始毛坯直接用直显网格，不再做 945 个 Chunk 的全量重建。
+    const std::size_t initChunks = visible.size();
     const Clock::time_point tInit0 = Clock::now();
-    chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-    const std::size_t initChunks = rebuildDirtyParallel(model, chunks, visible, maxWorkers);
-    const Clock::time_point tInit1 = Clock::now();
     const TriMesh initial = mergeVisible(visible);
-    const Clock::time_point tInit2 = Clock::now();
-    const double initRebuildMs =
-        std::chrono::duration<double, std::milli>(tInit1 - tInit0).count();
+    const Clock::time_point tInit1 = Clock::now();
+    const double initRebuildMs = 0.0;
     const double initMergeMs =
-        std::chrono::duration<double, std::milli>(tInit2 - tInit1).count();
+        std::chrono::duration<double, std::milli>(tInit1 - tInit0).count();
 
     MotionSegmentOptions opts;
     opts.interpolation.maxLinearStep = 1.0;
@@ -305,10 +311,15 @@ void run(double step, int maxWorkers, bool finalOnly) {
     const double cpuUtil = cpu.utilization();
     const double accounted = processMs + rebuildMs + mergeMs;
     const auto pct = [&](double v) { return accounted > 0 ? 100.0 * v / accounted : 0.0; };
-    std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u "
-                "PERF_S_SNAPSHOT_MS=%.1f\n",
-                cpuUtil, totalRun, ProcessCpuMeter::logicalProcessorCount(),
-                g_snapshotMs);
+    {
+        const unsigned logical = ProcessCpuMeter::logicalProcessorCount();
+        const unsigned physical = ProcessCpuMeter::physicalCoreCount();
+        std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_PHYSICAL_UTIL=%.3f "
+                    "PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u PERF_S_PHYS=%u "
+                    "PERF_S_SNAPSHOT_MS=%.1f\n",
+                    cpuUtil, std::min(1.0, cpuUtil * logical / physical), totalRun,
+                    logical, physical, g_snapshotMs);
+    }
 
     std::printf("\nStock fill: %.1f ms\n", fillMs);
     std::printf("Initial stock rebuild (parallel): %.1f ms (%zu chunks), "

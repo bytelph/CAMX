@@ -223,21 +223,15 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
         const double previewStep = std::clamp(job.previewPercentStep, 1.0, 100.0);
         double nextPreviewPercent = previewStep;
 
-        // CPU 离散批量采样对 33 mm 级刀具仍然过慢（GPU 逐段批量也存在上下文/回读
-        // 问题）；仅对 ≤12 mm 刀具启用，大刀具回退现有逐块 GPU 路径。
-        const bool useBatch = job.finalOnlyBatch && job.toolDiameter <= 12.0;
+        const bool useBatch = job.finalOnlyBatch;
         if (useBatch) {
-            // 只看最终结果：把连续切削移动并成若干 BatchOperation，扫描并集掩码，
-            // 一次布尔，再一次全量重建。
+            // 只看最终结果：每个直线/圆弧弦作为一个 BatchOperation；一个 operation
+            // 的完整位姿集一次 GPU 实例化采样（凸扫掠体，单区间假设成立），
+            // 全部 operation 合成并集掩码后只做一次布尔。
             std::vector<BatchOperation> ops;
-            std::vector<ToolPose> current;
             std::size_t applied = 0;
-            auto flush = [&]() {
-                if (current.size() >= 2)
-                    ops.push_back(BatchOperation{profile, tool, current});
-                current.clear();
-            };
-            for (const NcMove& move : program.moves) {
+            for (std::size_t mi = 0; mi < totalBlocks; ++mi) {
+                const NcMove& move = program.moves[mi];
                 const bool rapidAboveStock =
                     move.kind == NcMoveKind::Rapid &&
                     std::min(move.start.z, move.end.z) > stockTop + 1e-9;
@@ -247,30 +241,29 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
                     summary.cancelled = true;
                     return summary;
                 }
-                std::vector<ToolPose> pts;
                 if (move.kind == NcMoveKind::Arc) {
-                    for (const Vec3& p : flattenArc(move, flatten))
-                        pts.push_back(makeToolPose(p, toolAxis));
+                    const std::vector<Vec3> pts = flattenArc(move, flatten);
+                    for (std::size_t k = 0; k + 1 < pts.size(); ++k) {
+                        ops.push_back(BatchOperation{
+                            profile, tool,
+                            {makeToolPose(pts[k], toolAxis),
+                             makeToolPose(pts[k + 1], toolAxis)}});
+                    }
                 } else {
-                    pts.push_back(makeToolPose(move.start, toolAxis));
-                    pts.push_back(makeToolPose(move.end, toolAxis));
+                    ops.push_back(BatchOperation{
+                        profile, tool,
+                        {makeToolPose(move.start, toolAxis),
+                         makeToolPose(move.end, toolAxis)}});
                 }
-                if (pts.empty()) continue;
-                if (!current.empty()) {
-                    const Vec3 d = pts.front().tipPosition - current.back().tipPosition;
-                    if (d.length() > 1e-6) flush();
-                    else pts.erase(pts.begin());
-                }
-                current.insert(current.end(), pts.begin(), pts.end());
                 ++applied;
             }
-            flush();
 
             TaskPool pool(std::max(1u, std::thread::hardware_concurrency() - 1), 64);
             BatchSweepOptions bopts;
             bopts.tryWholePath = false;
             bopts.continuous = false; // NC 走离散刀具/位姿采样
-            bopts.useGpu = false;
+            bopts.useGpu = job.toolDiameter > 12.0;
+            bopts.gpuGroupSampling = job.toolDiameter > 12.0;
             bopts.interpolation.maxLinearStep =
                 std::clamp(job.dexelStep, 0.25, 1.0);
             bopts.interpolation.maxAngularStep = 0.05;

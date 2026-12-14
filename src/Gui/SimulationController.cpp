@@ -16,6 +16,7 @@
 #include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
@@ -52,6 +53,8 @@ unsigned workerBudget() {
     const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
     return hc > 1 ? hc - 1 : 1;
 }
+
+unsigned highReserveBudget() { return std::max(2u, workerBudget() / 4); }
 
 // 五轴 S 件演示的毛坯尺寸(mm)。
 constexpr RectangularStockSpec kSStock{200.0, 80.0, 40.0};
@@ -929,16 +932,14 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
 
-        std::map<ChunkCoord, ChunkMesh> visible;
-        // 所有 Chunk 先标记为待重建(最终结果模式也必须在结束时重建整个毛坯表面)。
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-        if (!finalOnly) {
-            rebuildDirtyParallel(model, chunks, visible);
-            if (m_cancel.load()) {
-                postFinished(generation, true,
-                             QStringLiteral("已暂停：0/%1 段").arg(kSegments), true);
-                return;
-            }
+        // 未切削区域直接用毛坯 STL/长方体直显，不再为整块毛坯做 Chunk 重建。
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
+        if (m_cancel.load()) {
+            postFinished(generation, true,
+                         QStringLiteral("已暂停：0/%1 段").arg(kSegments), true);
+            return;
         }
 
         const ToolProfile profile = makeBallEndProfile(6.0, 20.0);
@@ -983,8 +984,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
                 }
                 return;
             }
-            // 最终结果仍需重建整个毛坯表面（含未切削区域）。
-            chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+            // 只重建切削 dirty Chunk；未切削 Chunk 继续使用毛坯直显网格。
             rebuildDirtyParallel(model, chunks, visible);
             postToolMesh(generation, toolPtr);
             postPageBatch(generation, buildPageBatch(visible, true));
@@ -1122,17 +1122,9 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
-        std::map<ChunkCoord, ChunkMesh> visible;
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-        if (!finalOnly) {
-            rebuildDirtyParallel(model, chunks, visible);
-            if (m_cancel.load()) {
-                postFinished(generation, true,
-                             QStringLiteral("已暂停：0/%1 段").arg(kThreeAxisSegments),
-                             true);
-                return;
-            }
-        }
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
 
         const ToolMesh flatTool = revolveProfileWithTolerance(demo.flatOp.profile, 0.005);
         const ToolMesh ballTool = revolveProfileWithTolerance(demo.ballOp.profile, 0.005);
@@ -1320,16 +1312,9 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
-        std::map<ChunkCoord, ChunkMesh> visible;
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-        if (!finalOnly) {
-            rebuildDirtyParallel(model, chunks, visible);
-            if (m_cancel.load()) {
-                postFinished(generation, true,
-                             QStringLiteral("已暂停：0/%1 段").arg(kBallHoleSegments), true);
-                return;
-            }
-        }
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
 
         const ToolMesh tool =
             revolveProfileWithTolerance(demo.op.profile, 0.005);
@@ -1468,16 +1453,9 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
-        std::map<ChunkCoord, ChunkMesh> visible;
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-        if (!finalOnly) {
-            rebuildDirtyParallel(model, chunks, visible);
-            if (m_cancel.load()) {
-                postFinished(generation, true,
-                             QStringLiteral("已暂停：0/%1 段").arg(kFlatCircleSegments), true);
-                return;
-            }
-        }
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
 
         const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
         const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
@@ -1615,16 +1593,9 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
-        std::map<ChunkCoord, ChunkMesh> visible;
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-        if (!finalOnly) {
-            rebuildDirtyParallel(model, chunks, visible);
-            if (m_cancel.load()) {
-                postFinished(generation, true,
-                             QStringLiteral("已暂停：0/%1 段").arg(kSquareRingSegments), true);
-                return;
-            }
-        }
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
 
         const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
         const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
@@ -1776,16 +1747,9 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
 
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
                             GeometryTolerance{});
-        std::map<ChunkCoord, ChunkMesh> visible;
-        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-        if (!finalOnly) {
-            rebuildDirtyParallel(model, chunks, visible);
-            if (m_cancel.load()) {
-                postFinished(generation, true,
-                             QStringLiteral("已暂停：0/%1 段").arg(kTriangleRingSegments), true);
-                return;
-            }
-        }
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, kChunkSize);
 
         const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
         const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);

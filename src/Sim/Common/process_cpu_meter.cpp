@@ -1,6 +1,7 @@
 #include "Sim/Common/process_cpu_meter.h"
 
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -58,6 +59,26 @@ double ProcessCpuMeter::utilization() const {
 unsigned ProcessCpuMeter::logicalProcessorCount() {
     const unsigned n = std::thread::hardware_concurrency();
     return n == 0 ? 1u : n;
+}
+
+unsigned ProcessCpuMeter::physicalCoreCount() {
+#ifdef _WIN32
+    DWORD bytes = 0;
+    GetLogicalProcessorInformation(nullptr, &bytes);
+    if (bytes == 0) return logicalProcessorCount();
+    std::vector<unsigned char> buffer(bytes);
+    auto* info =
+        reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION>(buffer.data());
+    if (!GetLogicalProcessorInformation(info, &bytes)) return logicalProcessorCount();
+    const std::size_t count = bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
+    unsigned cores = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (info[i].Relationship == RelationProcessorCore) ++cores;
+    }
+    return cores == 0 ? logicalProcessorCount() : cores;
+#else
+    return logicalProcessorCount();
+#endif
 }
 
 } // namespace camx::sim

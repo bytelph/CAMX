@@ -55,6 +55,11 @@ add_executable(test_sim_chunk_page_builder
 )
 target_link_libraries(test_sim_chunk_page_builder PRIVATE camx_sim)
 
+add_executable(test_sim_stock_display_mesh
+    test_stock_display_mesh.cpp
+)
+target_link_libraries(test_sim_stock_display_mesh PRIVATE camx_sim)
+
 add_executable(test_sim_sweep_depth_multi_interval
     test_sweep_depth_multi_interval.cpp
 )
@@ -293,6 +298,7 @@ if(MSVC)
         test_sim_batch_sweep_processor
         test_sim_segment_rebuild_pipeline
         test_sim_chunk_page_builder
+        test_sim_stock_display_mesh
         test_sim_sweep_depth_multi_interval
         test_sim_sweep_gpu
         test_sim_analytic_surface
@@ -352,6 +358,7 @@ add_test(NAME sim.sweep_mask COMMAND test_sim_sweep_mask)
 add_test(NAME sim.batch_sweep_processor COMMAND test_sim_batch_sweep_processor)
 add_test(NAME sim.segment_rebuild_pipeline COMMAND test_sim_segment_rebuild_pipeline)
 add_test(NAME sim.chunk_page_builder COMMAND test_sim_chunk_page_builder)
+add_test(NAME sim.stock_display_mesh COMMAND test_sim_stock_display_mesh)
 add_test(NAME sim.sweep_depth_multi_interval COMMAND test_sim_sweep_depth_multi_interval)
 add_test(NAME sim.sweep_gpu COMMAND test_sim_sweep_gpu)
 add_test(NAME sim.analytic_surface COMMAND test_sim_analytic_surface)
