@@ -4,6 +4,9 @@
 #include "Sim/Common/task_pool.h"
 #include "Sim/Dexel/tri_dexel_boolean.h"
 #include "Sim/Sweep/sweep_depth_sampler.h"
+#include "Sim/Sweep/sweep_gpu.h"
+#include "Sim/Sweep/sweep_gpu_corrected.h"
+#include "Sim/Sweep/sweep_interval_classifier.h"
 #include "Sim/Sweep/sweep_mask.h"
 #include "Sim/Sweep/sweep_result_validation.h"
 #include "Sim/Sweep/swept_aabb.h"
@@ -15,6 +18,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <utility>
 
 namespace camx::sim {
@@ -187,6 +191,25 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
 
         SweepMask mask(model, tol_);
 
+        // 大刀具（NC）离散批量：GPU 逐段采样在调用线程串行提交，CPU 只做并集/校验。
+        std::unique_ptr<SweepGpuCorrectedSampler> gpuCorrected;
+        std::unique_ptr<SweepGpuSampler> gpuBasic;
+        if (opts_.useGpu && !opts_.continuous) {
+            gpuCorrected = std::make_unique<SweepGpuCorrectedSampler>(tol_);
+            if (!gpuCorrected->available()) {
+                gpuCorrected.reset();
+                gpuBasic = std::make_unique<SweepGpuSampler>(tol_);
+                if (!gpuBasic->available()) gpuBasic.reset();
+            }
+        }
+        const bool gpuDiscrete = gpuCorrected != nullptr || gpuBasic != nullptr;
+        if (opts_.useGpu && !opts_.continuous && !gpuDiscrete) {
+            result.ok = false;
+            result.message = "GPU sampling requested but unavailable";
+            result.afterVersion = model.version;
+            return result;
+        }
+
         auto report = [&]() -> bool {
             if (!opts_.progress) return true;
             return opts_.progress(static_cast<int>(done), static_cast<int>(totalSegments));
@@ -270,8 +293,102 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
             std::vector<char> segValid(segCount, 0);
             std::vector<std::string> segErrors(segCount);
 
+            auto sampleDiscreteCpu = [&](DexelAxis axis,
+                                         const std::vector<ToolPose>& two,
+                                         const Aabb& swept, int segIndex,
+                                         SweepDepthResult& out) -> bool {
+                SweepDepthSampler sampler(tol_, {}, nullptr);
+                out = sampler.sample(axis, model.grid(axis), swept, op.tool, two);
+                out.triDexelBaseVersion = model.version;
+                out.motionSegmentId = static_cast<std::uint64_t>(segIndex + 1);
+                out.fallbackUsed = true;
+                return validateSweepDepthResult(out, model.grid(axis), model.version,
+                                                tol_)
+                    .ok;
+            };
+
             const std::size_t batchSegs =
                 std::max<std::size_t>(1, opts_.sampleBatchSegments);
+
+            if (gpuDiscrete) {
+                for (std::size_t base = 0; base < segCount; base += batchSegs) {
+                    const std::size_t end = std::min(segCount, base + batchSegs);
+                    for (std::size_t i = base; i < end; ++i) {
+                        const std::vector<ToolPose> two{
+                            path[i], path[i + 1]};
+                        const Aabb swept = computeSweptAabb(op.tool.bounds, two, 0.0);
+                        bool segOk = true;
+                        for (DexelAxis axis : kAllAxes) {
+                            SweepDepthResult r;
+                            bool ok = false;
+                            const SweepSubmitInfo info{
+                                static_cast<std::uint64_t>(i + 1), model.version};
+                            if (gpuCorrected) {
+                                r = gpuCorrected->sample(axis, model.grid(axis), swept,
+                                                         op.profile, op.tool, two,
+                                                         info);
+                            } else if (gpuBasic) {
+                                r = gpuBasic->sample(axis, model.grid(axis), swept,
+                                                     op.tool, two, info);
+                            }
+                            r.triDexelBaseVersion = model.version;
+                            r.motionSegmentId = static_cast<std::uint64_t>(i + 1);
+                            if (!r.rays.empty())
+                                ok = validateSweepDepthResult(
+                                         r, model.grid(axis), model.version, tol_)
+                                         .ok;
+                            if (!ok)
+                                ok = sampleDiscreteCpu(axis, two, swept,
+                                                       static_cast<int>(i), r);
+                            if (!ok) {
+                                segOk = false;
+                                segErrors[i] = "GPU/CPU discrete sampling failed";
+                                break;
+                            }
+                            segResults[i][static_cast<std::size_t>(axis)] =
+                                std::move(r);
+                        }
+                        segValid[i] = segOk ? 1 : 0;
+                    }
+
+                    for (std::size_t i = base; i < end; ++i) {
+                        if (!segValid[i]) {
+                            result.ok = false;
+                            result.message =
+                                "segment sampling/validation failed at seg " +
+                                std::to_string(i) + ": " + segErrors[i];
+                            result.afterVersion = model.version;
+                            return result;
+                        }
+                    }
+                    std::array<std::vector<SweepDepthResult>, 3> axisBatch;
+                    for (std::size_t i = base; i < end; ++i) {
+                        for (DexelAxis axis : kAllAxes)
+                            axisBatch[static_cast<std::size_t>(axis)].push_back(
+                                std::move(segResults[i]
+                                                   [static_cast<std::size_t>(axis)]));
+                    }
+                    mask.addBatch(axisBatch, pool);
+                    done += end - base;
+                    if (mask.memoryBytes() > maxMaskBytes) {
+                        result.ok = false;
+                        result.message = "sweep mask memory limit exceeded";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                    if (!report()) {
+                        result.ok = false;
+                        result.message = "cancelled";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                }
+
+                result.sampledSegments += segCount;
+                result.sampledPoses += path.size();
+                result.fallbackSegments += segCount;
+                continue;
+            }
             for (std::size_t base = 0; base < segCount; base += batchSegs) {
                 const std::size_t end = std::min(segCount, base + batchSegs);
                 pool.parallelFor(static_cast<int>(base), static_cast<int>(end),

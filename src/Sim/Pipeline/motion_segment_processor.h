@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -55,6 +56,13 @@ public:
                                           ChunkManager* chunks = nullptr);
 
     const MotionSegmentOptions& options() const { return options_; }
+
+    // 可选：预先并行构建的每段连续扫掠网格（按 segmentId 索引）。
+    void setSweptMeshCache(
+        std::shared_ptr<const std::map<std::uint64_t, SweptVolumeMesh>> cache) {
+        sweptCache_ = std::move(cache);
+    }
+
     bool gpuAvailable();
     SweepGpuStats gpuStats() const;
 
@@ -63,6 +71,7 @@ private:
 
     GeometryTolerance tol_;
     MotionSegmentOptions options_;
+    std::shared_ptr<const std::map<std::uint64_t, SweptVolumeMesh>> sweptCache_;
     TaskPool* pool_ = nullptr;
     SweepDepthSampler cpu_;
     SweptMeshDepthSampler meshSampler_;

@@ -223,8 +223,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
         const double previewStep = std::clamp(job.previewPercentStep, 1.0, 100.0);
         double nextPreviewPercent = previewStep;
 
-        // CPU 离散批量采样对 33 mm 级刀具的 ROI 太大（单块射线×三角形爆炸），
-        // 仅对≤12 mm 刀具启用；大刀具回退现有逐块 GPU 路径。
+        // CPU 离散批量采样对 33 mm 级刀具仍然过慢（GPU 逐段批量也存在上下文/回读
+        // 问题）；仅对 ≤12 mm 刀具启用，大刀具回退现有逐块 GPU 路径。
         const bool useBatch = job.finalOnlyBatch && job.toolDiameter <= 12.0;
         if (useBatch) {
             // 只看最终结果：把连续切削移动并成若干 BatchOperation，扫描并集掩码，

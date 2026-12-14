@@ -138,8 +138,18 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
             if (!continuousBuilt) {
                 continuousBuilt = true;
                 if (options_.sweepGeometry == SweepGeometry::Continuous) {
-                    sweptMesh = SweptVolumeBuilder(options_.sweptVolume)
-                                    .build(profile, poses);
+                    bool fromCache = false;
+                    if (sweptCache_) {
+                        const auto it = sweptCache_->find(segmentId);
+                        if (it != sweptCache_->end()) {
+                            sweptMesh = it->second;
+                            fromCache = true;
+                        }
+                    }
+                    if (!fromCache) {
+                        sweptMesh = SweptVolumeBuilder(options_.sweptVolume)
+                                        .build(profile, poses);
+                    }
                     continuousOk = !sweptMesh.fallbackRecommended &&
                                    !sweptMesh.mesh.triangles.empty();
                 }

@@ -13,6 +13,7 @@
 #include "Sim/Demo/nc_milling_demo.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
+#include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Sweep/swept_volume_builder.h"
@@ -101,6 +102,32 @@ TriMesh mergeChunkList(const std::vector<const ChunkMesh*>& chunks) {
         }
     }
     return out;
+}
+
+// 预构建每段连续扫掠网格（并行），供 MotionSegmentProcessor 复用，避免逐段在
+// 仿真线程串行 builder。
+std::shared_ptr<const std::map<std::uint64_t, SweptVolumeMesh>> prebuildSweptCache(
+    const ToolProfile& profile, const std::vector<ToolPose>& poses,
+    const MotionSegmentOptions& opts, TaskPool& pool) {
+    const int n = static_cast<int>(poses.size()) - 1;
+    if (n <= 0) return std::make_shared<const std::map<std::uint64_t, SweptVolumeMesh>>();
+    std::vector<SweptVolumeMesh> meshes(static_cast<std::size_t>(n));
+    pool.parallelFor(0, n, [&](int b, int e) {
+        for (int i = b; i < e; ++i) {
+            const ToolPoseSet set = ToolPoseInterpolator::interpolate(
+                poses[static_cast<std::size_t>(i)],
+                poses[static_cast<std::size_t>(i) + 1], opts.interpolation);
+            meshes[static_cast<std::size_t>(i)] =
+                SweptVolumeBuilder(opts.sweptVolume).build(profile, set.poses);
+        }
+    });
+    auto cache = std::make_shared<std::map<std::uint64_t, SweptVolumeMesh>>();
+    for (int i = 0; i < n; ++i) {
+        const SweptVolumeMesh& m = meshes[static_cast<std::size_t>(i)];
+        if (!m.fallbackRecommended && !m.mesh.triangles.empty())
+            cache->emplace(static_cast<std::uint64_t>(i + 1), m);
+    }
+    return cache;
 }
 
 // 一页内容的版本哈希:任一 chunk 重建(meshVersion 变化)或网格规模变化都会改变它,
@@ -997,6 +1024,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
             std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
+        proc.setSweptMeshCache(prebuildSweptCache(profile, poses, opts, pool));
 
         for (int i = 0; i < kSegments; ++i) {
             if (m_cancel.load()) {
