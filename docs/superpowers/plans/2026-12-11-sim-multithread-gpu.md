@@ -41,12 +41,12 @@
 
 | 模式 | 指标 | 实测（2026-12-14） |
 |---|---|---|
-| FinalOnly S 0.5 mm | ≤1300 ms | 424 ms，逻辑 0.70 / 物理 1.00 |
-| FinalOnly S 1.0 mm | ≤700 ms | 291 ms，逻辑 0.69 / 物理 1.00 |
-| Animated S 0.5 mm | ≤1800 ms | 324 ms，逻辑 0.55 / 物理 0.92 |
-| Animated S 1.0 mm | ≤450 ms | 155 ms，逻辑 0.39 / 物理 0.65 |
-| NC 200 块，FinalOnly | ≤1600 ms | 2303 ms；33 mm 按组 GPU 采样 |
-| 稳态 CPU 利用率 | 逻辑仅回归；物理核 ≥0.85 | FinalOnly 物理 1.00；Animated 物理 0.92/0.65 |
+| FinalOnly S 0.5 mm | ≤1300 ms | 399 ms，逻辑 0.78 / 物理 1.00 |
+| FinalOnly S 1.0 mm | ≤700 ms | 283 ms，逻辑 0.71 / 物理 1.00 |
+| Animated S 0.5 mm | ≤1800 ms | 281 ms，逻辑 0.52 / 物理 0.87 |
+| Animated S 1.0 mm | ≤450 ms | 142 ms，逻辑 0.52 / 物理 0.87 |
+| NC 200 块，FinalOnly | ≤1600 ms | 1950 ms；33 mm 按组 GPU + PBO 异步 |
+| 稳态 CPU 利用率 | 逻辑仅回归；物理核 ≥0.85 | FinalOnly 物理 1.00；Animated 物理 0.87/0.87 |
 | 峰值内存 | ≤1.10× 基线；SweepMask 默认 256 MB 地板 | 掩码超限回退 |
 
 > **实施进度：** Task 0–8、10 已完成；Task 9（GPU 异步 PBO）与 Task 11（连续扫掠
@@ -1130,7 +1130,8 @@ NC 33 mm：
 ### E. 执行结果（2026-12-14 下午）
 
 - P0：已完成。`ProcessCpuMeter::physicalCoreCount()` + `PERF_S_PHYSICAL_UTIL` 已接入；FinalOnly 物理利用率 1.00。
-- P1：已完成。`StockDisplayMesh` + 未切削页直显；FinalOnly 只重建 dirty Chunk（116 个），重建 743→89 ms，总墙钟 1048→424 ms；Animated 首帧不再全量重建。
+- P1：已完成。`StockDisplayMesh` + 未切削页直显；FinalOnly 只重建 dirty Chunk（116 个），重建 743→89 ms，总墙钟 1048→399 ms；Animated 首帧不再全量重建。
 - P2：部分完成。StockDisplayMesh 首帧已生效；`TaskPool::highReserve` 已实现但实测无收益（295 vs 281 ms），控制器暂不启用；页合并并行未做。
-- P3：部分完成。NC 改为按操作组 GPU 实例化采样（每块一次 draw），sim 1410→1197 ms；NC 总 2303 ms，仍高于 1.6 s；最终 dirty Chunk 重建 1131 ms 是剩余大头。PBO 异步回读（Task 9）未做。
+- P3：已完成主体。NC 按操作组 GPU 实例化 + PBO 异步（3 组在飞），sim 1410→844 ms；NC 总 1950 ms，仍高于 1.6 s；最终 dirty Chunk 重建 1144 ms 是剩余大头。
+- Task 9：基础采样器 PBO 异步/多组在飞已完成；修正采样器异步未做。Task 11 未做。
 - P4：未做。

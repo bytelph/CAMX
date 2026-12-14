@@ -221,6 +221,90 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
             return opts_.progress(static_cast<int>(done), static_cast<int>(totalSegments));
         };
 
+        bool groupSampledAll = false;
+        if (opts_.gpuGroupSampling && gpuBasic) {
+            // 多组在飞：一次提交 K 个 operation×3 轴，再依次 complete。
+            // GPU 队列持续执行，CPU 在第一个组回读时，后续组已在 GPU 上。
+            struct Job {
+                std::size_t opIndex = 0;
+                const BatchOperation* op = nullptr;
+                const std::vector<ToolPose>* path = nullptr;
+                Aabb swept{};
+                std::array<SweepAsync, 3> async;
+                std::size_t segCount = 0;
+            };
+            std::vector<Job> jobs;
+            jobs.reserve(ops.size());
+            for (std::size_t oi = 0; oi < ops.size(); ++oi) {
+                if (paths[oi].size() < 2) continue;
+                Job j;
+                j.opIndex = oi;
+                j.op = &ops[oi];
+                j.path = &paths[oi];
+                j.swept = computeSweptAabb(ops[oi].tool.bounds, paths[oi], 0.0);
+                j.segCount = paths[oi].size() - 1;
+                jobs.push_back(j);
+            }
+
+            constexpr std::size_t kInFlightGroups = 3;
+            for (std::size_t base = 0; base < jobs.size(); base += kInFlightGroups) {
+                const std::size_t end =
+                    std::min(jobs.size(), base + kInFlightGroups);
+                for (std::size_t ji = base; ji < end; ++ji) {
+                    Job& job = jobs[ji];
+                    for (DexelAxis axis : kAllAxes) {
+                        job.async[static_cast<std::size_t>(axis)] = gpuBasic->submit(
+                            axis, model.grid(axis), job.swept, job.op->tool, *job.path,
+                            {static_cast<std::uint64_t>(job.opIndex + 1),
+                             model.version});
+                    }
+                }
+                for (std::size_t ji = base; ji < end; ++ji) {
+                    Job& job = jobs[ji];
+                    for (DexelAxis axis : kAllAxes) {
+                        SweepAsync& async = job.async[static_cast<std::size_t>(axis)];
+                        if (async.pboSlot < 0 ||
+                            !gpuBasic->complete(async, ~0ull, model.version)) {
+                            result.ok = false;
+                            result.message = "GPU group async readback failed";
+                            result.afterVersion = model.version;
+                            return result;
+                        }
+                        SweepDepthResult r = std::move(async.result);
+                        r.triDexelBaseVersion = model.version;
+                        r.motionSegmentId =
+                            static_cast<std::uint64_t>(job.opIndex + 1);
+                        if (!validateSweepDepthResult(r, model.grid(axis),
+                                                      model.version, tol_)
+                                 .ok) {
+                            result.ok = false;
+                            result.message = "GPU group validation failed";
+                            result.afterVersion = model.version;
+                            return result;
+                        }
+                        mask.addResult(r);
+                    }
+                    done += job.segCount;
+                    result.sampledSegments += job.segCount;
+                    result.sampledPoses += job.path->size();
+                    if (mask.memoryBytes() > maxMaskBytes) {
+                        result.ok = false;
+                        result.message = "sweep mask memory limit exceeded";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                    if (!report()) {
+                        result.ok = false;
+                        result.message = "cancelled";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                }
+            }
+            groupSampledAll = true;
+        }
+
+        if (!groupSampledAll) {
         for (std::size_t oi = 0; oi < ops.size(); ++oi) {
             const BatchOperation& op = ops[oi];
             const std::vector<ToolPose>& path = paths[oi];
@@ -549,6 +633,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
             result.sampledSegments += segCount;
             result.sampledPoses += path.size();
             result.fallbackSegments += segCount;
+        }
         }
 
         if (mask.empty()) {

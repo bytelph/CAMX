@@ -102,7 +102,7 @@ struct SweepGpuSampler::Impl {
 
     // FBO 池(§6.7)与 PBO 环形缓冲(§6.8)。
     SweepFboPool fboPool;
-    PboRingBuffer pboRing;
+    PboRingBuffer pboRing{16}; // 支持多组在飞（每组 3 轴）
 
     // 性能统计(§16.3)。
     SweepGpuStats lastStats;
