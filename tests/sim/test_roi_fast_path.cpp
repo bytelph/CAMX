@@ -1,6 +1,7 @@
 // ROI 就地事务快速路径与完整「拷贝 + 全网格扫描」路径的等价性测试。
 
 #include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Common/task_pool.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Tool/tool_factory.h"
@@ -72,6 +73,8 @@ int main() {
     TriDexelModel base = makeSolidStock(RectangularStockSpec{60.0, 40.0, 20.0}, kStep);
     TriDexelModel full = base;
     TriDexelModel fast = base;
+    TriDexelModel fastPar = base;
+    TaskPool pool(8);
 
     const ToolProfile profile = makeFlatEndProfile(6.0, 20.0);
     const ToolMesh tool = revolveProfileWithTolerance(profile, 0.01);
@@ -85,6 +88,7 @@ int main() {
     MotionSegmentProcessor fullProc(GeometryTolerance{}, opts);
     opts.roiFastPath = true;
     MotionSegmentProcessor fastProc(GeometryTolerance{}, opts);
+    MotionSegmentProcessor fastParProc(GeometryTolerance{}, opts, &pool);
 
     // 两段切削，第二段换到另一条槽，验证版本与已有状态上的等价性。
     const ToolPose moves[3] = {makeToolPose({10.0, 20.0, 18.0}, axis),
@@ -97,9 +101,25 @@ int main() {
         const MotionSegmentResult rs =
             fastProc.process(fast, profile, tool, moves[i], moves[i + 1],
                              static_cast<std::uint64_t>(i + 1), nullptr);
+        const MotionSegmentResult rp =
+            fastParProc.process(fastPar, profile, tool, moves[i], moves[i + 1],
+                                static_cast<std::uint64_t>(i + 1), nullptr);
         CHECK(rf.status == MotionSegmentStatus::Applied);
         CHECK(rs.status == MotionSegmentStatus::Applied);
+        CHECK(rp.status == MotionSegmentStatus::Applied);
         CHECK(full.version == fast.version);
+        CHECK(fast.version == fastPar.version);
+        CHECK(rp.changedRays.size() == rs.changedRays.size());
+        {
+            const std::vector<RayKey> kp = keysOf(rp.changedRays);
+            const std::vector<RayKey> ks = keysOf(rs.changedRays);
+            CHECK(kp.size() == ks.size());
+            for (std::size_t k = 0; k < std::min(kp.size(), ks.size()); ++k) {
+                CHECK(kp[k].axis == ks[k].axis);
+                CHECK(kp[k].u == ks[k].u);
+                CHECK(kp[k].v == ks[k].v);
+            }
+        }
         CHECK(rs.changedRays.size() == rf.changedRays.size());
         const std::vector<RayKey> kf = keysOf(rf.changedRays);
         const std::vector<RayKey> ks = keysOf(rs.changedRays);
@@ -120,6 +140,9 @@ int main() {
     compareGrids(full.xGrid, fast.xGrid, "X");
     compareGrids(full.yGrid, fast.yGrid, "Y");
     compareGrids(full.zGrid, fast.zGrid, "Z");
+    compareGrids(fast.xGrid, fastPar.xGrid, "parX");
+    compareGrids(fast.yGrid, fastPar.yGrid, "parY");
+    compareGrids(fast.zGrid, fastPar.zGrid, "parZ");
 
     return camx::test::reportAndExit();
 }

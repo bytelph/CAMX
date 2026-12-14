@@ -2,6 +2,7 @@
 
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Common/dexel_axis.h"
+#include "Sim/Common/task_pool.h"
 #include "Sim/Dexel/changed_region.h"
 #include "Sim/Sweep/sweep_interval_classifier.h"
 #include "Sim/Sweep/sweep_result_validation.h"
@@ -10,6 +11,7 @@
 #include "Sim/Sweep/swept_volume_builder.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <exception>
 #include <string>
@@ -287,7 +289,15 @@ MotionSegmentResult MotionSegmentProcessor::applySweepResults(
                 int v;
                 DexelIntervals before;
             };
-            std::vector<UndoEntry> undo;
+            struct RangeData {
+                std::vector<UndoEntry> undo;
+                std::vector<ChangedDexelRay> changed;
+                Aabb region{};
+                bool haveRegion = false;
+            };
+            std::array<std::vector<RangeData>, 3> axisData;
+            bool failed = false;
+            std::string failure;
 
             try {
                 for (int i = 0; i < 3; ++i) {
@@ -296,51 +306,114 @@ MotionSegmentResult MotionSegmentProcessor::applySweepResults(
                     DexelGrid& grid = model.grid(axis);
                     const int w = std::min(res.width, std::max(0, grid.uCount - res.u0));
                     const int h = std::min(res.height, std::max(0, grid.vCount - res.v0));
-                    for (int py = 0; py < h; ++py) {
-                        for (int px = 0; px < w; ++px) {
-                            const std::size_t idx =
-                                static_cast<std::size_t>(py) *
-                                    static_cast<std::size_t>(res.width) +
-                                static_cast<std::size_t>(px);
-                            if (idx >= res.rays.size() || res.rays[idx].empty()) continue;
+                    std::vector<RangeData>& rows = axisData[static_cast<std::size_t>(i)];
+                    rows.resize(static_cast<std::size_t>(std::max(0, grid.tilesV)));
 
-                            DexelIntervals sweepIv = res.rays[idx];
-                            sortAndMerge(sweepIv, eps);
-                            if (sweepIv.empty()) continue;
+                    auto processTileRows = [&](int tvBegin, int tvEnd) {
+                        RangeData& rd = rows[static_cast<std::size_t>(tvBegin)];
+                        for (int tv = tvBegin; tv < tvEnd; ++tv) {
+                            const int vBegin = tv * DexelGrid::kTileSize;
+                            const int vEnd =
+                                std::min(grid.vCount, vBegin + DexelGrid::kTileSize);
+                            for (int v = vBegin; v < vEnd; ++v) {
+                                if (v < res.v0 || v >= res.v0 + h) continue;
+                                const int py = v - res.v0;
+                                for (int px = 0; px < w; ++px) {
+                                    const std::size_t idx =
+                                        static_cast<std::size_t>(py) *
+                                            static_cast<std::size_t>(res.width) +
+                                        static_cast<std::size_t>(px);
+                                    if (idx >= res.rays.size() || res.rays[idx].empty())
+                                        continue;
 
-                            const int u = res.u0 + px;
-                            const int v = res.v0 + py;
-                            const DexelIntervals& before = grid.ray(u, v);
-                            DexelIntervals after = subtractIntervals(before, sweepIv, tol_);
-                            if (intervalsEqual(before, after, eps)) continue;
+                                    DexelIntervals sweepIv = res.rays[idx];
+                                    sortAndMerge(sweepIv, eps);
+                                    if (sweepIv.empty()) continue;
 
-                            const DexelIntervals removed =
-                                subtractIntervals(before, after, tol_);
-                            undo.push_back({i, u, v, before});
-                            grid.mutableRay(u, v) = std::move(after);
-                            const Aabb b = removedRayWorldBounds(grid, axis, u, v, removed);
-                            changed.push_back({axis, static_cast<std::uint32_t>(u),
-                                               static_cast<std::uint32_t>(v), b});
-                            if (!haveRegion) {
-                                region = b;
-                                haveRegion = true;
-                            } else {
-                                region.min.x = std::min(region.min.x, b.min.x);
-                                region.min.y = std::min(region.min.y, b.min.y);
-                                region.min.z = std::min(region.min.z, b.min.z);
-                                region.max.x = std::max(region.max.x, b.max.x);
-                                region.max.y = std::max(region.max.y, b.max.y);
-                                region.max.z = std::max(region.max.z, b.max.z);
+                                    const int u = res.u0 + px;
+                                    const DexelIntervals& before = grid.ray(u, v);
+                                    DexelIntervals after =
+                                        subtractIntervals(before, sweepIv, tol_);
+                                    if (intervalsEqual(before, after, eps)) continue;
+
+                                    const DexelIntervals removed =
+                                        subtractIntervals(before, after, tol_);
+                                    rd.undo.push_back({i, u, v, before});
+                                    grid.mutableRay(u, v) = std::move(after);
+                                    const Aabb b =
+                                        removedRayWorldBounds(grid, axis, u, v, removed);
+                                    rd.changed.push_back(
+                                        {axis, static_cast<std::uint32_t>(u),
+                                         static_cast<std::uint32_t>(v), b});
+                                    if (!rd.haveRegion) {
+                                        rd.region = b;
+                                        rd.haveRegion = true;
+                                    } else {
+                                        rd.region.min.x =
+                                            std::min(rd.region.min.x, b.min.x);
+                                        rd.region.min.y =
+                                            std::min(rd.region.min.y, b.min.y);
+                                        rd.region.min.z =
+                                            std::min(rd.region.min.z, b.min.z);
+                                        rd.region.max.x =
+                                            std::max(rd.region.max.x, b.max.x);
+                                        rd.region.max.y =
+                                            std::max(rd.region.max.y, b.max.y);
+                                        rd.region.max.z =
+                                            std::max(rd.region.max.z, b.max.z);
+                                    }
+                                }
                             }
+                        }
+                    };
+
+                    if (pool_ != nullptr && grid.tilesV > 1) {
+                        pool_->parallelFor(0, grid.tilesV, processTileRows);
+                    } else {
+                        processTileRows(0, grid.tilesV);
+                    }
+                }
+            } catch (const std::exception& e) {
+                failed = true;
+                failure = e.what();
+            } catch (...) {
+                failed = true;
+                failure = "unknown exception in parallel ROI subtract";
+            }
+
+            if (failed) {
+                for (std::size_t a = axisData.size(); a-- > 0;) {
+                    DexelGrid& grid = model.grid(static_cast<DexelAxis>(a));
+                    std::vector<RangeData>& rows = axisData[a];
+                    for (std::size_t r = rows.size(); r-- > 0;) {
+                        const std::vector<UndoEntry>& undo = rows[r].undo;
+                        for (std::size_t k = undo.size(); k-- > 0;) {
+                            grid.mutableRay(undo[k].u, undo[k].v) =
+                                std::move(undo[k].before);
                         }
                     }
                 }
-            } catch (...) {
-                for (std::size_t k = undo.size(); k-- > 0;) {
-                    model.grid(static_cast<DexelAxis>(undo[k].axis))
-                        .mutableRay(undo[k].u, undo[k].v) = std::move(undo[k].before);
+                result.status = MotionSegmentStatus::Error;
+                result.message = failure;
+                return result;
+            }
+
+            for (const std::vector<RangeData>& rows : axisData) {
+                for (const RangeData& rd : rows) {
+                    changed.insert(changed.end(), rd.changed.begin(), rd.changed.end());
+                    if (!rd.haveRegion) continue;
+                    if (!haveRegion) {
+                        region = rd.region;
+                        haveRegion = true;
+                    } else {
+                        region.min.x = std::min(region.min.x, rd.region.min.x);
+                        region.min.y = std::min(region.min.y, rd.region.min.y);
+                        region.min.z = std::min(region.min.z, rd.region.min.z);
+                        region.max.x = std::max(region.max.x, rd.region.max.x);
+                        region.max.y = std::max(region.max.y, rd.region.max.y);
+                        region.max.z = std::max(region.max.z, rd.region.max.z);
+                    }
                 }
-                throw;
             }
 
             model.version = result.beforeVersion + 1;
