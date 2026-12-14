@@ -21,8 +21,22 @@ void SegmentRebuildPipeline::submitDirty(const TriDexelModel& model,
                                          ChunkManager& chunks) {
     if (stopping_.load()) return;
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
-    for (const ChunkRebuildRequest& req : reqs) {
-        if (stopping_.load()) return;
+
+    // consumeDirtyChunks 已把请求移出 tracker；若中途退出，必须把未提交的请求
+    // 重新标脏，否则这些 chunk 会一直停在非 Clean 状态。
+    auto remarkFrom = [&](std::size_t begin) {
+        std::vector<ChunkCoord> coords;
+        coords.reserve(reqs.size() - begin);
+        for (std::size_t i = begin; i < reqs.size(); ++i) coords.push_back(reqs[i].coord);
+        if (!coords.empty()) chunks.markDirtyCoords(coords, model.version);
+    };
+
+    for (std::size_t i = 0; i < reqs.size(); ++i) {
+        const ChunkRebuildRequest& req = reqs[i];
+        if (stopping_.load()) {
+            remarkFrom(i);
+            return;
+        }
 
         // 有界在途：避免快照内存随 chunk 数线性膨胀。
         {
@@ -30,7 +44,10 @@ void SegmentRebuildPipeline::submitDirty(const TriDexelModel& model,
             cvDone_.wait(lock, [this] {
                 return stopping_.load() || pending_.load() < maxPending_;
             });
-            if (stopping_.load()) return;
+            if (stopping_.load()) {
+                remarkFrom(i);
+                return;
+            }
         }
 
         ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
@@ -51,16 +68,19 @@ void SegmentRebuildPipeline::submitDirty(const TriDexelModel& model,
                     out.error = "unknown exception in chunk rebuild";
                 }
                 {
+                    // 在锁内递减并通知：waitAll() 拿到锁时，本 worker 已不再访问
+                    // mutex/CV，避免析构竞态。
                     std::lock_guard<std::mutex> lock(mu_);
                     results_.push_back(std::move(out));
                     pending_.fetch_sub(1);
+                    cvResult_.notify_all();
+                    cvDone_.notify_all();
                 }
-                cvResult_.notify_all();
-                cvDone_.notify_all();
             });
         if (!ok) {
             pending_.fetch_sub(1);
             cvDone_.notify_all();
+            remarkFrom(i);
             return;
         }
     }
@@ -85,7 +105,10 @@ std::vector<RebuiltChunk> SegmentRebuildPipeline::collect(
             visible[out.coord] = std::move(out.mesh);
             accepted.push_back({out.coord, out.sourceVersion});
         }
-        chunks.markUploaded(out.coord, out.sourceVersion);
+        // Failed 表示状态机异常，不能把 uploadedVersion 当成完成；Stale 仍需
+        // 回填版本以便下次重排。
+        if (pr != PublishResult::Failed)
+            chunks.markUploaded(out.coord, out.sourceVersion);
     }
     return accepted;
 }
@@ -96,12 +119,12 @@ void SegmentRebuildPipeline::waitAll() {
 }
 
 void SegmentRebuildPipeline::stop() {
-    if (stopping_.exchange(true)) {
-        waitAll();
-        return;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        stopping_.store(true);
+        cvResult_.notify_all();
+        cvDone_.notify_all();
     }
-    cvResult_.notify_all();
-    cvDone_.notify_all();
     waitAll();
 }
 

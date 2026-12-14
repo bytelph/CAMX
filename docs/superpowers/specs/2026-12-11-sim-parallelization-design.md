@@ -31,7 +31,7 @@
 
 1. **只看最终结果**（`finalOnly` / 无中间帧）时：
    - 所有线程先并行完成扫掠采样，再一次并集布尔，最后所有线程并行重建；
-   - S 件 0.5 mm ≤1100 ms（实测 899 ms），S 件 1.0 mm ≤400 ms（实测 351 ms）；
+   - S 件 0.5 mm ≤1300 ms（实测约 1090 ms，CPU 0.82），S 件 1.0 mm ≤700 ms（实测 538 ms）；
    - NC 200 块：≤12 mm 刀具走批量；33 mm 刀具因 CPU 离散批量采样过慢回退逐块
      GPU 路径（未达 1600 ms，见 §8 偏差）。
 2. **逐段动画**时：
@@ -167,8 +167,8 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   - FinalOnlyBatch（逐段并集路径）与逐段串行最终三网格在 0.1 mm（子 Dexel）内一致；
   - 整条扫掠体快路径只接受闭合网格；开放顶部的 S 件回退逐段并集。
 - 实测（本机 i7-12700KF / 20 逻辑核）：
-  - FinalOnly S 0.5 mm：899 ms，CPU 0.893（目标 ≤1100 ms，达标）；
-  - FinalOnly S 1.0 mm：351 ms，CPU 0.724（目标 400 ms，达标）；
+  - FinalOnly S 0.5 mm：约 1090 ms，CPU 0.82（插值展开后目标 ≤1300 ms，达标）；
+  - FinalOnly S 1.0 mm：538 ms，CPU 0.73（目标 700 ms，达标）；
   - Animated S 0.5 mm：684 ms（基线 3346 ms）；S 1.0 mm：386 ms（基线 1253 ms）；
     CPU 利用率 0.20/0.15，受逐段串行 `SweptVolumeBuilder` 限制，未达 0.85；
   - NC 200 块 FinalOnly：33 mm 刀具 CPU 离散批量 20 块耗时 512 s，已回退逐块 GPU

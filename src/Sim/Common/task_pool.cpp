@@ -116,15 +116,15 @@ void TaskPool::waitLowIdle() {
 }
 
 void TaskPool::stop() {
-    if (stopping_.exchange(true)) {
-        for (std::thread& t : workers_)
-            if (t.joinable()) t.join();
-        workers_.clear();
-        return;
+    {
+        // 与等待谓词使用同一把锁修改变量，避免 worker 在 predicate 检查后、
+        // wait 前错过通知。
+        std::lock_guard<std::mutex> lock(mu_);
+        stopping_.store(true);
+        cvWork_.notify_all();
+        cvSlot_.notify_all();
+        cvLowIdle_.notify_all();
     }
-    cvWork_.notify_all();
-    cvSlot_.notify_all();
-    cvLowIdle_.notify_all();
     for (std::thread& t : workers_) {
         if (t.joinable()) t.join();
     }

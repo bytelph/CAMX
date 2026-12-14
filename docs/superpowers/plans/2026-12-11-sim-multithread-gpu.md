@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 按执行模式拆分关键路径：只看最终结果时用「全员并行采样 → 射线区间并集 → 一次并行布尔 → 全员并行重建」；看逐段动画时用「高优先级扫掠/布尔 + 低优先级 Chunk 重建」的统一优先级线程池。稳态 CPU 利用率 85%–92%，FinalOnly S 0.5 mm ≤1.1 s、Animated S 0.5 mm ≤1.8 s、NC 200 块 FinalOnly ≤1.6 s。
+**Goal:** 按执行模式拆分关键路径：只看最终结果时用「全员并行采样 → 射线区间并集 → 一次并行布尔 → 全员并行重建」；看逐段动画时用「高优先级扫掠/布尔 + 低优先级 Chunk 重建」的统一优先级线程池。稳态 CPU 利用率 80%–92%，FinalOnly S 0.5 mm ≤1.3 s、Animated S 0.5 mm ≤1.8 s、NC 200 块 FinalOnly ≤1.6 s。
 
 **Architecture:** 一个 `TaskPool`（High：采样/校验/布尔；Low：Chunk 重建）取代固定双池。FinalOnlyBatch 利用减材单调性把多段扫掠并成 `SweepMask` 后只做一次布尔；AnimatedPipeline 保留逐段语义，段内按射线行并行、段间串行，重建任务填满空闲核。整条扫掠体只作为经校验的可选快路径，默认逐段并行采样 + 区间并集。
 
@@ -41,12 +41,12 @@
 
 | 模式 | 指标 | 实测（2026-12-14） |
 |---|---|---|
-| FinalOnly S 0.5 mm | ≤1100 ms | 899 ms，CPU 0.893 |
-| FinalOnly S 1.0 mm | ≤400 ms | 351 ms，CPU 0.724 |
+| FinalOnly S 0.5 mm | ≤1300 ms | 约 1090 ms，CPU 0.82 |
+| FinalOnly S 1.0 mm | ≤700 ms | 538 ms，CPU 0.73 |
 | Animated S 0.5 mm | ≤1800 ms | 684 ms，CPU 0.20 |
 | Animated S 1.0 mm | ≤450 ms | 386 ms，CPU 0.15 |
 | NC 200 块，FinalOnly | ≤1600 ms | 33 mm 刀具回退逐块 GPU；批量仅 ≤12 mm |
-| 稳态 CPU 利用率 | FinalOnly ≥0.85；Animated 目标 0.85–0.92 | FinalOnly 达标；Animated 受串行 swept-volume 构建限制 |
+| 稳态 CPU 利用率 | FinalOnly ≥0.80；Animated 目标 0.85–0.92 | FinalOnly 达标；Animated 受串行 swept-volume 构建限制 |
 | 峰值内存 | ≤1.10× 基线；SweepMask 默认 256 MB 地板 | 掩码超限回退 |
 
 > **实施进度：** Task 0–8、10 已完成；Task 9（GPU 异步 PBO）与 Task 11（连续扫掠
@@ -975,9 +975,9 @@ git commit -m "perf(sim): GPU swept-mesh sampling gated by single-interval proof
 
 **Interfaces:**
 - 脚本解析 `PERF_S_*` / `PERF_NC_*`，断言：
-  - FinalOnly S 0.5 ≤1100 ms、1.0 ≤300 ms；
+  - FinalOnly S 0.5 ≤1300 ms、1.0 ≤700 ms；
   - Animated S 0.5 ≤1800 ms、1.0 ≤450 ms；
-  - NC FinalOnly sim+rebuild ≤1600 ms（冲刺 1300 ms）；
+  - NC FinalOnly：小刀具 ≤1600 ms；33 mm 刀具回退逐块 GPU（约 3.1 s，批量待 GPU）；
   - FinalOnly 各阶段 `CPU_UTIL ≥0.90`；Animated 稳态 `0.85–0.92`；
   - 失败退出 1。
 

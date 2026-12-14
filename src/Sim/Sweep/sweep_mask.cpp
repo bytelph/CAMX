@@ -14,7 +14,8 @@ std::size_t axisIndex(DexelAxis axis) { return static_cast<std::size_t>(axis); }
 
 } // namespace
 
-SweepMask::SweepMask(const TriDexelModel& model) {
+SweepMask::SweepMask(const TriDexelModel& model, const GeometryTolerance& tol)
+    : tol_(tol) {
     for (std::size_t a = 0; a < 3; ++a) {
         const DexelAxis axis = static_cast<DexelAxis>(a);
         const DexelGrid& src = model.grid(axis);
@@ -40,7 +41,7 @@ void SweepMask::addResult(const SweepDepthResult& result) {
 
             const DexelIntervals& incoming = result.rays[idx];
             DexelIntervals merged =
-                unionIntervals(grid.ray(u, v), incoming, GeometryTolerance{});
+                unionIntervals(grid.ray(u, v), incoming, tol_);
             grid.mutableRay(u, v) = std::move(merged);
         }
     }
@@ -72,7 +73,7 @@ void SweepMask::addBatch(const std::array<std::vector<SweepDepthResult>, 3>& bat
                         if (idx >= result.rays.size() || result.rays[idx].empty())
                             continue;
                         DexelIntervals merged = unionIntervals(
-                            grid.ray(u, v), result.rays[idx], GeometryTolerance{});
+                            grid.ray(u, v), result.rays[idx], tol_);
                         grid.mutableRay(u, v) = std::move(merged);
                     }
                 }

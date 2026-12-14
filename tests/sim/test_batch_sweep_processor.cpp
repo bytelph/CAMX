@@ -69,12 +69,14 @@ int main() {
     segOpts.useGpu = false;
     segOpts.sweepGeometry = SweepGeometry::Discrete;
     segOpts.roiFastPath = false;
-    segOpts.interpolation.maxLinearStep = 100.0; // 参考与批量使用同样的两端位姿
+    segOpts.interpolation.maxLinearStep = 1.0; // 与真实动画一致，批量也必须展开
 
     BatchSweepOptions batchOpts;
     batchOpts.tryWholePath = false;
     batchOpts.useGpu = false;
     batchOpts.continuous = false;
+    batchOpts.interpolation.maxLinearStep = 1.0;
+    batchOpts.interpolation.maxAngularStep = 0.05;
     batchOpts.sampleBatchSegments = 4;
 
     const ToolProfile flat = makeFlatEndProfile(6.0, 20.0);
@@ -101,8 +103,8 @@ int main() {
         const BatchSweepResult r = batch.apply(batched, {op}, pool);
         if (!r.ok) std::printf("batch1 failed: %s\n", r.message.c_str());
         CHECK(r.ok);
-        CHECK(r.sampledSegments == flatPoses.size() - 1);
-        CHECK(r.sampledPoses == flatPoses.size());
+        CHECK(r.sampledSegments == 20); // 5×4 mm，maxLinearStep=1 → 20 子段
+        CHECK(r.sampledPoses == 21);
         CHECK(r.changedRays > 0);
         expectGridsNear(ref, batched, 0.1);
     }
@@ -214,7 +216,7 @@ int main() {
         const BatchSweepResult r = BatchSweepProcessor(tol, opts).apply(model, {op}, pool);
         CHECK(r.ok);
         CHECK(monotonic);
-        CHECK(total == static_cast<int>(flatPoses.size() - 1));
+        CHECK(total == 20); // 5 个 4 mm 控制段，maxLinearStep=1 → 每段 4 个子段
         CHECK(lastDone == total);
     }
 

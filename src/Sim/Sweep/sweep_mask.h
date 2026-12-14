@@ -5,6 +5,7 @@
 // addBatch 按行分区并行，每行只由一个线程写。
 
 #include "Sim/Common/dexel_axis.h"
+#include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Sweep/sweep_depth_result.h"
 
@@ -18,7 +19,8 @@ class TaskPool;
 
 class SweepMask {
 public:
-    explicit SweepMask(const TriDexelModel& model);
+    explicit SweepMask(const TriDexelModel& model,
+                       const GeometryTolerance& tol = {});
 
     const DexelGrid& grid(DexelAxis axis) const {
         return grids_[static_cast<std::size_t>(axis)];
@@ -36,6 +38,7 @@ public:
 
 private:
     std::array<DexelGrid, 3> grids_;
+    GeometryTolerance tol_;
 };
 
 } // namespace camx::sim

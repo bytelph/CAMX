@@ -26,6 +26,21 @@ std::size_t modelMemoryBytes(const TriDexelModel& model) {
     return bytes;
 }
 
+std::vector<ToolPose> expandPoses(const std::vector<ToolPose>& poses,
+                                  const InterpolationConfig& cfg) {
+    if (poses.size() < 2) return poses;
+    std::vector<ToolPose> out;
+    out.reserve(poses.size() * 2);
+    for (std::size_t i = 0; i + 1 < poses.size(); ++i) {
+        const ToolPoseSet set =
+            ToolPoseInterpolator::interpolate(poses[i], poses[i + 1], cfg);
+        const std::size_t begin = (i == 0) ? 0 : 1; // 去掉与上一段重复的首点
+        for (std::size_t k = begin; k < set.poses.size(); ++k)
+            out.push_back(set.poses[k]);
+    }
+    return out;
+}
+
 void unionAabb(Aabb& dst, bool& have, const Aabb& src) {
     if (src.empty()) return;
     if (!have) {
@@ -161,28 +176,33 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 ? opts_.maxMaskBytes
                 : std::max<std::size_t>(modelBytes * 2, std::size_t{256} << 20);
 
+        std::vector<std::vector<ToolPose>> paths;
+        paths.reserve(ops.size());
         std::size_t totalSegments = 0;
         for (const BatchOperation& op : ops) {
-            if (op.poses.size() >= 2) totalSegments += op.poses.size() - 1;
+            paths.push_back(expandPoses(op.poses, opts_.interpolation));
+            if (paths.back().size() >= 2) totalSegments += paths.back().size() - 1;
         }
         std::size_t done = 0;
 
-        SweepMask mask(model);
+        SweepMask mask(model, tol_);
 
         auto report = [&]() -> bool {
             if (!opts_.progress) return true;
             return opts_.progress(static_cast<int>(done), static_cast<int>(totalSegments));
         };
 
-        for (const BatchOperation& op : ops) {
-            if (op.poses.size() < 2) continue;
-            const std::size_t segCount = op.poses.size() - 1;
+        for (std::size_t oi = 0; oi < ops.size(); ++oi) {
+            const BatchOperation& op = ops[oi];
+            const std::vector<ToolPose>& path = paths[oi];
+            if (path.size() < 2) continue;
+            const std::size_t segCount = path.size() - 1;
             bool opSampled = false;
 
             // ---- 可选整条快路径 ----
             if (opts_.tryWholePath) {
                 const SweptVolumeMesh sv =
-                    SweptVolumeBuilder(opts_.sweptVolume).build(op.profile, op.poses);
+                    SweptVolumeBuilder(opts_.sweptVolume).build(op.profile, path);
                 // 整条快路径只接受闭合扫掠体；顶部开放的整条网格在逐段并集对比中
                 // 会因开放边界配对产生差异，保守回退逐段并集。
                 bool allowed = !sv.fallbackRecommended && !sv.mesh.triangles.empty() &&
@@ -204,7 +224,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                         SweptMeshDepthSampler sampler(tol_, &pool);
                         SweepDepthResult r =
                             sampler.sample(axis, model.grid(axis), swept, sv.mesh,
-                                           op.poses.back().toolAxis);
+                                           path.back().toolAxis);
                         r.triDexelBaseVersion = model.version;
                         r.motionSegmentId = 0;
                         const SweepValidationReport rep = validateSweepDepthResult(
@@ -220,7 +240,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                             mask.addResult(sampled[static_cast<std::size_t>(axis)]);
                         result.wholePathUsed = true;
                         result.sampledSegments += segCount;
-                        result.sampledPoses += op.poses.size();
+                        result.sampledPoses += path.size();
                         done += segCount;
                         opSampled = true;
                         if (mask.memoryBytes() > maxMaskBytes) {
@@ -258,8 +278,8 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                                  [&](int b, int e) {
                     for (int i = b; i < e; ++i) {
                         const std::vector<ToolPose> two{
-                            op.poses[static_cast<std::size_t>(i)],
-                            op.poses[static_cast<std::size_t>(i) + 1]};
+                            path[static_cast<std::size_t>(i)],
+                            path[static_cast<std::size_t>(i) + 1]};
                         const Aabb swept = computeSweptAabb(op.tool.bounds, two, 0.0);
                         bool segOk = true;
                         for (DexelAxis axis : kAllAxes) {
@@ -357,7 +377,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
             }
 
             result.sampledSegments += segCount;
-            result.sampledPoses += op.poses.size();
+            result.sampledPoses += path.size();
             result.fallbackSegments += segCount;
         }
 

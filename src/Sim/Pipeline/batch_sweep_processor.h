@@ -8,6 +8,7 @@
 #include "Sim/Dexel/changed_dexel_ray.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 #include "Sim/Tool/revolved_profile.h"
 #include "Sim/Tool/tool_mesh.h"
@@ -35,6 +36,7 @@ struct BatchSweepOptions {
     std::size_t maxWholePathTriangleTests = 50000000;
     bool useGpu = false; // 仅单区间时启用（Task 9/11）
     bool continuous = true;
+    InterpolationConfig interpolation{1.0, 0.05}; // 与逐段动画的段边界一致
     std::size_t sampleBatchSegments = 64;
     std::size_t maxMaskBytes = 0; // 0 = 模型内存 ×2
     SweptVolumeConfig sweptVolume;

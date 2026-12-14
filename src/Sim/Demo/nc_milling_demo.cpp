@@ -271,6 +271,9 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             bopts.tryWholePath = false;
             bopts.continuous = false; // NC 走离散刀具/位姿采样
             bopts.useGpu = false;
+            bopts.interpolation.maxLinearStep =
+                std::clamp(job.dexelStep, 0.25, 1.0);
+            bopts.interpolation.maxAngularStep = 0.05;
             bopts.sampleBatchSegments = 64;
             bopts.progress = [&](int done, int total) {
                 if (callbacks.onProgress)

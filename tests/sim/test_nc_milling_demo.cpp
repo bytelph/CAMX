@@ -177,6 +177,30 @@ int main() {
         CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 25.0), 20.0, 1e-9);
     }
 
+    // ---- 1b. FinalOnlyBatch：并集掩码 + 一次布尔，长 G1 必须插值 ----
+    {
+        NcMillingJob job = smallJob(ncPath, stlPath);
+        job.finalOnlyBatch = true;
+        job.previewPercentStep = 1000.0;
+        int pages = 0;
+        NcMillingCallbacks cb;
+        cb.onPreviewPages = [&](const NcMillingProgress&, const ChunkPageBatch& b) {
+            ++pages;
+            CHECK(b.replaceAll);
+            return true;
+        };
+        cb.cancelled = [] { return false; };
+        const NcMillingSummary r = runNcMillingJob(job, cb);
+        CHECK(r.ok);
+        CHECK(!r.cancelled);
+        CHECK(pages >= 1);
+        CHECK(r.processedBlocks == 4u);
+        // 60 mm 的 G1 只取两个端点会漏切中间；插值后槽底应为 18。
+        CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 30.0), 18.0, 0.1);
+        CHECK_NEAR(topZ(r.stock.zGrid, 70.0, 30.0), 18.0, 0.1);
+        CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 10.0), 20.0, 1e-9);
+    }
+
     // ---- 2. 取消：第一块进度后停止，不再做最终重建 ----
     {
         NcMillingJob job = smallJob(ncPath, stlPath);

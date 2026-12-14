@@ -994,7 +994,8 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         TaskPool pool(workerBudget(), 64);
         SegmentRebuildPipeline rebuild(
             pool,
-            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         for (int i = 0; i < kSegments; ++i) {
@@ -1168,7 +1169,8 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
         TaskPool pool(workerBudget(), 64);
         SegmentRebuildPipeline rebuild(
             pool,
-            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
@@ -1342,7 +1344,8 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
         TaskPool pool(workerBudget(), 64);
         SegmentRebuildPipeline rebuild(
             pool,
-            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
@@ -1488,7 +1491,8 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
         TaskPool pool(workerBudget(), 64);
         SegmentRebuildPipeline rebuild(
             pool,
-            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
@@ -1648,7 +1652,8 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
         TaskPool pool(workerBudget(), 64);
         SegmentRebuildPipeline rebuild(
             pool,
-            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
@@ -1808,7 +1813,8 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
         TaskPool pool(workerBudget(), 64);
         SegmentRebuildPipeline rebuild(
             pool,
-            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
         MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
