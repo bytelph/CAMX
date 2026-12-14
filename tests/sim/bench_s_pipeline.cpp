@@ -10,6 +10,7 @@
 #include "Sim/Chunk/chunk_snapshot.h"
 #include "Sim/Common/dexel_axis.h"
 #include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Common/process_cpu_meter.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
@@ -99,13 +100,15 @@ std::size_t rebuildDirty(const TriDexelModel& model, ChunkManager& chunks,
 
 // 与 GUI 控制器一致的并行初始重建:快照重建走 AsyncChunkBuilder,发布串行。
 std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunks,
-                                 std::map<ChunkCoord, ChunkMesh>& visible) {
+                                 std::map<ChunkCoord, ChunkMesh>& visible,
+                                 int maxWorkers) {
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
     if (reqs.empty()) return 0;
 
     const unsigned hc = std::thread::hardware_concurrency();
     const int workers = static_cast<int>(
-        std::min<unsigned>(8u, std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
+        std::min<unsigned>(static_cast<unsigned>(std::max(1, maxWorkers)),
+                           std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
     const std::size_t pending =
         std::min<std::size_t>(32, std::max<std::size_t>(1, reqs.size()));
     AsyncChunkBuilder builder(
@@ -136,9 +139,9 @@ std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunk
     return collected;
 }
 
-void run(double step) {
-    std::printf("=== S pipeline, Dexel %.2f mm, chunk %.0f mm, %d segments ===\n", step,
-                kChunkSize, kSegments);
+void run(double step, int maxWorkers) {
+    std::printf("=== S pipeline, Dexel %.2f mm, chunk %.0f mm, %d segments, workers %d ===\n",
+                step, kChunkSize, kSegments, maxWorkers);
 
     const Clock::time_point tFill0 = Clock::now();
     TriDexelModel model =
@@ -153,7 +156,7 @@ void run(double step) {
 
     const Clock::time_point tInit0 = Clock::now();
     chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
-    const std::size_t initChunks = rebuildDirtyParallel(model, chunks, visible);
+    const std::size_t initChunks = rebuildDirtyParallel(model, chunks, visible, maxWorkers);
     const Clock::time_point tInit1 = Clock::now();
     const TriMesh initial = mergeVisible(visible);
     const Clock::time_point tInit2 = Clock::now();
@@ -177,6 +180,8 @@ void run(double step) {
     double rebuildMs = 0, mergeMs = 0;
     std::size_t changedRays = 0, rebuiltChunks = 0;
 
+    ProcessCpuMeter cpu;
+    cpu.start();
     const Clock::time_point tRun0 = Clock::now();
     for (int i = 0; i < kSegments; ++i) {
         const Clock::time_point t0 = Clock::now();
@@ -204,8 +209,11 @@ void run(double step) {
     const Clock::time_point tRun1 = Clock::now();
 
     const double totalRun = msSince(tRun0);
+    const double cpuUtil = cpu.utilization();
     const double accounted = processMs + rebuildMs + mergeMs;
     const auto pct = [&](double v) { return accounted > 0 ? 100.0 * v / accounted : 0.0; };
+    std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u\n",
+                cpuUtil, totalRun, ProcessCpuMeter::logicalProcessorCount());
 
     std::printf("\nStock fill: %.1f ms\n", fillMs);
     std::printf("Initial stock rebuild (parallel): %.1f ms (%zu chunks), "
@@ -247,6 +255,11 @@ int main(int argc, char** argv) {
         step = std::atof(argv[1]);
         if (step <= 0.0) step = 1.0;
     }
-    run(step);
+    int workers = 8;
+    if (argc > 2) {
+        workers = std::atoi(argv[2]);
+        if (workers < 1) workers = 1;
+    }
+    run(step, workers);
     return 0;
 }

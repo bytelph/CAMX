@@ -2,6 +2,7 @@
 // 用法: bench_nc_milling <nc> <blank.stl> [dexelStep=1.0] [maxBlocks=200]
 //        [chunkSize=20] [previewPercentStep=1000] [maxNcLines=0]
 
+#include "Sim/Common/process_cpu_meter.h"
 #include "Sim/Demo/nc_milling_demo.h"
 
 #include <cstdio>
@@ -42,7 +43,12 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    camx::sim::ProcessCpuMeter cpu;
+    cpu.start();
     const NcMillingSummary r = runNcMillingJob(job, cb);
+    std::printf("PERF_NC_CPU_UTIL=%.3f PERF_NC_SIM_MS=%.1f PERF_NC_REBUILD_MS=%.1f\n",
+                cpu.utilization(), r.simulationSeconds * 1000.0,
+                r.rebuildSeconds * 1000.0);
     std::printf("\nok=%d cancelled=%d msg=%s\n", r.ok ? 1 : 0, r.cancelled ? 1 : 0,
                 r.message.c_str());
     std::printf("blocks: %zu/%zu  applied=%zu rejected=%zu skippedRapids=%zu "

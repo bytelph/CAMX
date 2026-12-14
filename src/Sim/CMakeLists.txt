@@ -7,6 +7,8 @@ add_library(camx_sim STATIC
     Common/geometry_tolerance.h
     Common/dexel_axis.h
     Common/mat4.h
+    Common/process_cpu_meter.h
+    Common/process_cpu_meter.cpp
     Dexel/dexel_interval.h
     Dexel/dexel_interval.cpp
     Dexel/dexel_grid.h
