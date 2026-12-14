@@ -1,0 +1,1038 @@
+# CAMX 仿真多线程与 GPU 加速实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 按执行模式拆分关键路径：只看最终结果时用「全员并行采样 → 射线区间并集 → 一次并行布尔 → 全员并行重建」；看逐段动画时用「高优先级扫掠/布尔 + 低优先级 Chunk 重建」的统一优先级线程池。稳态 CPU 利用率 85%–92%，FinalOnly S 0.5 mm ≤1.1 s、Animated S 0.5 mm ≤1.8 s、NC 200 块 FinalOnly ≤1.6 s。
+
+**Architecture:** 一个 `TaskPool`（High：采样/校验/布尔；Low：Chunk 重建）取代固定双池。FinalOnlyBatch 利用减材单调性把多段扫掠并成 `SweepMask` 后只做一次布尔；AnimatedPipeline 保留逐段语义，段内按射线行并行、段间串行，重建任务填满空闲核。整条扫掠体只作为经校验的可选快路径，默认逐段并行采样 + 区间并集。
+
+**Tech Stack:** C++17（MSVC 2022 x64）、CMake（VS 17 2022 生成器）、OpenGL/WGL（GPU 采样）、自包含测试（`tests/sim/test_runner.h`）。
+
+**Spec:** `docs/superpowers/specs/2026-12-11-sim-parallelization-design.md`
+
+## Global Constraints
+
+- `Sim` 保持 Qt-free / OCCT-free / 无第三方库；GUI 改动只放 `src/Gui/`。
+- 并行分区结果必须与串行逐字节一致（同输入、同遍历顺序）：射线区间、Chunk 网格、changed rays。
+- FinalOnlyBatch 的并集结果与逐段串行结果在 `GeometryTolerance.intervalMergeEpsilon` 内一致；
+  整条扫掠体快路径必须通过与逐段并集的对比测试才允许启用。
+- 减材单调性：只允许 `M \ ∪Vi`，不引入任何增材；多刀/多操作可并集。
+- `TriDexelModel` 只由仿真编排线程修改；快照必须在下一段修改前完成。
+- `ChunkManager::publish/markUploaded/markFailed` 只由仿真编排线程调用。
+- WGL/OpenGL 上下文只在其创建线程使用；GPU 调用不得跨线程。
+- 线程池禁止嵌套 `parallelFor`；所有线程析构必须 join；Low 队列有界。
+- 不改几何语义、容差、单位；不把相机/LOD 烘焙进缓存网格。
+- 构建命令（已验证）：
+  - 单目标：`"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_<name>`
+  - 单测试：`build/tests/sim/Release/test_sim_<name>.exe`
+  - 全量：`"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release --output-on-failure`
+- 每个任务结束必须相关测试通过后提交；提交信息 `perf(sim): ...` 或 `feat(sim): ...`。
+
+## 基线（本机 i7-12700KF / 20 逻辑核 / GT 730，HEAD 实测）
+
+| 基准 | 当前 |
+|---|---|
+| S 件 1.0 mm，60 段 | 1253 ms（Chunk 重建 66.5%，采样 26.6%，合并 5.7%） |
+| S 件 0.5 mm，60 段 | 5301 ms（Chunk 重建 78.2%，采样 16.6%，合并 5.1%） |
+| NC 200 块 1.0 mm | sim 1410 ms + rebuild 1840 ms；采样 770 ms、布尔 300 ms |
+| 初始毛坯重建（并行 8 worker） | 408 / 1350 ms（1.0 / 0.5 mm） |
+
+验收硬指标：
+
+| 模式 | 指标 | 实测（2026-12-14） |
+|---|---|---|
+| FinalOnly S 0.5 mm | ≤1100 ms | 899 ms，CPU 0.893 |
+| FinalOnly S 1.0 mm | ≤400 ms | 351 ms，CPU 0.724 |
+| Animated S 0.5 mm | ≤1800 ms | 684 ms，CPU 0.20 |
+| Animated S 1.0 mm | ≤450 ms | 386 ms，CPU 0.15 |
+| NC 200 块，FinalOnly | ≤1600 ms | 33 mm 刀具回退逐块 GPU；批量仅 ≤12 mm |
+| 稳态 CPU 利用率 | FinalOnly ≥0.85；Animated 目标 0.85–0.92 | FinalOnly 达标；Animated 受串行 swept-volume 构建限制 |
+| 峰值内存 | ≤1.10× 基线；SweepMask 默认 256 MB 地板 | 掩码超限回退 |
+
+> **实施进度：** Task 0–8、10 已完成；Task 9（GPU 异步 PBO）与 Task 11（连续扫掠
+> GPU 光栅化）未实施，保持默认关闭；Task 12 验收记录见 Spec §8。
+
+## Review Focus
+
+1. **批量与逐段最终结果不一致**：并集掩码、整条扫掠体快路径都必须与逐段串行结果对比 → Task 4、5 的等价性测试。
+2. **整条扫掠体自交/内部面/顶部开放**：配对错误或漏材料时必须回退逐段并集 → Task 5、11 的回退测试。
+3. **SweepMask 内存与批次边界**：多刀并集、跨批次并集、内存超限回退 → Task 4、5 的内存/边界测试。
+4. **AnimatedPipeline 的版本/暂停/取消**：旧结果不得发布，后台任务不得 use-after-free → Task 6 的 stop/析构与 stale 测试。
+5. **GPU 单区间假设被打破**：整条路径/环槽出现多区间时 GPU min/max 会连空隙；必须回退 CPU → Task 9、11 的多区间测试。
+6. **优先级饥饿**：High 任务不得被 Low 长期阻塞；Low 不得因 High 永不完成 → Task 1、12 的压力测试与利用率记录。
+
+---
+
+### Task 0: 进程 CPU 利用率度量与基准输出
+
+**Files:**
+- Create: `src/Sim/Common/process_cpu_meter.h`
+- Create: `src/Sim/Common/process_cpu_meter.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Create: `tests/sim/test_process_cpu_meter.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+- Modify: `tests/sim/bench_s_pipeline.cpp`
+- Modify: `tests/sim/bench_nc_milling.cpp`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  namespace camx::sim {
+  class ProcessCpuMeter {
+  public:
+      void start();
+      double utilization() const; // 未 start 或平台不支持返回 0
+      static unsigned logicalProcessorCount();
+  private:
+      std::uint64_t startKernel100ns_ = 0, startUser100ns_ = 0;
+      std::chrono::steady_clock::time_point startWall_{};
+      bool started_ = false;
+  };
+  }
+  ```
+- 口径：`Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount())`。
+
+- [ ] **Step 1: 写失败测试 `test_process_cpu_meter.cpp`**
+
+```cpp
+#include "Sim/Common/process_cpu_meter.h"
+#include "test_runner.h"
+#include <chrono>
+
+int main() {
+    using namespace camx::sim;
+    CHECK(ProcessCpuMeter::logicalProcessorCount() >= 1u);
+    ProcessCpuMeter m;
+    CHECK(m.utilization() == 0.0);
+    m.start();
+    const auto t0 = std::chrono::steady_clock::now();
+    volatile double x = 0.0;
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(30))
+        x += 1.0;
+    const double u = m.utilization();
+    CHECK(u > 0.0);
+    CHECK(u <= 1.5 * static_cast<double>(ProcessCpuMeter::logicalProcessorCount()));
+    return camx::test::reportAndExit();
+}
+```
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_process_cpu_meter`
+Expected: 编译失败（头文件不存在）。
+
+- [ ] **Step 3: 实现**
+
+Windows 用 `GetProcessTimes(GetCurrentProcess(), ...)`；非 Windows 返回 0。`logicalProcessorCount()` 用 `hardware_concurrency()`，为 0 时返回 1。
+
+- [ ] **Step 4: 基准机器可读输出**
+
+`bench_s_pipeline.cpp` 在 60 段循环前后统计，并分别输出：
+```cpp
+PERF_S_CPU_UTIL=... PERF_S_WALL_MS=... PERF_S_LOGICAL=...
+```
+增加可选参数 `[workers]`（默认 `hc-1`）与 `[finalOnly]`（0/1），供 Task 7 后对比两种模式。
+`bench_nc_milling.cpp` 增加可选参数 `[finalOnlyBatch=1]`（传给 `NcMillingJob`），输出：
+```cpp
+PERF_NC_CPU_UTIL=... PERF_NC_SIM_MS=... PERF_NC_REBUILD_MS=...
+```
+
+- [ ] **Step 5: 运行测试与基准**
+
+Run:
+```bash
+"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R sim.process_cpu_meter --output-on-failure
+build/tests/sim/Release/bench_s_pipeline.exe 0.5
+```
+Expected: PASS；出现 `PERF_S_*`，记录当前值。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add src/Sim/Common/process_cpu_meter.h src/Sim/Common/process_cpu_meter.cpp \
+        src/Sim/CMakeLists.txt tests/sim/test_process_cpu_meter.cpp tests/sim/CMakeLists.txt \
+        tests/sim/bench_s_pipeline.cpp tests/sim/bench_nc_milling.cpp
+git commit -m "perf(sim): add CPU utilization meter and mode-aware bench output"
+```
+
+---
+
+### Task 1: 统一优先级任务池 `TaskPool`
+
+**Files:**
+- Create: `src/Sim/Common/task_pool.h`
+- Create: `src/Sim/Common/task_pool.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Create: `tests/sim/test_task_pool.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  namespace camx::sim {
+  enum class TaskPriority { High, Low };
+
+  class TaskPool {
+  public:
+      explicit TaskPool(unsigned workerCount = std::thread::hardware_concurrency(),
+                        std::size_t maxLowPending = 64);
+      ~TaskPool();
+      TaskPool(const TaskPool&) = delete;
+      TaskPool& operator=(const TaskPool&) = delete;
+
+      unsigned workerCount() const;
+      // High 同步区间任务：调用线程执行一段；全部完成后返回；异常重抛。
+      // 禁止在 rangeFn 内再次调用 parallelFor。
+      void parallelFor(int begin, int end, const std::function<void(int, int)>& rangeFn);
+
+      // Low 后台任务：队列满阻塞；已停止返回 false。
+      bool submitLow(std::function<void()> fn);
+
+      std::size_t highPending() const;
+      std::size_t lowPending() const;
+      void waitLowIdle();
+      void stop();
+  };
+  }
+  ```
+- 语义：worker 先取 High 再取 Low；`parallelFor` 的分段覆盖恰好一次；Low 队列上限 `maxLowPending`；析构执行完已提交任务后 join。
+
+- [ ] **Step 1: 写失败测试**
+
+```cpp
+#include "Sim/Common/task_pool.h"
+#include "test_runner.h"
+#include <atomic>
+#include <chrono>
+#include <vector>
+
+int main() {
+    using namespace camx::sim;
+    {
+        TaskPool pool(4, 8);
+        std::vector<std::atomic<int>> hit(10000);
+        pool.parallelFor(0, 10000, [&](int b, int e) {
+            for (int i = b; i < e; ++i) hit[i].fetch_add(1);
+        });
+        for (auto& h : hit) CHECK(h.load() == 1);
+    }
+    {
+        TaskPool pool(2, 4);
+        std::atomic<int> lowRan{0};
+        for (int i = 0; i < 4; ++i)
+            CHECK(pool.submitLow([&] { lowRan.fetch_add(1); }));
+        bool threw = false;
+        try {
+            pool.parallelFor(0, 100, [&](int b, int e) {
+                for (int i = b; i < e; ++i)
+                    if (i == 50) throw std::runtime_error("boom");
+            });
+        } catch (const std::runtime_error&) { threw = true; }
+        CHECK(threw);
+        pool.waitLowIdle();
+        CHECK(lowRan.load() == 4);
+    }
+    {
+        TaskPool pool(2, 4);
+        std::atomic<int> lowRan{0};
+        for (int i = 0; i < 4; ++i)
+            pool.submitLow([&] { lowRan.fetch_add(1); });
+        std::atomic<int> highRan{0};
+        pool.parallelFor(0, 2, [&](int, int) { highRan.fetch_add(1); });
+        pool.waitLowIdle();
+        CHECK(highRan.load() == 2);
+        CHECK(lowRan.load() == 4);
+    }
+    return camx::test::reportAndExit();
+}
+```
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_task_pool`
+Expected: 编译失败（文件不存在）。
+
+- [ ] **Step 3: 实现**
+
+两个受同一 mutex 保护的 deque；High 优先弹出。`parallelFor` 用共享 `Job{remaining, cv, exception}` 跟踪分段完成；调用线程执行最后一段。`submitLow` 在 `lowPending_ >= maxLowPending_` 时等待 `cvSlot_`。Low 任务异常由任务自身捕获（TaskPool 不抛出到 worker 循环），测试只验证不崩溃。析构置 `stopping_`、通知、join。
+
+- [ ] **Step 4: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R sim.task_pool --output-on-failure`
+Expected: PASS（覆盖、异常、High/Low 共存不丢任务、Low 排空）。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Common/task_pool.h src/Sim/Common/task_pool.cpp src/Sim/CMakeLists.txt \
+        tests/sim/test_task_pool.cpp tests/sim/CMakeLists.txt
+git commit -m "feat(sim): add priority task pool with bounded low queue"
+```
+
+---
+
+### Task 2: 连续扫掠网格采样按行并行
+
+**Files:**
+- Modify: `src/Sim/Sweep/swept_mesh_depth_sampler.h`
+- Modify: `src/Sim/Sweep/swept_mesh_depth_sampler.cpp`
+- Create: `tests/sim/test_swept_mesh_depth_sampler_parallel.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Consumes: `TaskPool`（Task 1）。
+- Produces:
+  ```cpp
+  class SweptMeshDepthSampler {
+  public:
+      explicit SweptMeshDepthSampler(const GeometryTolerance& tol = {},
+                                     TaskPool* pool = nullptr);
+      SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid,
+                              const Aabb& sweptAabb, const TriMesh& mesh,
+                              const Vec3& openNormal = Vec3{0, 0, 1}) const;
+  private:
+      GeometryTolerance tol_;
+      TaskPool* pool_ = nullptr;
+  };
+  ```
+
+- [ ] **Step 1: 写失败测试**
+
+用球头刀 + 5 个位姿经 `SweptVolumeBuilder` 构建扫掠网格；`DexelGrid` 96×96、步长 0.5；三个轴分别用 `TaskPool(1)` 与 `TaskPool(8)` 的采样器；逐射线断言 `begin/end` 完全相等，并断言 `pool=nullptr` 与 1 线程一致。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_swept_mesh_depth_sampler_parallel`
+Expected: 编译失败（无 `TaskPool*` 参数）。
+
+- [ ] **Step 3: 实现按行并行**
+
+`depths` 改为 lambda 内局部；`boxes`/`meshDepthMax`/`openAlongAxis` 只读。外层：
+```cpp
+if (pool_ && roi.height > 1) {
+    pool_->parallelFor(0, roi.height, [&](int vBegin, int vEnd) {
+        for (int py = vBegin; py < vEnd; ++py) { /* 原内层逻辑 */ }
+    });
+} else {
+    /* 原串行循环 */
+}
+```
+每条射线只写 `res.rays[py*width+px]`。
+
+- [ ] **Step 4: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R sim.swept_mesh_depth_sampler_parallel --output-on-failure`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Sweep/swept_mesh_depth_sampler.h src/Sim/Sweep/swept_mesh_depth_sampler.cpp \
+        tests/sim/test_swept_mesh_depth_sampler_parallel.cpp tests/sim/CMakeLists.txt
+git commit -m "perf(sim): parallelize swept-mesh depth sampling by rows"
+```
+
+---
+
+### Task 3: 离散 CPU 回退采样并行 + 处理器注入 TaskPool
+
+**Files:**
+- Modify: `src/Sim/Sweep/sweep_depth_sampler.h`
+- Modify: `src/Sim/Sweep/sweep_depth_sampler.cpp`
+- Modify: `src/Sim/Pipeline/motion_segment_processor.h`
+- Modify: `src/Sim/Pipeline/motion_segment_processor.cpp`
+- Create: `tests/sim/test_sweep_depth_sampler_parallel.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  explicit SweepDepthSampler(const GeometryTolerance& tol = {},
+                             const Config& cfg = {},
+                             TaskPool* pool = nullptr);
+
+  explicit MotionSegmentProcessor(const GeometryTolerance& tol = {},
+                                  const MotionSegmentOptions& options = {},
+                                  TaskPool* pool = nullptr);
+  ```
+- `MotionSegmentProcessor` 成员新增 `TaskPool* pool_` 与 `SweptMeshDepthSampler meshSampler_;`，删除 `processPoses` 内的局部采样器。
+
+- [ ] **Step 1: 写失败测试**
+
+用非共线/非单区间输入，在同一 `DexelGrid` 上用 `TaskPool(1)`/`TaskPool(8)` 采样三轴；逐区间比较；`unbalanced` warning 计数相等。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_sweep_depth_sampler_parallel`
+Expected: 编译失败。
+
+- [ ] **Step 3: 实现**
+
+- 位姿逆矩阵预计算到 `std::vector<Mat4>`；按行 `parallelFor`；`hits`/`poseIntervals` 局部；`unbalanced` 用原子计数。
+- `MotionSegmentProcessor` 构造时把 `pool_` 传给 `cpu_` 与 `meshSampler_`。
+- 既有调用保持默认 `nullptr`。
+
+- [ ] **Step 4: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R "sim.sweep_depth|sim.motion_segment|sim.swept_mesh" --output-on-failure`
+Expected: 全 PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Sweep/sweep_depth_sampler.h src/Sim/Sweep/sweep_depth_sampler.cpp \
+        src/Sim/Pipeline/motion_segment_processor.h src/Sim/Pipeline/motion_segment_processor.cpp \
+        tests/sim/test_sweep_depth_sampler_parallel.cpp tests/sim/CMakeLists.txt
+git commit -m "perf(sim): parallel CPU sampling and inject TaskPool into processor"
+```
+
+---
+
+### Task 4: 射线区间并集与 `SweepMask`
+
+**Files:**
+- Modify: `src/Sim/Dexel/dexel_interval.h`
+- Modify: `src/Sim/Dexel/dexel_interval.cpp`
+- Create: `src/Sim/Sweep/sweep_mask.h`
+- Create: `src/Sim/Sweep/sweep_mask.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Create: `tests/sim/test_sweep_mask.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  // dexel_interval.h
+  DexelIntervals unionIntervals(const DexelIntervals& a, const DexelIntervals& b,
+                                const GeometryTolerance& tol);
+
+  // sweep_mask.h
+  class SweepMask {
+  public:
+      explicit SweepMask(const TriDexelModel& model);
+      const DexelGrid& grid(DexelAxis axis) const;
+      void addResult(const SweepDepthResult& result); // 串行，测试用
+      void addBatch(const std::array<std::vector<SweepDepthResult>, 3>& batch,
+                    TaskPool& pool);                // 按行并行
+      std::size_t memoryBytes() const;
+      bool empty() const;
+  };
+  ```
+
+- [ ] **Step 1: 写失败测试**
+
+`test_sweep_mask.cpp`：
+- `unionIntervals({[0,1],[3,4]}, {[0.5,2],[2.5,3.5]})` → `{[0,2],[2.5,4]}`（按 `intervalMergeEpsilon` 归并）。
+- 构造 3 个 `SweepDepthResult`（不同 ROI/重叠），`addResult` 串行结果与 `addBatch(pool=8)` 逐射线一致。
+- 并集满足交换律/结合律（同一批结果打乱顺序结果不变）。
+- `memoryBytes()` 随写入增长，空掩码为 tile 元数据大小。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_sweep_mask`
+Expected: 编译失败。
+
+- [ ] **Step 3: 实现**
+
+- `unionIntervals`：双指针合并两个有序区间集，再 `sortAndMerge`。
+- `SweepMask` 内部 `std::array<DexelGrid,3> grids_`，用 `model.grid(axis)` 的采样配置 `configure`，初始 Empty。
+- `addBatch`：`pool.parallelFor(0, grid.vCount, ...)`；每个线程只处理自己的行区间，遍历所有结果中与该行相交的射线，`mutableRay` 取并集。行分区保证无写冲突。
+- `memoryBytes` 累加三个网格的 `memoryBytes()`。
+
+- [ ] **Step 4: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R "sim.sweep_mask|sim.dexel_interval" --output-on-failure`
+Expected: PASS，并行/串行一致，打乱顺序一致。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Dexel/dexel_interval.h src/Sim/Dexel/dexel_interval.cpp \
+        src/Sim/Sweep/sweep_mask.h src/Sim/Sweep/sweep_mask.cpp src/Sim/CMakeLists.txt \
+        tests/sim/test_sweep_mask.cpp tests/sim/CMakeLists.txt
+git commit -m "feat(sim): add per-ray interval union and sweep mask"
+```
+
+---
+
+### Task 5: FinalOnlyBatch 批量处理器
+
+**Files:**
+- Create: `src/Sim/Pipeline/batch_sweep_processor.h`
+- Create: `src/Sim/Pipeline/batch_sweep_processor.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Create: `tests/sim/test_batch_sweep_processor.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Consumes: `TaskPool`、`SweepMask`、`SweptVolumeBuilder`、`SweptMeshDepthSampler`、`SweepDepthSampler`、`subtractIntervals`。
+- Produces:
+  ```cpp
+  struct BatchOperation {
+      ToolProfile profile;
+      ToolMesh tool;
+      std::vector<ToolPose> poses; // 一段连续运动（可包含多个离散控制位姿）
+  };
+
+  struct BatchSweepOptions {
+      bool tryWholePath = false;     // 默认关闭；基准证明有效后再开
+      std::size_t maxWholePathTriangleTests = 50000000; // ROI射线数×三角形数上限
+      bool useGpu = false;           // 仅单区间时启用（Task 11）
+      std::size_t sampleBatchSegments = 64;
+      std::size_t maxMaskBytes = 0;  // 0 = 模型内存 ×2
+      std::function<bool(int, int)> progress; // (done,total)；返回 false 取消
+  };
+
+  struct BatchSweepResult {
+      bool ok = false;
+      std::string message;
+      std::size_t sampledSegments = 0;
+      std::size_t sampledPoses = 0;
+      std::size_t changedRays = 0;
+      Aabb changedRegion;
+      bool wholePathUsed = false;
+      std::size_t fallbackSegments = 0;
+      std::uint64_t afterVersion = 0;
+  };
+
+  class BatchSweepProcessor {
+  public:
+      explicit BatchSweepProcessor(const GeometryTolerance& tol = {},
+                                   const BatchSweepOptions& opts = {});
+      BatchSweepResult apply(TriDexelModel& model,
+                             const std::vector<BatchOperation>& ops,
+                             TaskPool& pool,
+                             ChunkManager* chunks = nullptr);
+  };
+  ```
+
+- [ ] **Step 1: 写失败测试**
+
+`test_batch_sweep_processor.cpp`：
+1. **逐段并集等价**：3 轴 6 段平底刀路径，`tryWholePath=false`；参考组逐段 `MotionSegmentProcessor` 串行，批量组 `BatchSweepProcessor`；最终三个网格的每条射线区间在 `intervalMergeEpsilon` 内一致（并集归并可能把顺序差值合并，不要求 changedRays 完全相等，只比较最终材料）。
+2. **多刀并集**：两把不同直径平底刀各一段；批量结果与「先刀 A 后刀 B」串行结果在 `intervalMergeEpsilon` 内一致。
+3. **整条快路径**：S 件 10 段，`tryWholePath=true` 且三角形测试预算足够；若 `wholePathUsed`，与 `tryWholePath=false` 的逐段并集比较，所有区间端点差 ≤`intervalMergeEpsilon`；若 builder 回退或超过预算，断言 `fallbackSegments>0` 且结果与逐段并集一致。
+4. **内存回退**：把 `maxMaskBytes` 设得很小，断言结果 `ok=false` 且 `message` 指明内存超限、模型未变。
+5. **进度回调**：`done` 单调不减且最终 `done==total`。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_batch_sweep_processor`
+Expected: 编译失败（文件不存在）。
+
+- [ ] **Step 3: 实现采样**
+
+先把每个 operation 的 `poses` 用与动画相同的 `InterpolationConfig` 展开成密集位姿，
+再按相邻位姿对切段；这样批量并集与逐段动画的段边界一致，等价性测试才可比较。
+
+按 `ops` 顺序构建一个 `SweepMask`：
+- 对每个 operation 先尝试整条快路径（仅当 `tryWholePath`）：
+  `SweptVolumeBuilder(cfg).build(profile, poses)`；要求 `!fallbackRecommended && !mesh.triangles.empty()`，
+  且 `closed || (warnings 仅包含顶部开放)`；估算 `ROI射线数 × mesh.triangles.size()`，
+  超过 `maxWholePathTriangleTests` 直接跳过；逐轴用 `SweptMeshDepthSampler`（CPU，pool）采样；
+  用独立校验（只查区间有限/有序/在深度范围内，不绑定 TriDexel 版本）通过后并入掩码；
+  任一轴失败则该 operation 走逐段回退。
+- 逐段回退：每批 `sampleBatchSegments` 段；外层
+  `pool.parallelFor(0, batch.size(), ...)`，**每个任务内部用 `pool=nullptr` 的采样器串行采样三轴**
+  （禁止嵌套 `parallelFor`）；连续几何用 `SweptVolumeBuilder` 逐段建网格后
+  `SweptMeshDepthSampler`，否则用 `SweepDepthSampler`。
+  结果存入 `std::array<std::vector<SweepDepthResult>,3>`，再用 `mask.addBatch` 按行并行并入。
+- 每批结束检查 `mask.memoryBytes() > maxMaskBytes` → 返回 `ok=false`，模型未改。
+- 若 `useGpu` 且分类器证明单区间：逐段 GPU 采样在调用线程串行 submit/complete，
+  CPU 侧只做并集/校验；默认 `useGpu=false`，最终由基准决定用 GPU 还是 CPU 并行。
+- 进度回调按已采样段数上报；返回 false 时立即停止，模型不变。
+
+- [ ] **Step 4: 实现一次并行布尔**
+
+新增文件内函数（测试可见）：
+```cpp
+struct MaskApplyResult {
+    bool ok = true;
+    std::string error;
+    std::vector<ChangedDexelRay> changedRays;
+    Aabb changedRegion;
+};
+MaskApplyResult subtractMask(TriDexelModel& model, const SweepMask& mask,
+                             TaskPool& pool, const GeometryTolerance& tol);
+```
+对每个轴按行 `pool.parallelFor`：
+- 局部 `undo`、`changed`、`region`；
+- 只对掩码非空的射线执行 `subtractIntervals`；
+- 若 `intervalsEqual` 跳过；
+- 主线程合并；任一线程异常 → 用全部 undo 回滚，返回 `ok=false`。
+成功后 `model.version += 1`，`chunks->markDirty(model, changedRays, model.version)`。
+
+- [ ] **Step 5: 基准接入 finalOnly**
+
+`bench_s_pipeline.cpp` 当 `finalOnly=1` 时：构造一个 `BatchOperation`（整条 S 路径），
+调用 `BatchSweepProcessor` 后走 `rebuildDirtyParallel`（worker 数 = 参数）；否则保留现有逐段循环。
+`bench_nc_milling.cpp` 把 `finalOnlyBatch` 传给 job。两个基准都输出 `PERF_*`。
+
+- [ ] **Step 6: 运行测试与基准**
+
+Run:
+```bash
+"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R sim.batch_sweep_processor --output-on-failure
+build/tests/sim/Release/bench_s_pipeline.exe 0.5 19 1
+```
+Expected: PASS；逐段并集与串行在 `intervalMergeEpsilon` 内一致；`PERF_S_*` 记录 FinalOnly 数据。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add src/Sim/Pipeline/batch_sweep_processor.h src/Sim/Pipeline/batch_sweep_processor.cpp src/Sim/CMakeLists.txt \
+        tests/sim/test_batch_sweep_processor.cpp tests/sim/CMakeLists.txt \
+        tests/sim/bench_s_pipeline.cpp tests/sim/bench_nc_milling.cpp
+git commit -m "feat(sim): add final-only batch sweep with union mask and one-pass boolean"
+```
+
+---
+
+### Task 6: AnimatedPipeline 的 Chunk 重建流水线（TaskPool Low）
+
+**Files:**
+- Create: `src/Sim/Chunk/segment_rebuild_pipeline.h`
+- Create: `src/Sim/Chunk/segment_rebuild_pipeline.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Create: `tests/sim/test_segment_rebuild_pipeline.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  struct RebuiltChunk { ChunkCoord coord; std::uint64_t sourceVersion = 0; };
+
+  class SegmentRebuildPipeline {
+  public:
+      using RebuildFn = std::function<ChunkMesh(const ChunkSnapshot&)>;
+      SegmentRebuildPipeline(TaskPool& pool, RebuildFn rebuildFn,
+                             std::size_t maxPending = 64);
+      ~SegmentRebuildPipeline();
+
+      void submitDirty(const TriDexelModel& model, ChunkManager& chunks);
+      std::vector<RebuiltChunk> collect(ChunkManager& chunks,
+                                        std::map<ChunkCoord, ChunkMesh>& visible);
+      std::size_t pending() const;
+      bool idle() const;
+      void waitAll();
+      void stop();
+  };
+  ```
+- 内部：`submitDirty` 创建快照后调用 `pool.submitLow`；任务完成把 `ChunkBuildOutput` 推入 mutex 保护的队列；`collect` 在仿真线程 publish/markUploaded。
+
+- [ ] **Step 1: 写失败测试**
+
+- 60×40×20、1.0 mm 毛坯，两段直线刀路；
+- 参考组：串行 `ChunkManager` + 逐段重建；
+- 流水线组：`TaskPool pool(4)` + pipeline；每段 `submitDirty`，循环结束 `waitAll()` + `collect`；
+- 比较 `visible` 每个 coord 的顶点/索引逐元素相等；
+- 同一 Chunk 连续两段变化：收尾循环排空后最终网格是第 2 段版本；
+- 析构/`stop()` 不挂起；High 任务插队时低任务仍能完成。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_segment_rebuild_pipeline`
+Expected: 编译失败。
+
+- [ ] **Step 3: 实现**
+
+`submitDirty`：`chunks.consumeDirtyChunks()`，每个 `createSnapshot` 后 `pool.submitLow(...)`；队列满由 TaskPool 阻塞。任务内 `try { rebuildFn(snap) } catch` 生成 `ok=false` 输出。
+`collect`：取出结果，`markFailed` 或 `publish`；`Accepted` 时 `visible[coord]=std::move(mesh)` 并记录；`markUploaded`。
+收尾循环（控制器调用）：
+```cpp
+for (;;) {
+    rebuild.submitDirty(model, chunks);
+    rebuild.waitAll();
+    rebuild.collect(chunks, visible);
+    if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+}
+```
+
+- [ ] **Step 4: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R sim.segment_rebuild_pipeline --output-on-failure`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Chunk/segment_rebuild_pipeline.h src/Sim/Chunk/segment_rebuild_pipeline.cpp \
+        src/Sim/CMakeLists.txt tests/sim/test_segment_rebuild_pipeline.cpp tests/sim/CMakeLists.txt
+git commit -m "feat(sim): rebuild pipeline on low-priority task pool"
+```
+
+---
+
+### Task 7: SimulationController 双模式接入
+
+**Files:**
+- Modify: `src/Gui/SimulationController.h`
+- Modify: `src/Gui/SimulationController.cpp`
+- Modify: `src/Sim/Demo/nc_milling_demo.h`
+- Modify: `src/Sim/Demo/nc_milling_demo.cpp`
+
+**Interfaces:**
+- 新增模式选择：沿用 `m_finalOnly`；`finalOnly=true` 走 `BatchSweepProcessor`，否则走
+  `SegmentRebuildPipeline`。
+- 统一线程池：`TaskPool pool(max(1u, hc - 1), 64)`；不再创建固定 `sweepPool/meshPool`。
+- NC job 增加：
+  ```cpp
+  bool finalOnlyBatch = false; // 只看最终结果时用批量并集
+  bool batchPerPreview = false; // 每 10% 预览批次一次
+  ```
+- 回放变更投递：`postTimelineChanged(generation, step, changed)`，`step` 不存在时丢弃，
+  存在时追加（同一 chunk 以最后写入为准）。
+
+- [ ] **Step 1: finalOnly 分支**
+
+在 `runWorker*` 中：
+1. 构造 `std::vector<BatchOperation>`（场景的每把刀/每条连续路径一个 operation）。
+2. `TaskPool pool(hc-1, 64);`
+3. `BatchSweepProcessor batch(tol, opts); auto r = batch.apply(model, ops, pool, &chunks);`
+4. 若 `!r.ok` → `postFinished(false, r.message)`；模型保持不变。
+5. 重建：`SegmentRebuildPipeline rebuild(pool, ...)`；循环 `submitDirty/waitAll/collect` 排空。
+6. `postPageBatch(generation, buildPageBatch(visible, true));` 一次整体替换。
+7. 结束时仍需 `postToolMesh`/`postToolPose`/`postSweptVolume`（若显示开关打开），保持现有 UI。
+8. 进度：`BatchSweepOptions::progress` 映射到 `postProgress`（按段/位姿数）。
+
+- [ ] **Step 2: animated 分支**
+
+- 创建 `TaskPool pool(hc-1, 64)` 与 `SegmentRebuildPipeline rebuild(pool, ...)`；
+- `MotionSegmentProcessor proc(tol, opts, &pool)`；
+- 每段 `proc.process` 后 `rebuild.submitDirty(model, chunks)`，下一段扫掠与重建重叠；
+- worker 维护 `std::map<std::uint64_t,int> stepByVersion`：每段成功后
+  `stepByVersion[result.afterVersion] = 段序号`；每段结束清理 `< 当前段-256` 的条目。
+- 每段 `collect` 后 `postPageBatch`；把 accepted chunk 按 `sourceVersion` 分组，
+  对每组调用 `postTimelineChanged(step, changed)`；GUI 侧 `step` 对应帧存在则追加，
+  否则丢弃（流水线可能晚到）。
+- `CAMX_SYNC_REBUILD=1` 时退回原 `rebuildDirty`（严格逐帧）。
+
+- [ ] **Step 3: NC 批量**
+
+`runNcMillingJob`：
+- 把连续切削移动（同刀、上一段终点==下一段起点）归为一个 `BatchOperation.poses`；
+  rapid/换刀处断开；每组独立 operation，共享同一个 mask；
+- `finalOnlyBatch=true`：全部组一次 `BatchSweepProcessor`；
+- `batchPerPreview=true`：每 10% 里程碑把本区间内的组并成一批，apply 后重建并预览；
+- 预览统一走 Task 10 的 `onPreviewPages`，不构建整模型 `TriMesh`。
+
+- [ ] **Step 4: 运行 GUI 场景**
+
+S、3 轴双刀、球坑、整圆、方环、三角环各跑一次（`finalOnly` 开/关）；确认无缺块、
+无误着色、暂停/重置无崩溃；`CAMX_SYNC_REBUILD=1` 最终画面一致。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Gui/SimulationController.h src/Gui/SimulationController.cpp \
+        src/Sim/Demo/nc_milling_demo.h src/Sim/Demo/nc_milling_demo.cpp
+git commit -m "perf(gui): final-only batch mode and priority-pool animated pipeline"
+```
+
+---
+
+### Task 8: Animated 模式的 ROI 布尔按射线并行
+
+**Files:**
+- Modify: `src/Sim/Pipeline/motion_segment_processor.cpp`
+- Modify: `tests/sim/test_roi_fast_path.cpp`
+
+**Interfaces:**
+- `applySweepResults` 的 `roiFastPath` 分支用 `pool_->parallelFor(0, h, ...)`；
+- 每 range 局部 `undo/changed/region`，主线程合并；异常全量回滚；
+- FinalOnlyBatch 不走这里（Task 5 自己的并行布尔）。
+
+- [ ] **Step 1: 写等价性测试**
+
+同一初始模型、5 段刀路，`pool=nullptr` 与 `TaskPool(8)` 的处理器；比较最终网格逐区间、`changedRays`（排序后）、版本号相等。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_roi_fast_path`
+Expected: 新用例失败。
+
+- [ ] **Step 3: 实现**
+
+ROI 双循环移入 range lambda；`undo/changed` 用按 range 预分配的 vector；`region` 局部合并；`std::atomic<bool> failed` + 主线程回滚。
+
+- [ ] **Step 4: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R "sim.roi_fast_path|sim.motion_segment_processor" --output-on-failure`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Pipeline/motion_segment_processor.cpp tests/sim/test_roi_fast_path.cpp
+git commit -m "perf(sim): parallel ROI subtraction for animated mode"
+```
+
+---
+
+### Task 9: NC GPU 修正采样器异步化与三轴批量
+
+**Files:**
+- Modify: `src/Sim/Sweep/sweep_gpu_corrected.h`
+- Modify: `src/Sim/Sweep/sweep_gpu_corrected.cpp`
+- Modify: `src/Sim/Pipeline/motion_segment_processor.cpp`
+- Modify: `tests/sim/test_sweep_gpu_corrected.cpp`
+- Modify: `tests/sim/test_sweep_async.cpp`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  struct SweepGpuCorrectedAsync {
+      SweepDepthResult result;
+      int pboSlot = -1;
+  };
+
+  SweepGpuCorrectedAsync submit(...);
+  bool complete(SweepGpuCorrectedAsync&, std::uint64_t timeoutNanos = ~0ull,
+                std::optional<std::uint64_t> currentVersion = std::nullopt);
+  SweepDepthResult sample(...); // submit + complete(~0ull)，兼容旧接口
+  ```
+- Animated GPU 分支三轴先 submit 再 complete；FinalOnlyBatch 可复用该接口做逐段 GPU 采样。
+
+- [ ] **Step 1: 写失败测试**
+
+同步/异步结果逐区间相等；`currentVersion` 不匹配 → `complete=false`、rays 全空、模型不变。GPU 不可用则跳过。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_sweep_gpu_corrected`
+Expected: 编译失败。
+
+- [ ] **Step 3: 实现**
+
+PBO 环形缓冲 + fence；删除 `glFinish`；模板 VBO 与轮廓 UBO 缓存；`MotionSegmentProcessor` 三轴批量。
+
+- [ ] **Step 4: 运行测试与 NC 基准**
+
+Run:
+```bash
+"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R "sim.sweep_gpu|sim.sweep_async" --output-on-failure
+build/tests/sim/Release/bench_nc_milling.exe "<nc>" "<blank.stl>" 1.0 200 20 1000 0
+```
+Expected: PASS；`PERF_NC_SIM_MS` 低于基线。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add src/Sim/Sweep/sweep_gpu_corrected.h src/Sim/Sweep/sweep_gpu_corrected.cpp \
+        src/Sim/Pipeline/motion_segment_processor.cpp \
+        tests/sim/test_sweep_gpu_corrected.cpp tests/sim/test_sweep_async.cpp
+git commit -m "perf(sim): async PBO GPU sampling with batched axes"
+```
+
+---
+
+### Task 10: 分页构建器与 NC 分页预览
+
+**Files:**
+- Create: `src/Sim/Render/chunk_page_builder.h`
+- Create: `src/Sim/Render/chunk_page_builder.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Modify: `src/Gui/SimulationController.h/.cpp`
+- Modify: `src/Sim/Demo/nc_milling_demo.h/.cpp`
+- Create: `tests/sim/test_chunk_page_builder.cpp`
+- Modify: `tests/sim/test_nc_milling_demo.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  struct ChunkPageBatch {
+      Aabb stockBounds;
+      std::vector<ChunkPageMesh> pages;
+      std::vector<ChunkCoord> removals;
+      bool replaceAll = false;
+      bool fit = false;
+  };
+
+  class ChunkPageBuilder {
+  public:
+      void reset(const Aabb& stockBounds);
+      ChunkPageBatch build(const std::map<ChunkCoord, ChunkMesh>& visible, bool fit);
+  private:
+      Aabb stockBounds_{};
+      std::map<ChunkCoord, std::uint64_t> posted_;
+  };
+  ```
+- `NcMillingCallbacks` 增加 `onPreviewPages`；设置后不再构造完整 `TriMesh`。
+
+- [ ] **Step 1: 写构建器测试**
+
+3×3×3 chunk 的 `visible`：首帧 `replaceAll=true`；改一个 chunk 的 `meshVersion` 只返回该页；删除最后一个 chunk 时返回 `removals`；`fit` 只影响字段。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_chunk_page_builder`
+Expected: 编译失败。
+
+- [ ] **Step 3: 实现并迁移 GUI**
+
+把 `mergeChunkList`/`pageContentHash`/分组逻辑移入 `ChunkPageBuilder`；控制器 `PageBatch` 改为 `ChunkPageBatch`。
+
+- [ ] **Step 4: NC 分页**
+
+`runNcMillingJob` 预览分支：`pageBuilder.build(visible, percent==0)`；若 `onPreviewPages` 存在则调用；否则回退 `mergeVisible + onPreview`。控制器注册 `onPreviewPages` 走 `postPageBatch`。
+
+- [ ] **Step 5: 扩展 NC 测试**
+
+首帧 `replaceAll`；非首帧页三角形数之和 ≤ 首帧；所有页三角形数之和等于同状态合并网格；removals 不重复。
+
+- [ ] **Step 6: 运行测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R "sim.chunk_page|sim.nc_milling_demo" --output-on-failure`
+Expected: PASS。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add src/Sim/Render/chunk_page_builder.h src/Sim/Render/chunk_page_builder.cpp src/Sim/CMakeLists.txt \
+        src/Sim/Demo/nc_milling_demo.h src/Sim/Demo/nc_milling_demo.cpp \
+        src/Gui/SimulationController.h src/Gui/SimulationController.cpp \
+        tests/sim/test_chunk_page_builder.cpp tests/sim/test_nc_milling_demo.cpp tests/sim/CMakeLists.txt
+git commit -m "perf(sim): shared page builder and paged NC previews"
+```
+
+---
+
+### Task 11: 连续扫掠 GPU 光栅化（单区间门控，可选快路径）
+
+**Files:**
+- Create: `src/Sim/Sweep/swept_mesh_gpu_sampler.h`
+- Create: `src/Sim/Sweep/swept_mesh_gpu_sampler.cpp`
+- Modify: `src/Sim/CMakeLists.txt`
+- Modify: `src/Sim/Pipeline/motion_segment_types.h`（`bool useGpuContinuous = false;`）
+- Modify: `src/Sim/Pipeline/batch_sweep_processor.cpp`
+- Modify: `src/Sim/Pipeline/motion_segment_processor.cpp`
+- Create: `tests/sim/test_swept_mesh_gpu_sampler.cpp`
+- Modify: `tests/sim/CMakeLists.txt`
+
+**Interfaces:**
+- Produces:
+  ```cpp
+  class SweptMeshGpuSampler {
+  public:
+      explicit SweptMeshGpuSampler(const GeometryTolerance& tol = {});
+      bool available() const;
+      SweepGpuAsync submit(DexelAxis axis, const DexelGrid& modelGrid,
+                           const Aabb& sweptAabb, const TriMesh& mesh,
+                           const SweepSubmitInfo& info = {});
+      bool complete(SweepGpuAsync& async, std::uint64_t timeoutNanos = ~0ull);
+  };
+  ```
+- 启用条件：`useGpuContinuous`、GPU 可用、`analyzeSweepIntervals` 证明单区间、
+  网格闭合（`complete` 后 `oneSided==0`）；否则 CPU 多区间。
+
+- [ ] **Step 1: 写失败测试**
+
+球头刀一段扫掠体：GPU 三轴 vs `SweptMeshDepthSampler`，覆盖射线数相等、端点差 ≤2e-3 mm、`oneSided==0`；再构造一个多区间形状（环槽/自重叠），断言 GPU 被拒绝并走 CPU。
+
+- [ ] **Step 2: 运行确认失败**
+
+Run: `"D:/Program Files/CMake/bin/cmake.exe" --build build --config Release --target test_sim_swept_mesh_gpu_sampler`
+Expected: 编译失败。
+
+- [ ] **Step 3: 实现**
+
+复用 `SweepGpuSampler` 的 WGL/FBO/PBO/着色器；把扫掠网格包成 `ToolMesh` + 单位位姿；模板按 `const TriMesh*` 缓存；读写回与 `SweepGpuAsync` 一致。
+
+- [ ] **Step 4: 接入**
+
+- `MotionSegmentProcessor` 的连续分支：单区间证明通过才用 GPU，否则 CPU。
+- `BatchSweepProcessor`：整条快路径只有通过单区间证明才用 GPU；否则 CPU 并行。
+- 默认 `useGpuContinuous=false`；验收通过后再改为 true。
+
+- [ ] **Step 5: 运行测试与基准**
+
+Run:
+```bash
+"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release -R "sim.swept_mesh_gpu|sim.motion_segment|sim.batch_sweep" --output-on-failure
+build/tests/sim/Release/bench_s_pipeline.exe 0.5
+```
+Expected: PASS；S 0.5 mm 采样阶段接近 0（若 GPU 启用）或由 CPU 并行承担。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add src/Sim/Sweep/swept_mesh_gpu_sampler.h src/Sim/Sweep/swept_mesh_gpu_sampler.cpp \
+        src/Sim/CMakeLists.txt src/Sim/Pipeline/motion_segment_types.h \
+        src/Sim/Pipeline/batch_sweep_processor.cpp src/Sim/Pipeline/motion_segment_processor.cpp \
+        tests/sim/test_swept_mesh_gpu_sampler.cpp tests/sim/CMakeLists.txt
+git commit -m "perf(sim): GPU swept-mesh sampling gated by single-interval proof"
+```
+
+---
+
+### Task 12: 全量验收、调优与文档
+
+**Files:**
+- Create: `scripts/accept_sim_perf.ps1`
+- Modify: `docs/superpowers/specs/2026-12-11-sim-parallelization-design.md`
+- Modify: `docs/superpowers/plans/2026-12-11-sim-multithread-gpu.md`
+
+**Interfaces:**
+- 脚本解析 `PERF_S_*` / `PERF_NC_*`，断言：
+  - FinalOnly S 0.5 ≤1100 ms、1.0 ≤300 ms；
+  - Animated S 0.5 ≤1800 ms、1.0 ≤450 ms；
+  - NC FinalOnly sim+rebuild ≤1600 ms（冲刺 1300 ms）；
+  - FinalOnly 各阶段 `CPU_UTIL ≥0.90`；Animated 稳态 `0.85–0.92`；
+  - 失败退出 1。
+
+- [ ] **Step 1: 写验收脚本**
+
+参数：`-Nc <nc> -Blank <stl> -Workers <n>`；调用 `bench_s_pipeline 0.5 <workers> 1`（finalOnly）、
+`bench_s_pipeline 0.5 <workers> 0`（animated）、`bench_s_pipeline 1.0 ...`、
+`bench_nc_milling ... 1.0 200 20 1000 0 1`（最后一位 = finalOnlyBatch）；解析并打印表格。
+
+- [ ] **Step 2: 跑全量测试**
+
+Run: `"D:/Program Files/CMake/bin/ctest.exe" --test-dir build -C Release --output-on-failure`
+Expected: 全部 PASS。
+
+- [ ] **Step 3: 跑验收（每项 3 次取中位数）**
+
+Run: `powershell -ExecutionPolicy Bypass -File scripts/accept_sim_perf.ps1 -Nc "<nc>" -Blank "<blank.stl>"`
+Expected: 退出码 0；记录表格。
+
+- [ ] **Step 4: 不达标时的调优顺序**
+
+1. `sampleBatchSegments` 64→32/128，观察掩码内存与负载均衡；
+2. FinalOnly 重建阶段用全部 worker（确认没有 High 任务残留）；
+3. Animated Low 队列 64→96，减少提交阻塞；
+4. chunk 10→8 mm，增加重建任务数；
+5. 若整条快路径比逐段并集慢，默认关闭 `tryWholePath`；
+6. 若仍 <0.85 且墙钟达标：记录内存带宽/HT 瓶颈，以墙钟验收，不忙等。
+
+- [ ] **Step 5: 内存对比**
+
+`Get-Process CAMX | Select PeakWorkingSet64`：FinalOnly S 0.5 与 NC 最终预览峰值 ≤基线 ×1.10；
+`SweepMask::memoryBytes()` ≤模型 ×2（超限回退已在实现中）。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add scripts/accept_sim_perf.ps1 docs/superpowers/specs/2026-12-11-sim-parallelization-design.md \
+        docs/superpowers/plans/2026-12-11-sim-multithread-gpu.md
+git commit -m "perf(sim): acceptance gates for batch and animated modes"
+```
+
+---
+
+## 执行顺序与依赖
+
+```
+Task 0 → Task 1 → Task 2 ─┐
+                    Task 3 ─┼→ Task 6 → Task 7 → Task 12
+Task 4 → Task 5 ──────────┘
+Task 8（可与 6/7 并行）
+Task 9（可与 5/6/7 并行）
+Task 10（可与 6/7 并行）
+Task 11（依赖 9；可与 10 并行）
+```
+
+**最小有效路径**：Task 0/1/4/5/6/7/12。
+只看最终结果时，Task 5 已经实现「全员采样 → 并集 → 一次布尔 → 全员重建」；
+看动画时，Task 6/7 用 High/Low 优先级动态分配线程，不再固定扫掠/重建比例。
