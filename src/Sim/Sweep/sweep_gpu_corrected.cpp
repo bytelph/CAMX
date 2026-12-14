@@ -3,6 +3,7 @@
 #include "Sim/Common/mat4.h"
 #include "Sim/Sweep/dexel_projection.h"
 #include "Sim/Sweep/gl_wgl.h"
+#include "Sim/Sweep/pbo_ring.h"
 #include "Sim/Sweep/profile_segment_gpu.h"
 #include "Sim/Sweep/sweep_corrected_shaders.h"
 
@@ -122,6 +123,7 @@ struct SweepGpuCorrectedSampler::Impl {
     GLuint program = 0;
     GeometryTolerance tol;
     std::map<std::pair<int, int>, FboEntry> fboPool;
+    PboRingBuffer pboRing{16};
     std::string initError_;
 
     // 持久模板/位姿缓冲。
@@ -232,6 +234,7 @@ struct SweepGpuCorrectedSampler::Impl {
             return;
         }
         auto& g = ctx.gl;
+        pboRing.clear(g);
         for (auto& kv : fboPool) {
             destroyFbo(g, kv.second);
         }
@@ -290,12 +293,12 @@ const std::string& SweepGpuCorrectedSampler::error() const {
 
 SweepGpuStats SweepGpuCorrectedSampler::stats() const { return impl_->lastStats; }
 
-SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGrid& modelGrid,
-                                                  const Aabb& sweptAabb,
-                                                  const ToolProfile& profile,
-                                                  const ToolMesh& tool,
-                                                  const std::vector<ToolPose>& poses,
-                                                  const SweepSubmitInfo& info) {
+SweepAsync SweepGpuCorrectedSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
+                                            const Aabb& sweptAabb,
+                                            const ToolProfile& profile,
+                                            const ToolMesh& tool,
+                                            const std::vector<ToolPose>& poses,
+                                            const SweepSubmitInfo& info) {
     const AxisProjection pr = axisProjection(axis);
     const SweepRoi roi = computeSweepRoi(axis, modelGrid, sweptAabb, 1e-3);
 
@@ -323,12 +326,12 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
         poses.size() > 64;
     if (!impl_->available || roi.width <= 0 || roi.height <= 0 || poses.empty() ||
         tool.mesh.vertices.empty() || tool.mesh.triangles.empty() || overLimits) {
-        return res;
+        return SweepAsync{res, -1};
     }
 
     auto& ctx = impl_->ctx;
     if (!ctx.makeCurrent()) {
-        return res;
+        return SweepAsync{res, -1};
     }
     auto& g = ctx.gl;
 
@@ -439,8 +442,6 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
     g.drawArraysInstanced(GL_TRIANGLES, 0, count, instances);
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glFlush();
-    glFinish();
 
     impl_->lastStats.templateVertexBytes = verts.size() * sizeof(Vertex);
     impl_->lastStats.instanceCount = np;
@@ -449,11 +450,44 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
     impl_->lastStats.ssboPath = impl_->useSsbo;
     impl_->lastStats.submitCount = ++impl_->lastStats.submitCount;
 
-    std::vector<float> buf(npix * 2);
+    SweepAsync async;
+    async.result = std::move(res);
     g.bindFramebuffer(GL_READ_FRAMEBUFFER, fbo.fbo);
-    glReadPixels(0, 0, roi.width, roi.height, GL_RG, GL_FLOAT, buf.data());
+    async.pboSlot = impl_->pboRing.beginReadback(
+        g, roi.width, roi.height, GL_RG, GL_FLOAT);
 
-    res.rays.assign(npix, DexelIntervals{});
+    g.bindFramebuffer(GL_FRAMEBUFFER, 0);
+    g.bindVertexArray(0);
+    g.deleteBuffers(1, &segUbo);
+    ctx.doneCurrent();
+    return async;
+}
+
+bool SweepGpuCorrectedSampler::complete(
+    SweepAsync& async, std::uint64_t timeoutNanos,
+    std::optional<std::uint64_t> currentVersion) {
+    if (async.pboSlot < 0) return false;
+    auto& ctx = impl_->ctx;
+    if (!ctx.makeCurrent()) return false;
+    auto& g = ctx.gl;
+    const std::size_t npix =
+        static_cast<std::size_t>(async.result.width) * async.result.height;
+    std::vector<float> buf(npix * 2);
+    const bool ok = impl_->pboRing.completeReadback(
+        g, async.pboSlot, buf.data(), npix * 2 * sizeof(float), timeoutNanos);
+    if (!ok) {
+        ctx.doneCurrent();
+        return false;
+    }
+    if (currentVersion && *currentVersion != async.result.triDexelBaseVersion) {
+        async.result.rays.assign(npix, DexelIntervals{});
+        async.result.warnings.push_back("stale GPU corrected readback discarded");
+        async.pboSlot = -1;
+        ctx.doneCurrent();
+        return false;
+    }
+
+    async.result.rays.assign(npix, DexelIntervals{});
     std::size_t oneSided = 0;
     for (std::size_t i = 0; i < npix; ++i) {
         const double b = static_cast<double>(buf[2 * i]);
@@ -462,24 +496,30 @@ SweepDepthResult SweepGpuCorrectedSampler::sample(DexelAxis axis, const DexelGri
         const bool hasT = buf[2 * i + 1] < SweepDepthResult::kNoDepth * 0.5f;
         if (hasB && hasT) {
             if (t - b > impl_->tol.minIntervalLength) {
-                res.rays[i].push_back({b, t});
+                async.result.rays[i].push_back({b, t});
             }
         } else if (hasB || hasT) {
             ++oneSided;
         }
     }
-    res.singleIntervalVerified = true;
+    async.result.singleIntervalVerified = true;
     if (oneSided > 0) {
-        res.warnings.push_back(
+        async.result.warnings.push_back(
             std::to_string(oneSided) +
             " GPU corrected readback pixels with only one depth bound (degenerate rasterization)");
     }
-
-    g.bindFramebuffer(GL_FRAMEBUFFER, 0);
-    g.bindVertexArray(0);
-    g.deleteBuffers(1, &segUbo);
+    async.pboSlot = -1;
     ctx.doneCurrent();
-    return res;
+    return true;
+}
+
+SweepDepthResult SweepGpuCorrectedSampler::sample(
+    DexelAxis axis, const DexelGrid& modelGrid, const Aabb& sweptAabb,
+    const ToolProfile& profile, const ToolMesh& tool,
+    const std::vector<ToolPose>& poses, const SweepSubmitInfo& info) {
+    SweepAsync async = submit(axis, modelGrid, sweptAabb, profile, tool, poses, info);
+    if (async.pboSlot >= 0) complete(async, ~0ull);
+    return async.result;
 }
 
 } // namespace camx::sim

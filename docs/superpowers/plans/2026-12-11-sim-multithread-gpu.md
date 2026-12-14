@@ -1133,5 +1133,5 @@ NC 33 mm：
 - P1：已完成。`StockDisplayMesh` + 未切削页直显；FinalOnly 只重建 dirty Chunk（116 个），重建 743→89 ms，总墙钟 1048→399 ms；Animated 首帧不再全量重建。
 - P2：部分完成。StockDisplayMesh 首帧已生效；`TaskPool::highReserve` 已实现但实测无收益（295 vs 281 ms），控制器暂不启用；页合并并行未做。
 - P3：已完成主体。NC 按操作组 GPU 实例化 + PBO 异步（3 组在飞），sim 1410→844 ms；NC 总 1950 ms，仍高于 1.6 s；最终 dirty Chunk 重建 1144 ms 是剩余大头。
-- Task 9：基础采样器 PBO 异步/多组在飞已完成；修正采样器异步未做。Task 11 未做。
+- Task 9：已完成。`SweepGpuSampler` 与 `SweepGpuCorrectedSampler` 均提供 PBO+fence 的 submit/complete；NC 使用基础采样器 3 组在飞，修正采样器补充了异步等价性/过期丢弃测试。Task 11 未做。
 - P4：未做。

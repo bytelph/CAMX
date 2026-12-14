@@ -177,8 +177,8 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   1. 毛坯直显 + 只重建 dirty Chunk 已完成：FinalOnly 重建从 743→89 ms，墙钟 1048→399 ms。
   2. NC 已从“逐子段 GPU 同步采样”改为“按操作组实例化 + PBO 多组在飞”，
      sim 从 1410→844 ms；仍未达 1.6 s，瓶颈转为最终 dirty Chunk 重建（1144 ms）。
-  3. Task 9 的 GPU 基础采样器 PBO 异步/多组在飞已完成；修正采样器异步与 Task 11
-     （连续扫掠 GPU 光栅化）仍未实施，默认关闭。
+  3. Task 9 已完成：基础采样器与修正采样器均支持 PBO + fence 的 submit/complete；
+     NC 使用基础采样器 3 组在飞。Task 11（连续扫掠 GPU 光栅化）未实施，默认关闭。
 - `SweepMask` 默认预算 256 MB（实心毛坯模型内存太小，2× 模型不够物化掩码）；
   超限回退逐段应用。
 

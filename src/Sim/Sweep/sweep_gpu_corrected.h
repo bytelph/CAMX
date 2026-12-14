@@ -14,7 +14,9 @@
 #include "Sim/Tool/revolved_profile.h"
 #include "Sim/Tool/tool_mesh.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,8 +37,17 @@ public:
     // Instanced 模板/位姿缓冲统计(Phase 6 / 审计 #2)。
     SweepGpuStats stats() const;
 
-    // 与 AnalyticSweepDepthSampler::sample 相同签名;GPU 不可用返回空射线(无覆盖)结果。
-    // 同步路径,不做 PBO/fence;info 仅用于填写结果元数据(设计 §7)。
+    // 异步提交：绘制 + PBO 回读 + fence，立即返回。
+    SweepAsync submit(DexelAxis axis, const DexelGrid& modelGrid, const Aabb& sweptAabb,
+                      const ToolProfile& profile, const ToolMesh& tool,
+                      const std::vector<ToolPose>& poses,
+                      const SweepSubmitInfo& info = {});
+
+    // 等待 fence 并解析区间；currentVersion 不一致则丢弃。
+    bool complete(SweepAsync& async, std::uint64_t timeoutNanos = ~0ull,
+                  std::optional<std::uint64_t> currentVersion = std::nullopt);
+
+    // 兼容旧接口：submit + complete(~0ull)。
     SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid, const Aabb& sweptAabb,
                             const ToolProfile& profile, const ToolMesh& tool,
                             const std::vector<ToolPose>& poses,

@@ -113,6 +113,33 @@ int main() {
         const SweepDepthResult d = gpu.sample(DexelAxis::Z, grid, swept, profile, tool, poses);
         CHECK(d.motionSegmentId == 0);
         CHECK(d.triDexelBaseVersion == 0);
+
+        // 异步 submit/complete 与同步 sample 结果一致。
+        SweepAsync async = gpu.submit(DexelAxis::Z, grid, swept, profile, tool, poses,
+                                      SweepSubmitInfo{42, 7});
+        CHECK(async.pboSlot >= 0);
+        CHECK(gpu.complete(async, ~0ull, 7));
+        CHECK(async.result.rays.size() == g.rays.size());
+        for (std::size_t i = 0;
+             i < std::min(async.result.rays.size(), g.rays.size()); ++i) {
+            CHECK(async.result.rays[i].size() == g.rays[i].size());
+            for (std::size_t k = 0;
+                 k < std::min(async.result.rays[i].size(), g.rays[i].size()); ++k) {
+                CHECK(async.result.rays[i][k].begin == g.rays[i][k].begin);
+                CHECK(async.result.rays[i][k].end == g.rays[i][k].end);
+            }
+        }
+
+        // 过期版本必须丢弃。
+        SweepAsync stale = gpu.submit(DexelAxis::Z, grid, swept, profile, tool, poses,
+                                      SweepSubmitInfo{43, 7});
+        CHECK(stale.pboSlot >= 0);
+        CHECK(!gpu.complete(stale, ~0ull, 8));
+        bool allEmpty = true;
+        for (const auto& ivs : stale.result.rays) {
+            if (!ivs.empty()) allEmpty = false;
+        }
+        CHECK(allEmpty);
     }
 
     // ================= 平底刀单刀位(平面,应近精确) =================
