@@ -52,6 +52,8 @@ add_library(camx_sim STATIC
     Sweep/swept_volume_builder.cpp
     Sweep/swept_mesh_depth_sampler.h
     Sweep/swept_mesh_depth_sampler.cpp
+    Sweep/sweep_mask.h
+    Sweep/sweep_mask.cpp
     Sweep/analytic_sweep_depth_sampler.h
     Sweep/analytic_sweep_depth_sampler.cpp
     Sweep/profile_segment_gpu.h

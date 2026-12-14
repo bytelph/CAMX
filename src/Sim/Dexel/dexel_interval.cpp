@@ -98,6 +98,16 @@ DexelIntervals subtractIntervals(const DexelIntervals& workpiece,
     return result;
 }
 
+DexelIntervals unionIntervals(const DexelIntervals& a, const DexelIntervals& b,
+                              const GeometryTolerance& tol) {
+    DexelIntervals out;
+    out.reserve(a.size() + b.size());
+    for (const DexelInterval& iv : a) out.push_back(iv);
+    for (const DexelInterval& iv : b) out.push_back(iv);
+    sortAndMerge(out, tol.intervalMergeEpsilon);
+    return out;
+}
+
 bool intervalsEqual(const DexelIntervals& a, const DexelIntervals& b, double eps) {
     if (a.size() != b.size()) {
         return false;

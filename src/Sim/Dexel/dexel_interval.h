@@ -203,6 +203,10 @@ DexelIntervals subtractIntervals(const DexelIntervals& workpiece,
                                  const DexelIntervals& sweep,
                                  const GeometryTolerance& tol);
 
+// 一维区间并集(扫掠覆盖并集)。输入需有序;输出有序/归并。
+DexelIntervals unionIntervals(const DexelIntervals& a, const DexelIntervals& b,
+                              const GeometryTolerance& tol);
+
 // 两个区间集合在 eps 容差内是否一致(用于判定射线是否「实际变化」)。
 bool intervalsEqual(const DexelIntervals& a, const DexelIntervals& b, double eps);
 
