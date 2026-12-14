@@ -35,8 +35,14 @@ bool anyCoverage(const SweepDepthResult& r) {
 } // namespace
 
 MotionSegmentProcessor::MotionSegmentProcessor(const GeometryTolerance& tol,
-                                               const MotionSegmentOptions& options)
-    : tol_(tol), options_(options), cpu_(tol), boolean_(tol) {}
+                                               const MotionSegmentOptions& options,
+                                               TaskPool* pool)
+    : tol_(tol),
+      options_(options),
+      pool_(pool),
+      cpu_(tol, SweepDepthSampler::Config{}, pool),
+      meshSampler_(tol, pool),
+      boolean_(tol) {}
 
 void MotionSegmentProcessor::ensureGpu() {
     if (!gpu_) {
@@ -138,8 +144,6 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
             }
             return continuousOk;
         };
-        SweptMeshDepthSampler meshSampler(tol_);
-
         std::array<SweepDepthResult, 3> results{};
         for (int i = 0; i < 3; ++i) {
             const DexelAxis axis = static_cast<DexelAxis>(i);
@@ -150,7 +154,7 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
 
             if (preferContinuous && ensureContinuous()) {
                 continuousUsed = true;
-                res = meshSampler.sample(axis, model.grid(axis), swept, sweptMesh.mesh,
+                res = meshSampler_.sample(axis, model.grid(axis), swept, sweptMesh.mesh,
                                          poses.back().toolAxis);
                 res.motionSegmentId = segmentId;
                 res.triDexelBaseVersion = model.version;

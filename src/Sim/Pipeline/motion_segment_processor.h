@@ -19,6 +19,7 @@
 #include "Sim/Sweep/sweep_depth_sampler.h"
 #include "Sim/Sweep/sweep_gpu.h"
 #include "Sim/Sweep/sweep_gpu_corrected.h"
+#include "Sim/Sweep/swept_mesh_depth_sampler.h"
 #include "Sim/Tool/revolved_profile.h"
 #include "Sim/Tool/tool_mesh.h"
 
@@ -29,10 +30,13 @@
 
 namespace camx::sim {
 
+class TaskPool;
+
 class MotionSegmentProcessor {
 public:
     explicit MotionSegmentProcessor(const GeometryTolerance& tol = {},
-                                    const MotionSegmentOptions& options = {});
+                                    const MotionSegmentOptions& options = {},
+                                    TaskPool* pool = nullptr);
 
     MotionSegmentResult process(TriDexelModel& model, const ToolProfile& profile,
                                 const ToolMesh& tool, const ToolPose& start,
@@ -59,7 +63,9 @@ private:
 
     GeometryTolerance tol_;
     MotionSegmentOptions options_;
+    TaskPool* pool_ = nullptr;
     SweepDepthSampler cpu_;
+    SweptMeshDepthSampler meshSampler_;
     TriDexelBoolean boolean_;
     std::unique_ptr<SweepGpuSampler> gpu_;
     std::unique_ptr<SweepGpuCorrectedSampler> corrected_;

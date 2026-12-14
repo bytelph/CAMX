@@ -13,6 +13,8 @@
 
 namespace camx::sim {
 
+class TaskPool;
+
 class SweepDepthSampler {
 public:
     struct Config {
@@ -21,8 +23,9 @@ public:
         double tangentEpsilon = 1e-9;    // |n·d| 下限:低于此值视为相切,丢弃
     };
 
-    explicit SweepDepthSampler(const GeometryTolerance& tol = {}, const Config& cfg = {})
-        : tol_(tol), cfg_(cfg) {}
+    explicit SweepDepthSampler(const GeometryTolerance& tol = {}, const Config& cfg = {},
+                               TaskPool* pool = nullptr)
+        : tol_(tol), cfg_(cfg), pool_(pool) {}
 
     SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid, const Aabb& sweptAabb,
                             const ToolMesh& tool,
@@ -31,6 +34,7 @@ public:
 private:
     GeometryTolerance tol_;
     Config cfg_;
+    TaskPool* pool_ = nullptr;
 };
 
 } // namespace camx::sim

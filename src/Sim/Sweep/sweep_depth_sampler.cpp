@@ -1,8 +1,10 @@
 #include "Sim/Sweep/sweep_depth_sampler.h"
 
+#include "Sim/Common/task_pool.h"
 #include "Sim/Sweep/dexel_projection.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -85,124 +87,144 @@ SweepDepthResult SweepDepthSampler::sample(DexelAxis axis, const DexelGrid& mode
 
     const TriMesh& mesh = tool.mesh;
     const double outwardSign = meshOutwardSign(mesh);
-    std::size_t unbalanced = 0;
-    std::vector<Hit> hits;
-    DexelIntervals poseIntervals;
-    hits.reserve(mesh.triangles.size());
-    poseIntervals.reserve(8);
+    std::atomic<std::size_t> unbalanced{0};
 
-    for (int py = 0; py < roi.height; ++py) {
-        for (int px = 0; px < roi.width; ++px) {
-            // 射线原点:该 Dexel 网格中心,深度分量置 0;方向沿深度轴 +1。
-            Vec3 origin;
-            Vec3 dir;
-            origin[pr.uAxis] = roi.uMin + (roi.u0 + px) * roi.du;
-            origin[pr.vAxis] = roi.vMin + (roi.v0 + py) * roi.dv;
-            dir[pr.depthAxis] = 1.0;
+    std::vector<Mat4> invPoses;
+    invPoses.reserve(poses.size());
+    for (const ToolPose& pose : poses) invPoses.push_back(pose.toolToWorld.inverseRigid());
 
-            DexelIntervals rayIntervals;
-            for (const ToolPose& pose : poses) {
-                const Mat4 inv = pose.toolToWorld.inverseRigid();
-                const Vec3 oL = inv.transformPoint(origin);
-                const Vec3 dL = inv.transformDirection(dir).normalized();
+    auto sampleRows = [&](int vBegin, int vEnd) {
+        std::vector<Hit> hits;
+        DexelIntervals poseIntervals;
+        hits.reserve(mesh.triangles.size());
+        poseIntervals.reserve(8);
+        std::size_t localUnbalanced = 0;
 
-                hits.clear();
-                for (const auto& tri : mesh.triangles) {
-                    const Vec3& a = mesh.vertices[tri[0]];
-                    const Vec3& b = mesh.vertices[tri[1]];
-                    const Vec3& c = mesh.vertices[tri[2]];
-                    double t = 0.0;
-                    if (!intersectRayTriangle(oL, dL, a, b, c, tol_.intersectionEpsilon, t)) {
+        for (int py = vBegin; py < vEnd; ++py) {
+            for (int px = 0; px < roi.width; ++px) {
+                // 射线原点:该 Dexel 网格中心,深度分量置 0;方向沿深度轴 +1。
+                Vec3 origin;
+                Vec3 dir;
+                origin[pr.uAxis] = roi.uMin + (roi.u0 + px) * roi.du;
+                origin[pr.vAxis] = roi.vMin + (roi.v0 + py) * roi.dv;
+                dir[pr.depthAxis] = 1.0;
+
+                DexelIntervals rayIntervals;
+                for (std::size_t pi = 0; pi < poses.size(); ++pi) {
+                    const ToolPose& pose = poses[pi];
+                    const Mat4& inv = invPoses[pi];
+                    const Vec3 oL = inv.transformPoint(origin);
+                    const Vec3 dL = inv.transformDirection(dir).normalized();
+
+                    hits.clear();
+                    for (const auto& tri : mesh.triangles) {
+                        const Vec3& a = mesh.vertices[tri[0]];
+                        const Vec3& b = mesh.vertices[tri[1]];
+                        const Vec3& c = mesh.vertices[tri[2]];
+                        double t = 0.0;
+                        if (!intersectRayTriangle(oL, dL, a, b, c,
+                                                  tol_.intersectionEpsilon, t)) {
+                            continue;
+                        }
+                        const Vec3 lp = oL + dL * t;
+                        const Vec3 wp = pose.toolToWorld.transformPoint(lp);
+                        const double depth = worldComp(wp, pr.depthAxis);
+
+                        // 世界法线(归一化);朝向由网格绕序归一化后的外法线决定。
+                        Vec3 nWorld =
+                            pose.toolToWorld
+                                .transformDirection((b - a).cross(c - a))
+                                .normalized();
+                        if (nWorld.lengthSq() <= 0.0) {
+                            continue; // 退化三角形
+                        }
+                        nWorld = nWorld * outwardSign;
+                        const double nd = nWorld.dot(dir);
+                        if (std::fabs(nd) <= cfg_.tangentEpsilon) {
+                            continue; // 相切:不参与配对
+                        }
+                        hits.push_back({depth, nd < 0.0});
+                    }
+                    if (hits.empty()) {
                         continue;
                     }
-                    const Vec3 lp = oL + dL * t;
-                    const Vec3 wp = pose.toolToWorld.transformPoint(lp);
-                    const double depth = worldComp(wp, pr.depthAxis);
 
-                    // 世界法线(归一化);朝向由网格绕序归一化后的外法线决定。
-                    Vec3 nWorld =
-                        pose.toolToWorld.transformDirection((b - a).cross(c - a)).normalized();
-                    if (nWorld.lengthSq() <= 0.0) {
-                        continue; // 退化三角形
-                    }
-                    nWorld = nWorld * outwardSign;
-                    const double nd = nWorld.dot(dir);
-                    if (std::fabs(nd) <= cfg_.tangentEpsilon) {
-                        continue; // 相切:不参与配对
-                    }
-                    hits.push_back({depth, nd < 0.0});
-                }
-                if (hits.empty()) {
-                    continue;
-                }
+                    // 按深度排序 + 聚簇;簇内混有进入/离开 → 相切/共享边,丢弃该簇。
+                    std::sort(hits.begin(), hits.end(),
+                              [](const Hit& x, const Hit& y) { return x.depth < y.depth; });
 
-                // 按深度排序 + 聚簇;簇内混有进入/离开 → 相切/共享边,丢弃该簇。
-                std::sort(hits.begin(), hits.end(),
-                          [](const Hit& x, const Hit& y) { return x.depth < y.depth; });
+                    poseIntervals.clear();
+                    bool open = false;
+                    double openDepth = 0.0;
+                    int enterCount = 0;
+                    int exitCount = 0;
+                    double clusterDepth = 0.0;
 
-                poseIntervals.clear();
-                bool open = false;
-                double openDepth = 0.0;
-                int enterCount = 0;
-                int exitCount = 0;
-                double clusterDepth = 0.0;
-
-                auto flushCluster = [&]() {
-                    if (enterCount > 0 && exitCount > 0) {
-                        return; // 相切 / 共享边
-                    }
-                    if (enterCount > 0) {
-                        if (!open) { // 未开区间遇进入 → 开;重复进入忽略
-                            open = true;
-                            openDepth = clusterDepth;
+                    auto flushCluster = [&]() {
+                        if (enterCount > 0 && exitCount > 0) {
+                            return; // 相切 / 共享边
                         }
-                    } else if (exitCount > 0) {
-                        if (open) { // 开区间遇离开 → 关闭并推入
-                            if (clusterDepth - openDepth > tol_.minIntervalLength) {
-                                poseIntervals.push_back({openDepth, clusterDepth});
+                        if (enterCount > 0) {
+                            if (!open) { // 未开区间遇进入 → 开;重复进入忽略
+                                open = true;
+                                openDepth = clusterDepth;
                             }
-                            open = false;
+                        } else if (exitCount > 0) {
+                            if (open) { // 开区间遇离开 → 关闭并推入
+                                if (clusterDepth - openDepth > tol_.minIntervalLength) {
+                                    poseIntervals.push_back({openDepth, clusterDepth});
+                                }
+                                open = false;
+                            } else {
+                                ++localUnbalanced; // 离开无对应进入
+                            }
+                        }
+                    };
+
+                    for (const Hit& h : hits) {
+                        if (enterCount + exitCount == 0 ||
+                            h.depth - clusterDepth > cfg_.hitClusterEpsilon) {
+                            flushCluster();
+                            clusterDepth = h.depth;
+                            enterCount = 0;
+                            exitCount = 0;
+                        }
+                        if (h.entering) {
+                            ++enterCount;
                         } else {
-                            ++unbalanced; // 离开无对应进入
+                            ++exitCount;
                         }
                     }
-                };
+                    flushCluster();
+                    if (open) {
+                        ++localUnbalanced; // 进入无对应离开(不闭合网格)
+                    }
 
-                for (const Hit& h : hits) {
-                    if (enterCount + exitCount == 0 ||
-                        h.depth - clusterDepth > cfg_.hitClusterEpsilon) {
-                        flushCluster();
-                        clusterDepth = h.depth;
-                        enterCount = 0;
-                        exitCount = 0;
-                    }
-                    if (h.entering) {
-                        ++enterCount;
-                    } else {
-                        ++exitCount;
-                    }
-                }
-                flushCluster();
-                if (open) {
-                    ++unbalanced; // 进入无对应离开(不闭合网格)
+                    sortAndMerge(poseIntervals, tol_.intervalMergeEpsilon);
+                    rayIntervals.insert(rayIntervals.end(), poseIntervals.begin(),
+                                        poseIntervals.end());
                 }
 
-                sortAndMerge(poseIntervals, tol_.intervalMergeEpsilon);
-                rayIntervals.insert(rayIntervals.end(), poseIntervals.begin(),
-                                    poseIntervals.end());
+                // 跨位姿合并(离散扫掠并集近似)。
+                sortAndMerge(rayIntervals, tol_.intervalMergeEpsilon);
+                const std::size_t idx =
+                    static_cast<std::size_t>(py) * static_cast<std::size_t>(roi.width) +
+                    static_cast<std::size_t>(px);
+                res.rays[idx] = std::move(rayIntervals);
             }
-
-            // 跨位姿合并(离散扫掠并集近似)。
-            sortAndMerge(rayIntervals, tol_.intervalMergeEpsilon);
-            const std::size_t idx =
-                static_cast<std::size_t>(py) * static_cast<std::size_t>(roi.width) +
-                static_cast<std::size_t>(px);
-            res.rays[idx] = std::move(rayIntervals);
         }
+        if (localUnbalanced > 0)
+            unbalanced.fetch_add(localUnbalanced, std::memory_order_relaxed);
+    };
+
+    if (pool_ != nullptr && roi.height > 1) {
+        pool_->parallelFor(0, roi.height, sampleRows);
+    } else {
+        sampleRows(0, roi.height);
     }
 
-    if (unbalanced > 0) {
-        res.warnings.push_back(std::to_string(unbalanced) +
+    if (unbalanced.load() > 0) {
+        res.warnings.push_back(std::to_string(unbalanced.load()) +
                                " unbalanced crossings in CPU sweep depth sampling "
                                "(open or non-watertight tool mesh)");
     }

@@ -30,6 +30,11 @@ add_executable(test_sim_sweep_depth_sampler
 )
 target_link_libraries(test_sim_sweep_depth_sampler PRIVATE camx_sim)
 
+add_executable(test_sim_sweep_depth_sampler_parallel
+    test_sweep_depth_sampler_parallel.cpp
+)
+target_link_libraries(test_sim_sweep_depth_sampler_parallel PRIVATE camx_sim)
+
 add_executable(test_sim_sweep_depth_multi_interval
     test_sweep_depth_multi_interval.cpp
 )
@@ -263,6 +268,7 @@ if(MSVC)
         test_sim_tool_mesh
         test_sim_tool_pose
         test_sim_sweep_depth_sampler
+        test_sim_sweep_depth_sampler_parallel
         test_sim_sweep_depth_multi_interval
         test_sim_sweep_gpu
         test_sim_analytic_surface
@@ -317,6 +323,7 @@ add_test(NAME sim.tool_profile COMMAND test_sim_tool_profile)
 add_test(NAME sim.tool_mesh COMMAND test_sim_tool_mesh)
 add_test(NAME sim.tool_pose COMMAND test_sim_tool_pose)
 add_test(NAME sim.sweep_depth_sampler COMMAND test_sim_sweep_depth_sampler)
+add_test(NAME sim.sweep_depth_sampler_parallel COMMAND test_sim_sweep_depth_sampler_parallel)
 add_test(NAME sim.sweep_depth_multi_interval COMMAND test_sim_sweep_depth_multi_interval)
 add_test(NAME sim.sweep_gpu COMMAND test_sim_sweep_gpu)
 add_test(NAME sim.analytic_surface COMMAND test_sim_analytic_surface)
