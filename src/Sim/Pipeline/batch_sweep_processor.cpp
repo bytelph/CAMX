@@ -223,6 +223,12 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                         result.sampledPoses += op.poses.size();
                         done += segCount;
                         opSampled = true;
+                        if (mask.memoryBytes() > maxMaskBytes) {
+                            result.ok = false;
+                            result.message = "sweep mask memory limit exceeded";
+                            result.afterVersion = model.version;
+                            return result;
+                        }
                         if (!report()) {
                             result.ok = false;
                             result.message = "cancelled";
