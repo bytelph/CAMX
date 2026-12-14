@@ -946,10 +946,16 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             BatchSweepProcessor batch(GeometryTolerance{}, bopts);
             const BatchSweepResult br = batch.apply(model, {op}, pool, &chunks);
             if (!br.ok) {
-                postFinished(generation, false,
-                             QStringLiteral("批量仿真失败：%1")
-                                 .arg(QString::fromStdString(br.message)),
-                             false);
+                const bool paused = m_cancel.load() && br.message == "cancelled";
+                if (paused) {
+                    postFinished(generation, true, QStringLiteral("已暂停：批量仿真"),
+                                 true);
+                } else {
+                    postFinished(generation, false,
+                                 QStringLiteral("批量仿真失败：%1")
+                                     .arg(QString::fromStdString(br.message)),
+                                 false);
+                }
                 return;
             }
             // 最终结果仍需重建整个毛坯表面（含未切削区域）。

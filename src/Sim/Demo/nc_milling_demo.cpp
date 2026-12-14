@@ -284,7 +284,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             const BatchSweepResult br = batch.apply(model, ops, pool, &chunks);
             summary.simulationSeconds = secondsSince(tSim);
             if (!br.ok) {
-                summary.message = br.message;
+                if (br.message == "cancelled") summary.cancelled = true;
+                else summary.message = br.message;
                 return summary;
             }
             const Clock::time_point tRebuild = Clock::now();
