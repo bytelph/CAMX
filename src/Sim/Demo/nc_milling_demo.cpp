@@ -63,9 +63,9 @@ std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunk
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
     if (reqs.empty()) return 0;
 
-    const unsigned hc = std::thread::hardware_concurrency();
-    const int workers = static_cast<int>(
-        std::min<unsigned>(8u, std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
+    const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
+    const int workers =
+        static_cast<int>(std::max(1u, std::min<unsigned>(16u, hc - 1)));
     const std::size_t pending =
         std::min<std::size_t>(32, std::max<std::size_t>(1, reqs.size()));
 

@@ -849,9 +849,7 @@ void SimulationController::rebuildDirtyParallel(
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
     if (reqs.empty()) return;
 
-    const unsigned hc = std::thread::hardware_concurrency();
-    const int workers = static_cast<int>(
-        std::min<unsigned>(8u, std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
+    const int workers = static_cast<int>(workerBudget());
     // 有界队列:细分辨率快照较大,限制在途数量,避免内存按 Chunk 数线性膨胀。
     const std::size_t pending =
         std::min<std::size_t>(32, std::max<std::size_t>(1, reqs.size()));
