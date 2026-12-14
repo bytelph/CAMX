@@ -1,0 +1,375 @@
+#include "Sim/Pipeline/batch_sweep_processor.h"
+
+#include "Sim/Chunk/chunk_manager.h"
+#include "Sim/Common/task_pool.h"
+#include "Sim/Dexel/tri_dexel_boolean.h"
+#include "Sim/Sweep/sweep_depth_sampler.h"
+#include "Sim/Sweep/sweep_mask.h"
+#include "Sim/Sweep/sweep_result_validation.h"
+#include "Sim/Sweep/swept_aabb.h"
+#include "Sim/Sweep/swept_mesh_depth_sampler.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <exception>
+#include <limits>
+#include <utility>
+
+namespace camx::sim {
+namespace {
+
+std::size_t modelMemoryBytes(const TriDexelModel& model) {
+    std::size_t bytes = sizeof(TriDexelModel);
+    for (DexelAxis axis : kAllAxes) bytes += model.grid(axis).memoryBytes();
+    return bytes;
+}
+
+void unionAabb(Aabb& dst, bool& have, const Aabb& src) {
+    if (src.empty()) return;
+    if (!have) {
+        dst = src;
+        have = true;
+        return;
+    }
+    dst.min.x = std::min(dst.min.x, src.min.x);
+    dst.min.y = std::min(dst.min.y, src.min.y);
+    dst.min.z = std::min(dst.min.z, src.min.z);
+    dst.max.x = std::max(dst.max.x, src.max.x);
+    dst.max.y = std::max(dst.max.y, src.max.y);
+    dst.max.z = std::max(dst.max.z, src.max.z);
+}
+
+struct UndoRay {
+    int u = 0;
+    int v = 0;
+    DexelIntervals before;
+};
+
+struct RangeData {
+    std::vector<UndoRay> undo;
+    std::vector<ChangedDexelRay> changed;
+    Aabb region{};
+    bool haveRegion = false;
+};
+
+void rollback(const std::array<std::vector<RangeData>, 3>& data, TriDexelModel& model) {
+    for (std::size_t a = data.size(); a-- > 0;) {
+        DexelGrid& grid = model.grid(static_cast<DexelAxis>(a));
+        const std::vector<RangeData>& ranges = data[a];
+        for (std::size_t r = ranges.size(); r-- > 0;) {
+            const std::vector<UndoRay>& undo = ranges[r].undo;
+            for (std::size_t k = undo.size(); k-- > 0;) {
+                grid.mutableRay(undo[k].u, undo[k].v) = undo[k].before;
+            }
+        }
+    }
+}
+
+} // namespace
+
+BatchSweepProcessor::BatchSweepProcessor(const GeometryTolerance& tol,
+                                         const BatchSweepOptions& opts)
+    : tol_(tol), opts_(opts) {}
+
+MaskApplyResult subtractMask(TriDexelModel& model, const SweepMask& mask,
+                             TaskPool& pool, const GeometryTolerance& tol) {
+    MaskApplyResult result;
+    std::array<std::vector<RangeData>, 3> allData;
+
+    for (int ai = 0; ai < 3; ++ai) {
+        const DexelAxis axis = static_cast<DexelAxis>(ai);
+        DexelGrid& grid = model.grid(axis);
+        std::vector<RangeData>& ranges = allData[static_cast<std::size_t>(ai)];
+        ranges.resize(static_cast<std::size_t>(std::max(0, grid.vCount)));
+        std::atomic<bool> failed{false};
+        // 并行逐射线写入前统一物化，避免同一 tile 被多个线程并发 materialize。
+        grid.materializeAll();
+
+        try {
+            pool.parallelFor(0, grid.vCount, [&](int vBegin, int vEnd) {
+                RangeData& rd = ranges[static_cast<std::size_t>(vBegin)];
+                for (int v = vBegin; v < vEnd; ++v) {
+                    for (int u = 0; u < grid.uCount; ++u) {
+                        const DexelIntervals& maskIv = mask.grid(axis).ray(u, v);
+                        if (maskIv.empty()) continue;
+
+                        const DexelIntervals& before = grid.ray(u, v);
+                        DexelIntervals after = subtractIntervals(before, maskIv, tol);
+                        if (intervalsEqual(before, after, tol.intervalMergeEpsilon))
+                            continue;
+
+                        const DexelIntervals removed =
+                            subtractIntervals(before, after, tol);
+                        rd.undo.push_back({u, v, before});
+                        grid.mutableRay(u, v) = std::move(after);
+
+                        const Aabb b =
+                            removedRayWorldBounds(grid, axis, u, v, removed);
+                        rd.changed.push_back({axis, static_cast<std::uint32_t>(u),
+                                              static_cast<std::uint32_t>(v), b});
+                        unionAabb(rd.region, rd.haveRegion, b);
+                    }
+                }
+            });
+        } catch (const std::exception& e) {
+            failed.store(true);
+            result.error = e.what();
+        } catch (...) {
+            failed.store(true);
+            result.error = "unknown exception in parallel mask subtract";
+        }
+
+        if (failed.load()) {
+            rollback(allData, model);
+            result.ok = false;
+            result.changedRays.clear();
+            return result;
+        }
+    }
+
+    Aabb region{};
+    bool haveRegion = false;
+    for (const std::vector<RangeData>& ranges : allData) {
+        for (const RangeData& rd : ranges) {
+            result.changedRays.insert(result.changedRays.end(), rd.changed.begin(),
+                                      rd.changed.end());
+            unionAabb(region, haveRegion, rd.region);
+        }
+    }
+    result.changedRegion = haveRegion ? region : Aabb{};
+
+    model.version += 1;
+    result.ok = true;
+    return result;
+}
+
+BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
+                                            const std::vector<BatchOperation>& ops,
+                                            TaskPool& pool, ChunkManager* chunks) {
+    BatchSweepResult result;
+    result.beforeVersion = model.version;
+    result.afterVersion = model.version;
+
+    try {
+        const std::size_t modelBytes = modelMemoryBytes(model);
+        // 实心毛坯用 Solid tile 表示，模型内存很小；掩码必须逐射线物化，不能用
+        // 2×模型内存做下限。默认给 256 MB 地板，显式预算仍可收紧（测试用）。
+        const std::size_t maxMaskBytes =
+            opts_.maxMaskBytes > 0
+                ? opts_.maxMaskBytes
+                : std::max<std::size_t>(modelBytes * 2, std::size_t{256} << 20);
+
+        std::size_t totalSegments = 0;
+        for (const BatchOperation& op : ops) {
+            if (op.poses.size() >= 2) totalSegments += op.poses.size() - 1;
+        }
+        std::size_t done = 0;
+
+        SweepMask mask(model);
+
+        auto report = [&]() -> bool {
+            if (!opts_.progress) return true;
+            return opts_.progress(static_cast<int>(done), static_cast<int>(totalSegments));
+        };
+
+        for (const BatchOperation& op : ops) {
+            if (op.poses.size() < 2) continue;
+            const std::size_t segCount = op.poses.size() - 1;
+            bool opSampled = false;
+
+            // ---- 可选整条快路径 ----
+            if (opts_.tryWholePath) {
+                const SweptVolumeMesh sv =
+                    SweptVolumeBuilder(opts_.sweptVolume).build(op.profile, op.poses);
+                // 整条快路径只接受闭合扫掠体；顶部开放的整条网格在逐段并集对比中
+                // 会因开放边界配对产生差异，保守回退逐段并集。
+                bool allowed = !sv.fallbackRecommended && !sv.mesh.triangles.empty() &&
+                               sv.closed;
+                if (allowed) {
+                    long double tests = 0.0L;
+                    for (DexelAxis axis : kAllAxes) {
+                        tests += static_cast<long double>(model.grid(axis).rayCount()) *
+                                 static_cast<long double>(sv.mesh.triangles.size());
+                    }
+                    if (tests > static_cast<long double>(opts_.maxWholePathTriangleTests))
+                        allowed = false;
+                }
+                if (allowed) {
+                    std::array<SweepDepthResult, 3> sampled;
+                    bool ok = true;
+                    const Aabb swept = sv.mesh.boundingBox();
+                    for (DexelAxis axis : kAllAxes) {
+                        SweptMeshDepthSampler sampler(tol_, &pool);
+                        SweepDepthResult r =
+                            sampler.sample(axis, model.grid(axis), swept, sv.mesh,
+                                           op.poses.back().toolAxis);
+                        r.triDexelBaseVersion = model.version;
+                        r.motionSegmentId = 0;
+                        const SweepValidationReport rep = validateSweepDepthResult(
+                            r, model.grid(axis), model.version, tol_);
+                        if (!rep.ok) {
+                            ok = false;
+                            break;
+                        }
+                        sampled[static_cast<std::size_t>(axis)] = std::move(r);
+                    }
+                    if (ok) {
+                        for (DexelAxis axis : kAllAxes)
+                            mask.addResult(sampled[static_cast<std::size_t>(axis)]);
+                        result.wholePathUsed = true;
+                        result.sampledSegments += segCount;
+                        result.sampledPoses += op.poses.size();
+                        done += segCount;
+                        opSampled = true;
+                        if (!report()) {
+                            result.ok = false;
+                            result.message = "cancelled";
+                            result.afterVersion = model.version;
+                            return result;
+                        }
+                    } else {
+                        result.fallbackSegments += segCount;
+                    }
+                } else {
+                    result.fallbackSegments += segCount;
+                }
+            }
+
+            if (opSampled) continue;
+
+            // ---- 逐段并行采样 + 区间并集 ----
+            std::vector<std::array<SweepDepthResult, 3>> segResults(segCount);
+            std::vector<char> segValid(segCount, 0);
+
+            const std::size_t batchSegs =
+                std::max<std::size_t>(1, opts_.sampleBatchSegments);
+            for (std::size_t base = 0; base < segCount; base += batchSegs) {
+                const std::size_t end = std::min(segCount, base + batchSegs);
+                pool.parallelFor(static_cast<int>(base), static_cast<int>(end),
+                                 [&](int b, int e) {
+                    for (int i = b; i < e; ++i) {
+                        const std::vector<ToolPose> two{
+                            op.poses[static_cast<std::size_t>(i)],
+                            op.poses[static_cast<std::size_t>(i) + 1]};
+                        const Aabb swept = computeSweptAabb(op.tool.bounds, two, 0.0);
+                        bool segOk = true;
+                        for (DexelAxis axis : kAllAxes) {
+                            SweepDepthResult r;
+                            bool got = false;
+
+                            if (opts_.continuous) {
+                                const SweptVolumeMesh sv =
+                                    SweptVolumeBuilder(opts_.sweptVolume)
+                                        .build(op.profile, two);
+                                if (!sv.fallbackRecommended &&
+                                    !sv.mesh.triangles.empty()) {
+                                    SweptMeshDepthSampler sampler(tol_, nullptr);
+                                    r = sampler.sample(axis, model.grid(axis), swept,
+                                                       sv.mesh, two.back().toolAxis);
+                                    r.triDexelBaseVersion = model.version;
+                                    r.motionSegmentId =
+                                        static_cast<std::uint64_t>(i + 1);
+                                    got = validateSweepDepthResult(
+                                              r, model.grid(axis), model.version, tol_)
+                                              .ok;
+                                }
+                            }
+                            if (!got) {
+                                SweepDepthSampler sampler(tol_, {}, nullptr);
+                                r = sampler.sample(axis, model.grid(axis), swept,
+                                                   op.tool, two);
+                                r.triDexelBaseVersion = model.version;
+                                r.motionSegmentId = static_cast<std::uint64_t>(i + 1);
+                                r.fallbackUsed = true;
+                                got = validateSweepDepthResult(
+                                          r, model.grid(axis), model.version, tol_)
+                                          .ok;
+                            }
+                            if (!got) {
+                                segOk = false;
+                                break;
+                            }
+                            segResults[static_cast<std::size_t>(i)]
+                                      [static_cast<std::size_t>(axis)] = std::move(r);
+                        }
+                        segValid[static_cast<std::size_t>(i)] = segOk ? 1 : 0;
+                    }
+                });
+
+                for (std::size_t i = base; i < end; ++i) {
+                    if (!segValid[i]) {
+                        result.ok = false;
+                        result.message = "segment sampling/validation failed";
+                        result.afterVersion = model.version;
+                        return result;
+                    }
+                }
+
+                std::array<std::vector<SweepDepthResult>, 3> axisBatch;
+                for (std::size_t i = base; i < end; ++i) {
+                    for (DexelAxis axis : kAllAxes) {
+                        axisBatch[static_cast<std::size_t>(axis)].push_back(
+                            std::move(segResults[i][static_cast<std::size_t>(axis)]));
+                    }
+                }
+                mask.addBatch(axisBatch, pool);
+
+                done += end - base;
+                if (mask.memoryBytes() > maxMaskBytes) {
+                    result.ok = false;
+                    result.message = "sweep mask memory limit exceeded";
+                    result.afterVersion = model.version;
+                    return result;
+                }
+                if (!report()) {
+                    result.ok = false;
+                    result.message = "cancelled";
+                    result.afterVersion = model.version;
+                    return result;
+                }
+            }
+
+            result.sampledSegments += segCount;
+            result.sampledPoses += op.poses.size();
+            result.fallbackSegments += segCount;
+        }
+
+        if (mask.empty()) {
+            result.ok = true;
+            result.afterVersion = model.version;
+            return result;
+        }
+
+        const MaskApplyResult applied = subtractMask(model, mask, pool, tol_);
+        if (!applied.ok) {
+            result.ok = false;
+            result.message = applied.error;
+            result.afterVersion = model.version;
+            return result;
+        }
+
+        result.changedRays = applied.changedRays.size();
+        result.changedRegion = applied.changedRegion;
+        result.afterVersion = model.version;
+        result.ok = true;
+
+        if (chunks != nullptr && !applied.changedRays.empty()) {
+            chunks->markDirty(model, applied.changedRays, model.version);
+        }
+        return result;
+    } catch (const std::exception& e) {
+        result.ok = false;
+        result.message = e.what();
+        result.afterVersion = model.version;
+        return result;
+    } catch (...) {
+        result.ok = false;
+        result.message = "unknown exception in batch sweep";
+        result.afterVersion = model.version;
+        return result;
+    }
+}
+
+} // namespace camx::sim

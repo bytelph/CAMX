@@ -11,6 +11,8 @@
 #include "Sim/Common/dexel_axis.h"
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Common/process_cpu_meter.h"
+#include "Sim/Common/task_pool.h"
+#include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
@@ -139,9 +141,10 @@ std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunk
     return collected;
 }
 
-void run(double step, int maxWorkers) {
-    std::printf("=== S pipeline, Dexel %.2f mm, chunk %.0f mm, %d segments, workers %d ===\n",
-                step, kChunkSize, kSegments, maxWorkers);
+void run(double step, int maxWorkers, bool finalOnly) {
+    std::printf("=== S pipeline, Dexel %.2f mm, chunk %.0f mm, %d segments, workers %d, "
+                "finalOnly %d ===\n",
+                step, kChunkSize, kSegments, maxWorkers, finalOnly ? 1 : 0);
 
     const Clock::time_point tFill0 = Clock::now();
     TriDexelModel model =
@@ -154,6 +157,46 @@ void run(double step, int maxWorkers) {
                         GeometryTolerance{});
     std::map<ChunkCoord, ChunkMesh> visible;
 
+    const ToolProfile profile = makeBallEndProfile(6.0, 20.0);
+    const ToolMesh tool = revolveProfile(profile, 32, 8);
+    const std::vector<ToolPose> poses = makeSPoses(kSegments);
+
+    if (finalOnly) {
+        ProcessCpuMeter cpu;
+        cpu.start();
+        const Clock::time_point t0 = Clock::now();
+
+        TaskPool pool(static_cast<unsigned>(maxWorkers), 64);
+        BatchOperation op;
+        op.profile = profile;
+        op.tool = tool;
+        op.poses = poses;
+        BatchSweepOptions bopts;
+        bopts.tryWholePath = false;
+        bopts.continuous = true;
+        bopts.useGpu = false;
+        bopts.sampleBatchSegments = 32;
+        BatchSweepProcessor batch(GeometryTolerance{}, bopts);
+        const BatchSweepResult br =
+            batch.apply(model, {op}, pool, &chunks);
+        if (!br.ok) {
+            std::printf("finalOnly batch failed: %s\n", br.message.c_str());
+            return;
+        }
+        // 最终结果模式不显示中间帧，但结束时必须重建整个毛坯表面（与 GUI 一致）。
+        chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        const std::size_t rebuilt =
+            rebuildDirtyParallel(model, chunks, visible, maxWorkers);
+        const TriMesh finalMesh = mergeVisible(visible);
+        const double wallMs = msSince(t0);
+        std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u\n",
+                    cpu.utilization(), wallMs, ProcessCpuMeter::logicalProcessorCount());
+        std::printf("FinalOnly: sampledSegments=%zu changedRays=%zu rebuilt=%zu tris=%zu\n",
+                    br.sampledSegments, br.changedRays, rebuilt,
+                    finalMesh.triangles.size());
+        return;
+    }
+
     const Clock::time_point tInit0 = Clock::now();
     chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
     const std::size_t initChunks = rebuildDirtyParallel(model, chunks, visible, maxWorkers);
@@ -164,10 +207,6 @@ void run(double step, int maxWorkers) {
         std::chrono::duration<double, std::milli>(tInit1 - tInit0).count();
     const double initMergeMs =
         std::chrono::duration<double, std::milli>(tInit2 - tInit1).count();
-
-    const ToolProfile profile = makeBallEndProfile(6.0, 20.0);
-    const ToolMesh tool = revolveProfile(profile, 32, 8);
-    const std::vector<ToolPose> poses = makeSPoses(kSegments);
 
     MotionSegmentOptions opts;
     opts.interpolation.maxLinearStep = 1.0;
@@ -260,6 +299,8 @@ int main(int argc, char** argv) {
         workers = std::atoi(argv[2]);
         if (workers < 1) workers = 1;
     }
-    run(step, workers);
+    bool finalOnly = false;
+    if (argc > 3) finalOnly = std::atoi(argv[3]) != 0;
+    run(step, workers, finalOnly);
     return 0;
 }

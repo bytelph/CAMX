@@ -99,6 +99,8 @@ add_library(camx_sim STATIC
     Pipeline/motion_segment_types.h
     Pipeline/motion_segment_processor.h
     Pipeline/motion_segment_processor.cpp
+    Pipeline/batch_sweep_processor.h
+    Pipeline/batch_sweep_processor.cpp
     Pipeline/sweep_batch.h
     Pipeline/sweep_batch.cpp
     Demo/three_axis_demo.h
