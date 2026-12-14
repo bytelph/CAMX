@@ -1036,3 +1036,93 @@ Task 11（依赖 9；可与 10 并行）
 **最小有效路径**：Task 0/1/4/5/6/7/12。
 只看最终结果时，Task 5 已经实现「全员采样 → 并集 → 一次布尔 → 全员重建」；
 看动画时，Task 6/7 用 High/Low 优先级动态分配线程，不再固定扫掠/重建比例。
+
+---
+
+## 偏差修复计划（2026-12-14 追加）
+
+### A. 实测结论（修正此前判断）
+
+FinalOnly S 0.5 mm，总 1048 ms：
+
+| 阶段 | 时间 | 进程 CPU 利用率 |
+|---|---|---|
+| 批量采样 + 并集 + 一次布尔 | 300 ms | 0.815 |
+| 全量 Chunk 重建 | 743 ms | 0.850 |
+| 快照创建（串行，合计） | 34 ms | — |
+| 整体 | 1048 ms | 0.815 |
+
+- **快照串行不是瓶颈**（34 ms，约 3%）。此前判断错误，已修正。
+- 重建占 71% 墙钟；19 个 worker 下 CPU 0.85，说明瓶颈是**内存带宽/缓存未命中**，不是线程数。
+- 20 逻辑核 = 8P+4E；0.85 × 20 = 17 个逻辑线程，物理核已基本饱和。**“逻辑核 90%”对内存受限的网格重建不可达**；物理核利用率已接近 100%。
+- 因此后续以**墙钟**为主指标；CPU 指标改为“物理核已饱和 + 逻辑核 ≥0.80”。
+
+NC 33 mm：
+
+- 200 块实测 **70,375 个插值位姿**；原逐块路径用一次 `glDrawElementsInstanced` 画完一整块的几百个位姿，再一次回读。
+- 批量路径把每个 1 mm 子段单独 GPU 采样，3 轴 × 7 万段 = 21 万次 `glFinish`+`glReadPixels` 同步往返；GPU 不可用/校验失败时回退 33 mm 刀具的 CPU 精确采样，20 块就要 512 s。
+- 根因是**丢失位姿实例化 + 同步回读**，不是批量并集本身。
+
+### B. 修复阶段
+
+#### P0：度量与验收口径（0.5 天）
+
+- 在 `bench_s_pipeline` 保留 `PHASE batch/rebuild` 与 `PERF_*_SNAPSHOT_MS`。
+- 增加 `PERF_S_PHYSICAL_UTIL = min(1, cpuTime/(wall×physicalCores))`；同时打印逻辑/物理利用率。
+- 验收改为：FinalOnly 墙钟 + 重建阶段 CPU ≥0.85；Animated 墙钟 + CPU ≥0.60；不再把“逻辑 90%”当硬门槛。
+
+#### P1：FinalOnly 减少重建工作量（1–2 天）
+
+目标：不再为未切削区域重建 945 个 Chunk。
+
+1. 新增 `StockDisplayMesh`：用毛坯 STL/长方体生成简单显示网格（长方体 12 三角形；STL 直接用原始网格）。
+2. `ChunkPageBuilder` 增加“页内容来源”：
+   - 页内所有 Chunk 都未切削 → 使用 `StockDisplayMesh` 对应页；
+   - 只有切削 Chunk → 用 Dexel 重建网格替换。
+3. `SimulationController` FinalOnly：
+   - 首帧/未切削页直接显示 StockDisplayMesh；
+   - 结束时只重建 dirty Chunk（约 116 个），而不是全部 945 个。
+4. 测试：
+   - 未切削页三角形数与 StockDisplayMesh 一致；
+   - 切削页替换后无裂缝/无整面误着色；
+   - FinalOnly S 0.5 目标 ≤500 ms（预期重建从 743→约 100–150 ms）。
+
+#### P2：Animated 优先级与阶段重叠（1–2 天）
+
+1. `TaskPool` 增加 `highReserve`：保留 `max(2, workers/4)` 个 worker 只取 High；其余先 High 再 Low。避免所有 worker 卡在 Low Chunk 重建。
+2. `SegmentRebuildPipeline` 的 Low 队列上限保持 `workerBudget()`；每段只提交 dirty Chunk。
+3. 页合并 `buildPageBatch` 放入 TaskPool（按页并行）；GUI 只负责投递。
+4. 初始毛坯直接用 StockDisplayMesh，取消首帧 846 ms 的全量 Chunk 重建。
+5. 目标：Animated S 0.5 ≤250 ms（当前 281），CPU ≥0.60。
+
+#### P3：NC 大刀具 GPU 批量（2–3 天）
+
+1. `BatchOperation` 增加 `gpuGroupSampling`：一个 operation 的 `poses` 是一个控制运动块的完整插值位姿集；不拆成相邻对。
+2. `BatchSweepProcessor` GPU 分支：
+   - 每个 operation 调一次 `SweepGpuSampler::sample`（内部 `glDrawElementsInstanced` 画全部位姿）；
+   - 只用基本 GPU 采样器（支持任意实例数），不再用逐子段 `SweepGpuCorrectedSampler`；
+   - 结果并入 `SweepMask`，多段再做一次并行布尔。
+3. 实现 Task 9 的 PBO 异步回读：三轴先 `submit`，再 `complete`；去掉 `glFinish`/阻塞 `glReadPixels`。
+4. NC 200 块目标 ≤1.8 s；若达不到，再评估 2.5D 高度场（纯 3 轴平底/球头刀，按 XY 射线算刀底最低 Z）。
+5. 测试：GPU 分组采样 vs 原逐块路径最终毛坯在 0.1 mm 内一致；长 G1 必须切到中间。
+
+#### P4：GPU 基础设施（可选，2–3 天）
+
+- Task 11 连续扫掠 GPU 光栅化：仅闭合/单区间启用，默认关闭。
+- 统一 WGL 上下文、FBO/PBO 池；所有 GPU 调用限制在单个线程。
+
+### C. 预期结果
+
+| 指标 | 当前 | P1/P2/P3 后预期 |
+|---|---|---|
+| FinalOnly S 0.5 | 1048 ms | 450–600 ms |
+| Animated S 0.5 | 281 ms | 200–250 ms |
+| Animated S 1.0 | 142 ms | 110–140 ms |
+| NC 200 FinalOnly | 2839 ms | 1600–2000 ms |
+| FinalOnly 逻辑 CPU | 0.82 | 0.75–0.85（任务更少，未必更高） |
+| 物理 CPU | 接近饱和 | 饱和 |
+
+### D. 明确的口径
+
+- 若必须用“任务管理器逻辑 CPU ≥90%”作为验收，当前负载结构下达不到；继续加线程只会增加上下文切换与内存争用。
+- 建议以 **墙钟 + 物理核饱和** 为准；逻辑 CPU 只作为回归指标（FinalOnly ≥0.75，Animated ≥0.55）。

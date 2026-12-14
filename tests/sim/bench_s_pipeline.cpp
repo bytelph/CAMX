@@ -39,6 +39,8 @@ constexpr int kSegments = 60;
 constexpr double kChunkSize = 10.0;
 constexpr double kPi = 3.14159265358979323846;
 
+double g_snapshotMs = 0.0; // 供阶段诊断：快照创建累计耗时
+
 double msSince(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
@@ -132,7 +134,10 @@ std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunk
     };
 
     for (const ChunkRebuildRequest& req : reqs) {
-        if (!builder.submit(chunks.createSnapshot(model, req.coord))) {
+        const Clock::time_point tSnap = Clock::now();
+        ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
+        g_snapshotMs += msSince(tSnap);
+        if (!builder.submit(std::move(snap))) {
             builder.stop();
             return collected;
         }
@@ -179,20 +184,33 @@ void run(double step, int maxWorkers, bool finalOnly) {
         bopts.useGpu = false;
         bopts.sampleBatchSegments = 256;
         BatchSweepProcessor batch(GeometryTolerance{}, bopts);
+        ProcessCpuMeter batchCpu;
+        batchCpu.start();
+        const Clock::time_point tBatch = Clock::now();
         const BatchSweepResult br =
             batch.apply(model, {op}, pool, &chunks);
+        const double batchMs = msSince(tBatch);
         if (!br.ok) {
             std::printf("finalOnly batch failed: %s\n", br.message.c_str());
             return;
         }
         // 最终结果模式不显示中间帧，但结束时必须重建整个毛坯表面（与 GUI 一致）。
         chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+        ProcessCpuMeter rebuildCpu;
+        rebuildCpu.start();
+        const Clock::time_point tRebuild = Clock::now();
         const std::size_t rebuilt =
             rebuildDirtyParallel(model, chunks, visible, maxWorkers);
+        const double rebuildMs = msSince(tRebuild);
         const TriMesh finalMesh = mergeVisible(visible);
         const double wallMs = msSince(t0);
-        std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u\n",
-                    cpu.utilization(), wallMs, ProcessCpuMeter::logicalProcessorCount());
+        std::printf("PHASE batchMs=%.1f batchCpu=%.3f rebuildMs=%.1f rebuildCpu=%.3f\n",
+                    batchMs, batchCpu.utilization(), rebuildMs,
+                    rebuildCpu.utilization());
+        std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u "
+                    "PERF_S_SNAPSHOT_MS=%.1f\n",
+                    cpu.utilization(), wallMs, ProcessCpuMeter::logicalProcessorCount(),
+                    g_snapshotMs);
         std::printf("FinalOnly: sampledSegments=%zu changedRays=%zu rebuilt=%zu tris=%zu\n",
                     br.sampledSegments, br.changedRays, rebuilt,
                     finalMesh.triangles.size());
@@ -287,8 +305,10 @@ void run(double step, int maxWorkers, bool finalOnly) {
     const double cpuUtil = cpu.utilization();
     const double accounted = processMs + rebuildMs + mergeMs;
     const auto pct = [&](double v) { return accounted > 0 ? 100.0 * v / accounted : 0.0; };
-    std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u\n",
-                cpuUtil, totalRun, ProcessCpuMeter::logicalProcessorCount());
+    std::printf("PERF_S_CPU_UTIL=%.3f PERF_S_WALL_MS=%.1f PERF_S_LOGICAL=%u "
+                "PERF_S_SNAPSHOT_MS=%.1f\n",
+                cpuUtil, totalRun, ProcessCpuMeter::logicalProcessorCount(),
+                g_snapshotMs);
 
     std::printf("\nStock fill: %.1f ms\n", fillMs);
     std::printf("Initial stock rebuild (parallel): %.1f ms (%zu chunks), "
