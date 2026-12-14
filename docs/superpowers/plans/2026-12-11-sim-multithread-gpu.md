@@ -1179,3 +1179,15 @@ NC 33 mm：
   大型 GUI 的 8% 是长 GPU 阶段摊平后的结果。
 - 如果希望 finalOnly 也把 CPU 拉高，只能用 `batchPerPreview` 的区间重建
   （会增加重复重建工作量），或改用 CPU 并行采样（大刀具会慢很多）。
+
+### J. sweep mask 内存超限修复（2026-12-14）
+
+- 现象：0.5 mm 实测案例到 159,258 段报 `sweep mask memory limit exceeded`。
+- 根因：`SweepMask::addBatch` 与 `subtractMask` 为了线程安全调用
+  `DexelGrid::materializeAll()`，在大网格下为**所有** tile 分配 256 条射线，
+  即使绝大多数没有被扫掠覆盖。
+- 修复：改为按 **tile 行** 分区并行。每个线程只写自己的 tile 行，只物化被覆盖的
+  tile；未切削区域保持 Empty/Solid，不分配逐射线数据。
+- 新增回归：2000×2000 大网格 + 16×16 稀疏结果，掩码内存 <20 MB。
+- 700 块 0.5 mm 最终结果批量路径不再报内存错误（基准 chunk=1000 的最终重建仍很慢，
+  GUI 默认 chunk=20）。

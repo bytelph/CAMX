@@ -54,27 +54,33 @@ void SweepMask::addBatch(const std::array<std::vector<SweepDepthResult>, 3>& bat
         if (grid.uCount <= 0 || grid.vCount <= 0) continue;
         if (batch[a].empty()) continue;
 
-        // 行分区写入前统一物化 tile，避免多个线程对同一 tile 并发 materialize。
-        grid.materializeAll();
-
-        pool.parallelFor(0, grid.vCount, [&](int vBegin, int vEnd) {
-            for (int v = vBegin; v < vEnd; ++v) {
-                for (const SweepDepthResult& result : batch[a]) {
-                    if (result.width <= 0 || result.height <= 0) continue;
-                    if (v < result.v0 || v >= result.v0 + result.height) continue;
-                    const int py = v - result.v0;
-                    for (int px = 0; px < result.width; ++px) {
-                        const int u = result.u0 + px;
-                        if (u < 0 || u >= grid.uCount) continue;
-                        const std::size_t idx =
-                            static_cast<std::size_t>(py) *
-                                static_cast<std::size_t>(result.width) +
-                            static_cast<std::size_t>(px);
-                        if (idx >= result.rays.size() || result.rays[idx].empty())
+        // 按 tile 行分区：每个线程只写自己的 tile 行，不会并发 materialize 同一
+        // tile；未覆盖的 tile 不分配逐射线数据，避免大工件 0.5 mm 下内存爆炸。
+        pool.parallelFor(0, grid.tilesV, [&](int tvBegin, int tvEnd) {
+            for (int tv = tvBegin; tv < tvEnd; ++tv) {
+                const int rowBegin = tv * DexelGrid::kTileSize;
+                const int rowEnd =
+                    std::min(grid.vCount, rowBegin + DexelGrid::kTileSize);
+                for (int v = rowBegin; v < rowEnd; ++v) {
+                    for (const SweepDepthResult& result : batch[a]) {
+                        if (result.width <= 0 || result.height <= 0) continue;
+                        if (v < result.v0 || v >= result.v0 + result.height)
                             continue;
-                        DexelIntervals merged = unionIntervals(
-                            grid.ray(u, v), result.rays[idx], tol_);
-                        grid.mutableRay(u, v) = std::move(merged);
+                        const int py = v - result.v0;
+                        for (int px = 0; px < result.width; ++px) {
+                            const int u = result.u0 + px;
+                            if (u < 0 || u >= grid.uCount) continue;
+                            const std::size_t idx =
+                                static_cast<std::size_t>(py) *
+                                    static_cast<std::size_t>(result.width) +
+                                static_cast<std::size_t>(px);
+                            if (idx >= result.rays.size() ||
+                                result.rays[idx].empty())
+                                continue;
+                            DexelIntervals merged = unionIntervals(
+                                grid.ray(u, v), result.rays[idx], tol_);
+                            grid.mutableRay(u, v) = std::move(merged);
+                        }
                     }
                 }
             }

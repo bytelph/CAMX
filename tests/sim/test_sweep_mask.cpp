@@ -110,5 +110,19 @@ int main() {
         CHECK(maskSerial.memoryBytes() > 0);
     }
 
+    // ---- 大网格稀疏掩码：只物化被覆盖的 tile，不能 materializeAll ----
+    {
+        TriDexelModel big;
+        for (DexelAxis axis : kAllAxes)
+            big.grid(axis).configure(2000, 2000, 0.0, 0.0, 0.5, 0.5);
+        SweepMask mask(big);
+        std::array<std::vector<SweepDepthResult>, 3> batch;
+        batch[2].push_back(makeResult(DexelAxis::Z, 1000, 1000, 16, 16, {0.0, 1.0}));
+        TaskPool pool(8);
+        mask.addBatch(batch, pool);
+        CHECK(!mask.empty());
+        CHECK(mask.memoryBytes() < 20u * 1024u * 1024u);
+    }
+
     return camx::test::reportAndExit();
 }

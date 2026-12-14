@@ -101,14 +101,18 @@ MaskApplyResult subtractMask(TriDexelModel& model, const SweepMask& mask,
         const DexelAxis axis = static_cast<DexelAxis>(ai);
         DexelGrid& grid = model.grid(axis);
         std::vector<RangeData>& ranges = allData[static_cast<std::size_t>(ai)];
-        ranges.resize(static_cast<std::size_t>(std::max(0, grid.vCount)));
+        ranges.resize(static_cast<std::size_t>(std::max(0, grid.tilesV)));
         std::atomic<bool> failed{false};
-        // 并行逐射线写入前统一物化，避免同一 tile 被多个线程并发 materialize。
-        grid.materializeAll();
 
         try {
-            pool.parallelFor(0, grid.vCount, [&](int vBegin, int vEnd) {
-                RangeData& rd = ranges[static_cast<std::size_t>(vBegin)];
+            // 按 tile 行分区：每个线程只物化/写自己的 tile 行，未切削 tile 不分配
+            // 逐射线数据，避免大工件 materializeAll 的内存爆炸。
+            pool.parallelFor(0, grid.tilesV, [&](int tvBegin, int tvEnd) {
+                RangeData& rd = ranges[static_cast<std::size_t>(tvBegin)];
+                for (int tv = tvBegin; tv < tvEnd; ++tv) {
+                    const int vBegin = tv * DexelGrid::kTileSize;
+                    const int vEnd =
+                        std::min(grid.vCount, vBegin + DexelGrid::kTileSize);
                 for (int v = vBegin; v < vEnd; ++v) {
                     for (int u = 0; u < grid.uCount; ++u) {
                         const DexelIntervals& maskIv = mask.grid(axis).ray(u, v);
@@ -130,6 +134,7 @@ MaskApplyResult subtractMask(TriDexelModel& model, const SweepMask& mask,
                                               static_cast<std::uint32_t>(v), b});
                         unionAabb(rd.region, rd.haveRegion, b);
                     }
+                }
                 }
             });
         } catch (const std::exception& e) {
