@@ -6,11 +6,14 @@
 #include "Sim/Chunk/chunk_manager.h"
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Chunk/chunk_snapshot.h"
+#include "Sim/Chunk/segment_rebuild_pipeline.h"
 #include "Sim/Common/dexel_axis.h"
 #include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Common/task_pool.h"
 #include "Sim/Demo/nc_milling_demo.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Dexel/dexel_grid.h"
+#include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 #include "Sim/Tool/tool_factory.h"
@@ -43,6 +46,11 @@ constexpr int kTriangleRingSegmentsPerSide = 12;
 constexpr int kTriangleRingSegments = 3 * kTriangleRingSegmentsPerSide;
 constexpr double kChunkSize = 10.0; // mm
 constexpr double kPi = 3.14159265358979323846;
+
+unsigned workerBudget() {
+    const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
+    return hc > 1 ? hc - 1 : 1;
+}
 
 // 五轴 S 件演示的毛坯尺寸(mm)。
 constexpr RectangularStockSpec kSStock{200.0, 80.0, 40.0};
@@ -920,6 +928,46 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
             sweptTriangleSteps(*swept, poses, 0));
 
+        if (finalOnly) {
+            TaskPool pool(workerBudget(), 64);
+            BatchOperation op;
+            op.profile = profile;
+            op.tool = tool;
+            op.poses = poses;
+            BatchSweepOptions bopts;
+            bopts.tryWholePath = false;
+            bopts.continuous = true;
+            bopts.useGpu = false;
+            bopts.sampleBatchSegments = 64;
+            bopts.progress = [this, generation](int done, int total) {
+                postProgress(generation, done, total);
+                return !m_cancel.load();
+            };
+            BatchSweepProcessor batch(GeometryTolerance{}, bopts);
+            const BatchSweepResult br = batch.apply(model, {op}, pool, &chunks);
+            if (!br.ok) {
+                postFinished(generation, false,
+                             QStringLiteral("批量仿真失败：%1")
+                                 .arg(QString::fromStdString(br.message)),
+                             false);
+                return;
+            }
+            // 最终结果仍需重建整个毛坯表面（含未切削区域）。
+            chunks.markDirtyRegion(triDexelModelAabb(model), model.version);
+            rebuildDirtyParallel(model, chunks, visible);
+            postToolMesh(generation, toolPtr);
+            postPageBatch(generation, buildPageBatch(visible, true));
+            postToolPose(generation, poses.back());
+            postSweptVolume(generation, swept, sweptSteps);
+            postProgress(generation, kSegments, kSegments);
+            postFinished(generation, true,
+                         QStringLiteral("S 件仿真完成（批量）：%1 段，最终版本 v%2")
+                             .arg(kSegments)
+                             .arg(static_cast<qulonglong>(model.version)),
+                         false);
+            return;
+        }
+
         if (!finalOnly) {
             // 刀具模板只上传一次;之后每段只更新位姿。首帧与毛坯一起显示。
             postToolMesh(generation, toolPtr);
@@ -938,7 +986,12 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         opts.useGpu = true;
         // 连续扫掠网格精度跟随 Dexel 步长(2–8 μm 弦高)。
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
-        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         for (int i = 0; i < kSegments; ++i) {
             if (m_cancel.load()) {
@@ -965,8 +1018,12 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             }
 
             if (!finalOnly) {
+                rebuild.submitDirty(model, chunks);
                 std::vector<ScrubChangedChunk> changed;
-                rebuildDirty(model, chunks, visible, &changed);
+                for (const RebuiltChunk& rc : rebuild.collect(chunks, visible)) {
+                    changed.push_back(
+                        {rc.coord, std::make_shared<const ChunkMesh>(visible[rc.coord])});
+                }
                 postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, poses[static_cast<std::size_t>(i) + 1]);
                 postTimelineStep(
@@ -984,6 +1041,15 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
                 return;
             }
         }
+
+        // 收尾排空：同一 Chunk 连续变化时旧结果可能 Stale，需要再次提交。
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
 
         if (finalOnly) {
             // 运行期间不刷新中间帧;结束时一次重建全部待更新 Chunk 并显示最终结果。
@@ -1094,7 +1160,12 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
         opts.useGpu = true;
         // 连续扫掠网格精度跟随 Dexel 步长(2–8 μm 弦高)。
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
-        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
         std::uint64_t segmentId = 0;
@@ -1138,7 +1209,12 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
                 ++completed;
                 if (!finalOnly) {
                     std::vector<ScrubChangedChunk> changed;
-                    rebuildDirty(model, chunks, visible, &changed);
+                    rebuild.submitDirty(model, chunks);
+                for (const RebuiltChunk& rc : rebuild.collect(chunks, visible)) {
+                    changed.push_back({rc.coord,
+                                       std::make_shared<const ChunkMesh>(
+                                           visible[rc.coord])});
+                }
                     postPageBatch(generation, buildPageBatch(visible, false));
                     postToolPose(generation, op.poses[i + 1]);
                     postTimelineStep(
@@ -1163,6 +1239,14 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
             return;
         if (!runOperation(demo.ballOp, ballTool, ballToolPtr, QStringLiteral("球头刀"), true))
             return;
+
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
@@ -1250,7 +1334,12 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
         opts.interpolation.maxAngularStep = 0.05;
         opts.useGpu = true;
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
-        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
         std::uint64_t segmentId = 0;
@@ -1283,7 +1372,12 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
             ++completed;
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
-                rebuildDirty(model, chunks, visible, &changed);
+                rebuild.submitDirty(model, chunks);
+                for (const RebuiltChunk& rc : rebuild.collect(chunks, visible)) {
+                    changed.push_back({rc.coord,
+                                       std::make_shared<const ChunkMesh>(
+                                           visible[rc.coord])});
+                }
                 postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
@@ -1293,6 +1387,14 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
             }
             postProgress(generation, completed, kBallHoleSegments);
         }
+
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
@@ -1378,7 +1480,12 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
         opts.interpolation.maxAngularStep = 0.05;
         opts.useGpu = true;
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
-        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
         std::uint64_t segmentId = 0;
@@ -1411,7 +1518,12 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
             ++completed;
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
-                rebuildDirty(model, chunks, visible, &changed);
+                rebuild.submitDirty(model, chunks);
+                for (const RebuiltChunk& rc : rebuild.collect(chunks, visible)) {
+                    changed.push_back({rc.coord,
+                                       std::make_shared<const ChunkMesh>(
+                                           visible[rc.coord])});
+                }
                 postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
@@ -1421,6 +1533,14 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
             }
             postProgress(generation, completed, kFlatCircleSegments);
         }
+
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
@@ -1520,7 +1640,12 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
         opts.interpolation.maxAngularStep = 0.05;
         opts.useGpu = true;
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
-        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
         std::uint64_t segmentId = 0;
@@ -1553,7 +1678,12 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
             ++completed;
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
-                rebuildDirty(model, chunks, visible, &changed);
+                rebuild.submitDirty(model, chunks);
+                for (const RebuiltChunk& rc : rebuild.collect(chunks, visible)) {
+                    changed.push_back({rc.coord,
+                                       std::make_shared<const ChunkMesh>(
+                                           visible[rc.coord])});
+                }
                 postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
@@ -1563,6 +1693,14 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
             }
             postProgress(generation, completed, kSquareRingSegments);
         }
+
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
@@ -1662,7 +1800,12 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
         opts.interpolation.maxAngularStep = 0.05;
         opts.useGpu = true;
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
-        MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+        MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
         int completed = 0;
         std::uint64_t segmentId = 0;
@@ -1695,7 +1838,12 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
             ++completed;
             if (!finalOnly) {
                 std::vector<ScrubChangedChunk> changed;
-                rebuildDirty(model, chunks, visible, &changed);
+                rebuild.submitDirty(model, chunks);
+                for (const RebuiltChunk& rc : rebuild.collect(chunks, visible)) {
+                    changed.push_back({rc.coord,
+                                       std::make_shared<const ChunkMesh>(
+                                           visible[rc.coord])});
+                }
                 postPageBatch(generation, buildPageBatch(visible, false));
                 postToolPose(generation, demo.op.poses[i + 1]);
                 postTimelineStep(
@@ -1705,6 +1853,14 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
             }
             postProgress(generation, completed, kTriangleRingSegments);
         }
+
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
 
         if (finalOnly) {
             rebuildDirtyParallel(model, chunks, visible);
@@ -1733,7 +1889,7 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
 // 说明:本场景按「最终结果式」处理,不做逐段动画/时间轴,不构建扫掠体;
 // 运行中每 10% 重建脏 Chunk 并预览,结束后显示最终网格。
 void SimulationController::runWorkerMoldInsertNc(std::uint64_t generation,
-                                                 double dexelStep, bool /*finalOnly*/)
+                                                 double dexelStep, bool finalOnly)
 {
     using namespace camx::sim;
     try {
@@ -1755,6 +1911,8 @@ void SimulationController::runWorkerMoldInsertNc(std::uint64_t generation,
         job.arcMaxAngleDeg = 10.0;
         job.maxNcLines = 6000; // 用户指定:只取 NC 前 6000 行
         job.previewPercentStep = 10.0;
+        job.finalOnlyBatch = finalOnly;
+        job.batchPerPreview = false;
         job.retainStock = false;
         job.retainFinalMesh = false;
 
@@ -1783,6 +1941,17 @@ void SimulationController::runWorkerMoldInsertNc(std::uint64_t generation,
                            const NcMillingProgress& p,
                            const std::shared_ptr<const TriMesh>& mesh) {
             postFrame(generation, mesh, p.percent == 0);
+            return !m_cancel.load();
+        };
+        cb.onPreviewPages = [this, generation](const NcMillingProgress& p,
+                                               const ChunkPageBatch& pages) {
+            PageBatch batch;
+            batch.stockBounds = pages.stockBounds;
+            batch.pages = pages.pages;
+            batch.removals = pages.removals;
+            batch.replaceAll = pages.replaceAll;
+            batch.fit = pages.fit;
+            postPageBatch(generation, std::move(batch));
             return !m_cancel.load();
         };
         cb.onToolMesh = [this, generation](const TriMesh& mesh) {

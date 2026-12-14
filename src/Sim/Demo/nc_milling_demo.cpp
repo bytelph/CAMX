@@ -5,6 +5,8 @@
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Chunk/chunk_snapshot.h"
 #include "Sim/Common/geometry_tolerance.h"
+#include "Sim/Common/task_pool.h"
+#include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/NC/nc_program.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Stock/mesh_stock.h"
@@ -167,10 +169,20 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
         std::map<ChunkCoord, ChunkMesh> visible;
         status(callbacks, "重建毛坯表面…");
         rebuildDirtyParallel(model, chunks, visible);
-        const auto initial = std::make_shared<const TriMesh>(mergeVisible(visible));
-        if (callbacks.onPreview && !callbacks.onPreview({0, totalBlocks, 0}, initial)) {
-            summary.cancelled = true;
-            return summary;
+        ChunkPageBuilder pageBuilder;
+        pageBuilder.reset(stockAabb);
+        if (callbacks.onPreviewPages) {
+            const NcMillingProgress p{0, totalBlocks, 0};
+            if (!callbacks.onPreviewPages(p, pageBuilder.build(visible, true))) {
+                summary.cancelled = true;
+                return summary;
+            }
+        } else if (callbacks.onPreview) {
+            const auto initial = std::make_shared<const TriMesh>(mergeVisible(visible));
+            if (!callbacks.onPreview({0, totalBlocks, 0}, initial)) {
+                summary.cancelled = true;
+                return summary;
+            }
         }
         if (callbacks.cancelled && callbacks.cancelled()) {
             summary.cancelled = true;
@@ -210,6 +222,102 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
         const double stockTop = stockAabb.max.z;
         const double previewStep = std::clamp(job.previewPercentStep, 1.0, 100.0);
         double nextPreviewPercent = previewStep;
+
+        // CPU 离散批量采样对 33 mm 级刀具的 ROI 太大（单块射线×三角形爆炸），
+        // 仅对≤12 mm 刀具启用；大刀具回退现有逐块 GPU 路径。
+        const bool useBatch = job.finalOnlyBatch && job.toolDiameter <= 12.0;
+        if (useBatch) {
+            // 只看最终结果：把连续切削移动并成若干 BatchOperation，扫描并集掩码，
+            // 一次布尔，再一次全量重建。
+            std::vector<BatchOperation> ops;
+            std::vector<ToolPose> current;
+            std::size_t applied = 0;
+            auto flush = [&]() {
+                if (current.size() >= 2)
+                    ops.push_back(BatchOperation{profile, tool, current});
+                current.clear();
+            };
+            for (const NcMove& move : program.moves) {
+                const bool rapidAboveStock =
+                    move.kind == NcMoveKind::Rapid &&
+                    std::min(move.start.z, move.end.z) > stockTop + 1e-9;
+                if (rapidAboveStock || (!job.includeRapids && move.kind == NcMoveKind::Rapid))
+                    continue;
+                if (callbacks.cancelled && callbacks.cancelled()) {
+                    summary.cancelled = true;
+                    return summary;
+                }
+                std::vector<ToolPose> pts;
+                if (move.kind == NcMoveKind::Arc) {
+                    for (const Vec3& p : flattenArc(move, flatten))
+                        pts.push_back(makeToolPose(p, toolAxis));
+                } else {
+                    pts.push_back(makeToolPose(move.start, toolAxis));
+                    pts.push_back(makeToolPose(move.end, toolAxis));
+                }
+                if (pts.empty()) continue;
+                if (!current.empty()) {
+                    const Vec3 d = pts.front().tipPosition - current.back().tipPosition;
+                    if (d.length() > 1e-6) flush();
+                    else pts.erase(pts.begin());
+                }
+                current.insert(current.end(), pts.begin(), pts.end());
+                ++applied;
+            }
+            flush();
+
+            TaskPool pool(std::max(1u, std::thread::hardware_concurrency() - 1), 64);
+            BatchSweepOptions bopts;
+            bopts.tryWholePath = false;
+            bopts.continuous = false; // NC 走离散刀具/位姿采样
+            bopts.useGpu = false;
+            bopts.sampleBatchSegments = 64;
+            bopts.progress = [&](int done, int total) {
+                if (callbacks.onProgress)
+                    callbacks.onProgress({static_cast<std::size_t>(done),
+                                          static_cast<std::size_t>(total),
+                                          total > 0 ? 100 * done / total : 0});
+                return !(callbacks.cancelled && callbacks.cancelled());
+            };
+            BatchSweepProcessor batch(GeometryTolerance{}, bopts);
+            const Clock::time_point tSim = Clock::now();
+            const BatchSweepResult br = batch.apply(model, ops, pool, &chunks);
+            summary.simulationSeconds = secondsSince(tSim);
+            if (!br.ok) {
+                summary.message = br.message;
+                return summary;
+            }
+            const Clock::time_point tRebuild = Clock::now();
+            rebuildDirtyParallel(model, chunks, visible);
+            summary.rebuildSeconds = secondsSince(tRebuild);
+            NcMillingProgress p{totalBlocks, totalBlocks, 100};
+            if (callbacks.onPreviewPages) {
+                ChunkPageBuilder pageBuilder;
+                pageBuilder.reset(stockAabb);
+                const ChunkPageBatch pages = pageBuilder.build(visible, true);
+                callbacks.onPreviewPages(p, pages);
+            } else if (callbacks.onPreview) {
+                const auto mesh = std::make_shared<const TriMesh>(mergeVisible(visible));
+                callbacks.onPreview(p, mesh);
+            }
+            summary.ok = true;
+            summary.processedBlocks = totalBlocks;
+            summary.appliedMoves = applied;
+            summary.arcChords = br.sampledSegments;
+            summary.finalChunks = visible.size();
+            if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
+            if (job.retainStock) summary.stock = std::move(model);
+            return summary;
+        }
+
+        auto emitPreview = [&](const NcMillingProgress& p, bool fit) -> bool {
+            if (callbacks.onPreviewPages) {
+                return callbacks.onPreviewPages(p, pageBuilder.build(visible, fit));
+            }
+            if (!callbacks.onPreview) return true;
+            const auto mesh = std::make_shared<const TriMesh>(mergeVisible(visible));
+            return callbacks.onPreview(p, mesh);
+        };
 
         std::size_t processed = 0;
         std::uint64_t segmentId = 0;
@@ -288,11 +396,9 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             if (processed < totalBlocks && percent >= nextPreviewPercent) {
                 const Clock::time_point tRebuild = Clock::now();
                 rebuildDirtyParallel(model, chunks, visible);
-                const auto preview =
-                    std::make_shared<const TriMesh>(mergeVisible(visible));
                 rebuildSeconds += secondsSince(tRebuild);
-                if (callbacks.onPreview &&
-                    !callbacks.onPreview({processed, totalBlocks, percent}, preview)) {
+                if (!emitPreview({processed, totalBlocks, percent},
+                                 percent == 0)) {
                     summary.cancelled = true;
                     return summary;
                 }
@@ -312,14 +418,11 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
         status(callbacks, "重建最终网格…");
         const Clock::time_point tFinal = Clock::now();
         rebuildDirtyParallel(model, chunks, visible);
-        const auto finalMesh =
-            std::make_shared<const TriMesh>(mergeVisible(visible));
         rebuildSeconds += secondsSince(tFinal);
         summary.rebuildSeconds = rebuildSeconds;
         summary.finalChunks = visible.size();
-        if (callbacks.onPreview)
-            callbacks.onPreview({processed, totalBlocks, 100}, finalMesh);
-        if (job.retainFinalMesh) summary.finalMesh = *finalMesh;
+        emitPreview({processed, totalBlocks, 100}, false);
+        if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
         if (job.retainStock) summary.stock = std::move(model);
 
         summary.ok = true;

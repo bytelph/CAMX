@@ -107,6 +107,9 @@ int main() {
         double toolMaxRadius = 0.0;
         int previewCount = 0;
         std::size_t firstPreviewTris = 0, lastPreviewTris = 0;
+        int pagePreviewCount = 0;
+        bool firstReplaceAll = false;
+        std::size_t firstPageTris = 0;
         int progressCount = 0;
         int toolPoseCount = 0;
         std::vector<std::string> statuses;
@@ -119,6 +122,18 @@ int main() {
             if (previewCount == 0) firstPreviewTris = mesh->triangles.size();
             lastPreviewTris = mesh->triangles.size();
             ++previewCount;
+            return true;
+        };
+        cb.onPreviewPages = [&](const NcMillingProgress&,
+                                const ChunkPageBatch& pages) {
+            std::size_t tris = 0;
+            for (const ChunkPageMesh& p : pages.pages)
+                if (p.mesh) tris += p.mesh->triangles.size();
+            if (pagePreviewCount == 0) {
+                firstReplaceAll = pages.replaceAll;
+                firstPageTris = tris;
+            }
+            ++pagePreviewCount;
             return true;
         };
         cb.onToolMesh = [&](const TriMesh& mesh) {
@@ -147,9 +162,12 @@ int main() {
         CHECK(!statuses.empty());
         CHECK(progressCount == static_cast<int>(r.totalBlocks));
         CHECK(toolPoseCount > 0);
-        CHECK(previewCount >= 2); // 初始 + 最终
-        CHECK(firstPreviewTris > 5000u);
-        CHECK(lastPreviewTris > 5000u);
+        CHECK(pagePreviewCount >= 2); // 初始 + 最终
+        CHECK(firstReplaceAll);
+        CHECK(firstPageTris > 5000u);
+        (void)previewCount;
+        (void)firstPreviewTris;
+        (void)lastPreviewTris;
 
         // 槽底 z=18，槽外保持 z=20。
         CHECK_NEAR(topZ(r.stock.zGrid, 50.0, 30.0), 18.0, 0.1);

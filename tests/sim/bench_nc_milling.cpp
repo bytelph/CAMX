@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
     job.chunkSize = argc > 5 ? std::atof(argv[5]) : 20.0;
     job.previewPercentStep = argc > 6 ? std::atof(argv[6]) : 1000.0;
     job.maxNcLines = argc > 7 ? static_cast<std::size_t>(std::atol(argv[7])) : 0;
+    job.finalOnlyBatch = argc > 8 ? std::atoi(argv[8]) != 0 : false;
     job.retainStock = false;
     job.retainFinalMesh = false;
 

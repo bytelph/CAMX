@@ -15,6 +15,7 @@
 #include "Sim/Common/sim_types.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/Render/chunk_page_builder.h"
 
 #include <cstddef>
 #include <functional>
@@ -39,6 +40,8 @@ struct NcMillingJob {
     std::size_t maxBlocks = 0;       // 0 = 全量;>0 时只跑前 N 块(调试/基准)
     bool includeRapids = true;
     double previewPercentStep = 10.0;
+    bool finalOnlyBatch = false;  // 只看最终结果：并集掩码 + 一次布尔
+    bool batchPerPreview = false; // 每 10% 预览批次一次
     // 测试/调试用:保留最终 Tri-Dexel 模型 / 最终网格。GUI 均设为 false 以省内存。
     bool retainStock = false;
     bool retainFinalMesh = true;
@@ -91,6 +94,8 @@ struct NcMillingCallbacks {
     // 返回 false 表示取消。网格用 shared_ptr 传递，GUI 可直接交给视口，避免大网格复制。
     std::function<bool(const NcMillingProgress&, const std::shared_ptr<const TriMesh>&)>
         onPreview;
+    // 分页预览：设置后不再构建整模型 TriMesh；返回 false 取消。
+    std::function<bool(const NcMillingProgress&, const ChunkPageBatch&)> onPreviewPages;
     std::function<void(const TriMesh&)> onToolMesh;
     std::function<void(const ToolPose&)> onToolPose;
     std::function<bool()> cancelled;
