@@ -167,16 +167,17 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   - FinalOnlyBatch（逐段并集路径）与逐段串行最终三网格在 0.1 mm（子 Dexel）内一致；
   - 整条扫掠体快路径只接受闭合网格；开放顶部的 S 件回退逐段并集。
 - 实测（本机 i7-12700KF / 20 逻辑核）：
-  - FinalOnly S 0.5 mm：约 1059 ms，CPU 0.85（插值展开后目标 ≤1300 ms，达标）；
-  - FinalOnly S 1.0 mm：494 ms，CPU 0.78（目标 700 ms，达标）；
-  - Animated S 0.5 mm：286 ms（基线 3346 ms）；S 1.0 mm：139 ms（基线 1253 ms）；
-    CPU 利用率 0.55/0.44（并行预构建 swept-volume 后从 0.20/0.15 提升），仍未达 0.85；
-  - NC 200 块 FinalOnly：33 mm 刀具 CPU 离散批量 20 块耗时 512 s，已回退逐块 GPU
-    路径（实测 2646 ms：sim 1421 + rebuild 1295）；批量仅对 ≤12 mm 刀具启用，NC 目标 1.6 s 未达成。GPU 逐段批量路径因上下文/回读问题暂不启用。
-- 偏差与后续：
-  1. 动画 CPU 利用率：把每段 swept-volume 构建移到 TaskPool 预构建后重测；
-  2. NC 批量：需要 GPU 逐段采样 + 并集或 2.5D 高度场，CPU 离散路径不可用；
-  3. Task 9（GPU 异步 PBO）与 Task 11（连续扫掠 GPU 光栅化）未实施，默认关闭。
+  - FinalOnly S 0.5 mm：约 424 ms，逻辑 CPU 0.70，物理 CPU 1.00；
+  - FinalOnly S 1.0 mm：291 ms，逻辑 CPU 0.69，物理 CPU 1.00；
+  - Animated S 0.5 mm：324 ms（基线 3346 ms），逻辑/物理 CPU 0.55/0.92；
+    S 1.0 mm：155 ms（基线 1253 ms），逻辑/物理 CPU 0.39/0.65；
+  - NC 200 块 FinalOnly：2303 ms（sim 1197 + rebuild 1131）。33 mm 刀具按操作组
+    做 GPU 实例化采样（每块一次 draw），仍使用同步回读；12 mm 以下刀具走 CPU 离散批量。
+- 说明：
+  1. 毛坯直显 + 只重建 dirty Chunk 已完成：FinalOnly 重建从 743→89 ms，墙钟 1048→424 ms。
+  2. NC 已从“逐子段 GPU 同步采样”改为“按操作组实例化”，sim 从 1410→1197 ms；
+     仍未达 1.6 s，瓶颈转为最终 dirty Chunk 重建（1131 ms）与同步回读。
+  3. Task 9（GPU 异步 PBO）与 Task 11（连续扫掠 GPU 光栅化）仍未实施，默认关闭。
 - `SweepMask` 默认预算 256 MB（实心毛坯模型内存太小，2× 模型不够物化掩码）；
   超限回退逐段应用。
 
