@@ -53,6 +53,9 @@ void SweepMask::addBatch(const std::array<std::vector<SweepDepthResult>, 3>& bat
         if (grid.uCount <= 0 || grid.vCount <= 0) continue;
         if (batch[a].empty()) continue;
 
+        // 行分区写入前统一物化 tile，避免多个线程对同一 tile 并发 materialize。
+        grid.materializeAll();
+
         pool.parallelFor(0, grid.vCount, [&](int vBegin, int vEnd) {
             for (int v = vBegin; v < vEnd; ++v) {
                 for (const SweepDepthResult& result : batch[a]) {

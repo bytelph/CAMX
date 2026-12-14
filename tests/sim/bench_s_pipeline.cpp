@@ -8,6 +8,7 @@
 #include "Sim/Chunk/chunk_manager.h"
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Chunk/chunk_snapshot.h"
+#include "Sim/Chunk/segment_rebuild_pipeline.h"
 #include "Sim/Common/dexel_axis.h"
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Common/process_cpu_meter.h"
@@ -212,7 +213,12 @@ void run(double step, int maxWorkers, bool finalOnly) {
     opts.interpolation.maxLinearStep = 1.0;
     opts.interpolation.maxAngularStep = 0.05;
     opts.useGpu = true;
-    MotionSegmentProcessor proc(GeometryTolerance{}, opts);
+
+    TaskPool pool(static_cast<unsigned>(maxWorkers), 64);
+    SegmentRebuildPipeline rebuild(
+        pool,
+        [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); }, 64);
+    MotionSegmentProcessor proc(GeometryTolerance{}, opts, &pool);
 
     double processMs = 0, interpMs = 0, aabbMs = 0, sampleMs[3] = {0, 0, 0};
     double validateMs = 0, booleanMs = 0, chunkMarkMs = 0;
@@ -238,12 +244,19 @@ void run(double step, int maxWorkers, bool finalOnly) {
         chunkMarkMs += r.stats.chunkMarkMs;
         changedRays += r.stats.changedRayCount;
 
-        rebuiltChunks += rebuildDirty(model, chunks, visible);
+        rebuild.submitDirty(model, chunks);
+        rebuiltChunks += rebuild.collect(chunks, visible).size();
         const Clock::time_point t2 = Clock::now();
         rebuildMs += msSince(t1);
         const TriMesh frame = mergeVisible(visible);
         (void)frame;
         mergeMs += msSince(t2);
+    }
+    for (;;) {
+        rebuild.submitDirty(model, chunks);
+        rebuild.waitAll();
+        rebuild.collect(chunks, visible);
+        if (rebuild.idle() && chunks.dirtyCount() == 0) break;
     }
     const Clock::time_point tRun1 = Clock::now();
 

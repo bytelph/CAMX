@@ -242,6 +242,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
             // ---- 逐段并行采样 + 区间并集 ----
             std::vector<std::array<SweepDepthResult, 3>> segResults(segCount);
             std::vector<char> segValid(segCount, 0);
+            std::vector<std::string> segErrors(segCount);
 
             const std::size_t batchSegs =
                 std::max<std::size_t>(1, opts_.sampleBatchSegments);
@@ -271,9 +272,14 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                                     r.triDexelBaseVersion = model.version;
                                     r.motionSegmentId =
                                         static_cast<std::uint64_t>(i + 1);
-                                    got = validateSweepDepthResult(
-                                              r, model.grid(axis), model.version, tol_)
-                                              .ok;
+                                    const SweepValidationReport rep =
+                                        validateSweepDepthResult(
+                                            r, model.grid(axis), model.version, tol_);
+                                    got = rep.ok;
+                                    if (!got && !rep.errors.empty())
+                                        segErrors[static_cast<std::size_t>(i)] =
+                                            std::string(axisName(axis)) + ": " +
+                                            rep.errors.front();
                                 }
                             }
                             if (!got) {
@@ -283,9 +289,21 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                                 r.triDexelBaseVersion = model.version;
                                 r.motionSegmentId = static_cast<std::uint64_t>(i + 1);
                                 r.fallbackUsed = true;
-                                got = validateSweepDepthResult(
-                                          r, model.grid(axis), model.version, tol_)
-                                          .ok;
+                                const SweepValidationReport rep =
+                                    validateSweepDepthResult(
+                                        r, model.grid(axis), model.version, tol_);
+                                got = rep.ok;
+                                if (!got)
+                                    segErrors[static_cast<std::size_t>(i)] =
+                                        std::string(axisName(axis)) + " roi(" +
+                                        std::to_string(r.u0) + "," +
+                                        std::to_string(r.v0) + " " +
+                                        std::to_string(r.width) + "x" +
+                                        std::to_string(r.height) + " grid " +
+                                        std::to_string(model.grid(axis).uCount) + "x" +
+                                        std::to_string(model.grid(axis).vCount) + "): " +
+                                        (rep.errors.empty() ? std::string("invalid")
+                                                            : rep.errors.front());
                             }
                             if (!got) {
                                 segOk = false;
@@ -301,7 +319,8 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 for (std::size_t i = base; i < end; ++i) {
                     if (!segValid[i]) {
                         result.ok = false;
-                        result.message = "segment sampling/validation failed";
+                        result.message = "segment sampling/validation failed at seg " +
+                                         std::to_string(i) + ": " + segErrors[i];
                         result.afterVersion = model.version;
                         return result;
                     }
