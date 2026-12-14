@@ -946,6 +946,9 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         const ToolMesh tool = revolveProfileWithTolerance(profile, 0.005);
         const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
         const std::vector<ToolPose> poses = makeSPoses(kSegments);
+        // 5 轴：按刀半径与弦高自适应，姿态变化细、长直线粗。
+        const InterpolationConfig sInterp = adaptiveInterpolationForTool(
+            3.0, std::max(0.02, dexelStep * 0.1), 1.5, 0.05);
 
         // 扫掠包络只与控制位姿有关,构建一次并缓存;开关决定是否显示。
         const std::shared_ptr<const TriMesh> swept = std::make_shared<const TriMesh>(
@@ -964,6 +967,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             bopts.tryWholePath = false;
             bopts.continuous = true;
             bopts.useGpu = false;
+            bopts.interpolation = sInterp;
             bopts.sampleBatchSegments = 256;
             bopts.progress = [this, generation](int done, int total) {
                 postProgress(generation, done, total);
@@ -1012,8 +1016,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         postProgress(generation, 0, kSegments);
 
         MotionSegmentOptions opts;
-        opts.interpolation.maxLinearStep = 1.0;
-        opts.interpolation.maxAngularStep = 0.05;
+        opts.interpolation = sInterp;
         opts.useGpu = true;
         // 连续扫掠网格精度跟随 Dexel 步长(2–8 μm 弦高)。
         opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);

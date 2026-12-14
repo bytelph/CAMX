@@ -5,6 +5,20 @@
 
 namespace camx::sim {
 
+InterpolationConfig adaptiveInterpolationForTool(double maxToolRadius,
+                                                 double chordTolerance,
+                                                 double maxLinearCap,
+                                                 double maxAngularCap) {
+    InterpolationConfig cfg;
+    const double radius = std::max(1e-6, maxToolRadius);
+    const double tol = std::max(1e-6, chordTolerance);
+    cfg.maxLinearStep =
+        std::clamp(std::sqrt(8.0 * radius * tol), 0.25, std::max(0.25, maxLinearCap));
+    cfg.maxAngularStep =
+        std::clamp(tol / radius, 1e-3, std::max(1e-3, maxAngularCap));
+    return cfg;
+}
+
 ToolPoseSet ToolPoseInterpolator::interpolate(const ToolPose& from, const ToolPose& to,
                                               const InterpolationConfig& cfg) {
     ToolPoseSet out;

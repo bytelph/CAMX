@@ -1191,3 +1191,16 @@ NC 33 mm：
 - 新增回归：2000×2000 大网格 + 16×16 稀疏结果，掩码内存 <20 MB。
 - 700 块 0.5 mm 最终结果批量路径不再报内存错误（基准 chunk=1000 的最终重建仍很慢，
   GUI 默认 chunk=20）。
+
+### K. 五轴自适应离散 + 单区间门控（2026-12-14）
+
+- 新增 `adaptiveInterpolationForTool(R, chordTol, cap)`：
+  - `maxLinearStep = min(cap, sqrt(8·R·tol))`；
+  - `maxAngularStep = min(cap, tol/R)`；
+  - NC 使用 `tol=max(0.02, dexelStep×0.1)`、`cap=min(8, D/4)`，5 轴 S 件同样接入。
+- NC 200 块 1.0 mm finalOnly：sim 828→497 ms（段数随线性步长 1→约 3.6 mm 下降）。
+- GPU 分组（单区间/高度场快速路径）增加 `analyzeSweepIntervals` 门控：
+  - 每个 operation 必须证明“凸刀具 + 姿态不变 + 共线”；
+  - 5 轴姿态变化未证明时自动回退逐段多区间 CPU/连续路径，不会把空隙连起来；
+  - 内层 per-op 分组分支同样门控。
+- 新增 `test_sim_adaptive_interpolation`；全量 56/56 通过。

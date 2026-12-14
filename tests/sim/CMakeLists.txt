@@ -25,6 +25,11 @@ add_executable(test_sim_tool_pose
 )
 target_link_libraries(test_sim_tool_pose PRIVATE camx_sim)
 
+add_executable(test_sim_adaptive_interpolation
+    test_adaptive_interpolation.cpp
+)
+target_link_libraries(test_sim_adaptive_interpolation PRIVATE camx_sim)
+
 add_executable(test_sim_sweep_depth_sampler
     test_sweep_depth_sampler.cpp
 )
@@ -292,6 +297,7 @@ if(MSVC)
         test_sim_tool_profile
         test_sim_tool_mesh
         test_sim_tool_pose
+        test_sim_adaptive_interpolation
         test_sim_sweep_depth_sampler
         test_sim_sweep_depth_sampler_parallel
         test_sim_sweep_mask
@@ -352,6 +358,7 @@ add_test(NAME sim.tri_dexel_boolean COMMAND test_sim_tri_dexel_boolean)
 add_test(NAME sim.tool_profile COMMAND test_sim_tool_profile)
 add_test(NAME sim.tool_mesh COMMAND test_sim_tool_mesh)
 add_test(NAME sim.tool_pose COMMAND test_sim_tool_pose)
+add_test(NAME sim.adaptive_interpolation COMMAND test_sim_adaptive_interpolation)
 add_test(NAME sim.sweep_depth_sampler COMMAND test_sim_sweep_depth_sampler)
 add_test(NAME sim.sweep_depth_sampler_parallel COMMAND test_sim_sweep_depth_sampler_parallel)
 add_test(NAME sim.sweep_mask COMMAND test_sim_sweep_mask)

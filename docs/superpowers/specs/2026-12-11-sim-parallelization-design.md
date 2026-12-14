@@ -182,8 +182,11 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   4. NC 首帧改用毛坯 STL 直显（200 块首帧 6,051,400→18,236 三角）；
      动画模式默认 `batchPerPreview=true`，每 10% 区间批量采样/并行重建，
      200 块基准 CPU 0.375→0.646；GUI 分页预览比基准合并整网格更省。
-  5. SweepMask 改为按 tile 行物化，大网格稀疏覆盖不再触发 256 MB 内存上限；
-  6. finalOnly 的 CPU 8% 是 GPU 单线程采样阶段摊平的结果，应看 GPU 引擎利用率；
+  5. SweepMask 改为按 tile 行物化，大网格稀疏覆盖不再触发 256 MB 内存上限。
+  6. 五轴/大刀具使用自适应插值（线性 `sqrt(8·R·tol)`、角度 `tol/R`），
+     NC 200 块 sim 828→497 ms；GPU 单区间/高度场分组增加
+     `analyzeSweepIntervals` 门控，未证明的 5 轴自动回退逐段多区间。
+  7. finalOnly 的 CPU 8% 是 GPU 单线程采样阶段摊平的结果，应看 GPU 引擎利用率；
      已并行化位姿展开与掩码并集，并把在飞组提到 5。想让 finalOnly CPU 也高，
      只能接受 `batchPerPreview` 的重复区间重建，或改用较慢的 CPU 并行采样。
 - `SweepMask` 默认预算 256 MB（实心毛坯模型内存太小，2× 模型不够物化掩码）；

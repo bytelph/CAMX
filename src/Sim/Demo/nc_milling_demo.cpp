@@ -9,6 +9,7 @@
 #include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Render/stock_display_mesh.h"
 #include "Sim/NC/nc_program.h"
+#include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
 #include "Sim/Stock/mesh_stock.h"
 #include "Sim/Stock/stl_reader.h"
@@ -191,6 +192,10 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
         const ToolProfile profile = makeFlatEndProfile(job.toolDiameter, job.toolLength);
         const ToolMesh tool = revolveProfileWithTolerance(
             profile, std::clamp(job.dexelStep * 0.02, 0.005, 0.05));
+        // 5 轴/大刀具按刀半径与弦高自适应：长直线少插点，姿态变化按角度保证精度。
+        const InterpolationConfig adaptiveInterp = adaptiveInterpolationForTool(
+            job.toolDiameter * 0.5, std::max(0.02, job.dexelStep * 0.1),
+            std::min(8.0, job.toolDiameter * 0.25), 0.05);
         summary.toolMesh = tool.mesh;
         if (callbacks.onToolMesh) callbacks.onToolMesh(tool.mesh);
 
@@ -199,8 +204,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             callbacks.onToolPose(makeToolPose(program.moves.front().start, toolAxis));
 
         MotionSegmentOptions options;
-        options.interpolation.maxLinearStep = std::clamp(job.dexelStep, 0.25, 1.0);
-        options.interpolation.maxAngularStep = 0.05;
+        options.interpolation = adaptiveInterp;
         options.useGpu = true;
         options.preferAnalyticCorrection = true;
         options.sweepGeometry = SweepGeometry::Discrete;
@@ -262,9 +266,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             bopts.continuous = false; // NC 走离散刀具/位姿采样
             bopts.useGpu = job.toolDiameter > 12.0;
             bopts.gpuGroupSampling = job.toolDiameter > 12.0;
-            bopts.interpolation.maxLinearStep =
-                std::clamp(job.dexelStep, 0.25, 1.0);
-            bopts.interpolation.maxAngularStep = 0.05;
+            bopts.interpolation = adaptiveInterp;
             bopts.sampleBatchSegments = 64;
             bopts.progress = [&](int done, int total) {
                 if (callbacks.onProgress)
@@ -323,9 +325,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             bopts.continuous = false;
             bopts.useGpu = job.toolDiameter > 12.0;
             bopts.gpuGroupSampling = job.toolDiameter > 12.0;
-            bopts.interpolation.maxLinearStep =
-                std::clamp(job.dexelStep, 0.25, 1.0);
-            bopts.interpolation.maxAngularStep = 0.05;
+            bopts.interpolation = adaptiveInterp;
             bopts.sampleBatchSegments = 64;
             BatchSweepProcessor batch(GeometryTolerance{}, bopts);
 

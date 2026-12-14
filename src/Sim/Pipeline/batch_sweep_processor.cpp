@@ -260,7 +260,20 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 jobs.push_back(j);
             }
 
+            // 分组 GPU 依赖“单区间”假设。5 轴/姿态变化时必须逐段证明；
+            // 未证明的路径回退逐段多区间，避免把中间空隙连起来。
+            bool allProven = true;
+            for (const Job& job : jobs) {
+                if (job.skip) continue;
+                if (!analyzeSweepIntervals(job.op->profile, *job.path)
+                         .singleIntervalProven) {
+                    allProven = false;
+                    break;
+                }
+            }
+
             constexpr std::size_t kInFlightGroups = 5;
+            if (allProven)
             for (std::size_t base = 0; base < jobs.size(); base += kInFlightGroups) {
                 const std::size_t end =
                     std::min(jobs.size(), base + kInFlightGroups);
@@ -339,7 +352,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                     return result;
                 }
             }
-            groupSampledAll = true;
+            groupSampledAll = allProven;
         }
 
         if (!groupSampledAll) {
@@ -414,7 +427,8 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 }
             }
 
-            if (!opSampled && opts_.gpuGroupSampling && gpuBasic) {
+            if (!opSampled && opts_.gpuGroupSampling && gpuBasic &&
+                analyzeSweepIntervals(op.profile, path).singleIntervalProven) {
                 const Aabb swept = computeSweptAabb(op.tool.bounds, path, 0.0);
                 std::array<SweepDepthResult, 3> sampled;
                 bool ok = true;
