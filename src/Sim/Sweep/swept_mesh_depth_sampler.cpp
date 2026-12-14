@@ -1,5 +1,6 @@
 #include "Sim/Sweep/swept_mesh_depth_sampler.h"
 
+#include "Sim/Common/task_pool.h"
 #include "Sim/Sweep/dexel_projection.h"
 
 #include <algorithm>
@@ -96,70 +97,79 @@ SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& 
                                       : 0.0;
     const bool openAlongAxis = openDot >= 0.5;
 
-    std::vector<double> depths;
-    depths.reserve(16);
+    auto sampleRows = [&](int vBegin, int vEnd) {
+        std::vector<double> depths;
+        depths.reserve(16);
+        for (int py = vBegin; py < vEnd; ++py) {
+            for (int px = 0; px < roi.width; ++px) {
+                Vec3 origin;
+                Vec3 dir;
+                const double u = roi.uMin + static_cast<double>(roi.u0 + px) * roi.du;
+                const double v = roi.vMin + static_cast<double>(roi.v0 + py) * roi.dv;
+                origin[pr.uAxis] = u;
+                origin[pr.vAxis] = v;
+                dir[pr.depthAxis] = 1.0;
 
-    for (int py = 0; py < roi.height; ++py) {
-        for (int px = 0; px < roi.width; ++px) {
-            Vec3 origin;
-            Vec3 dir;
-            const double u = roi.uMin + static_cast<double>(roi.u0 + px) * roi.du;
-            const double v = roi.vMin + static_cast<double>(roi.v0 + py) * roi.dv;
-            origin[pr.uAxis] = u;
-            origin[pr.vAxis] = v;
-            dir[pr.depthAxis] = 1.0;
-
-            depths.clear();
-            for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
-                const TriBox& box = boxes[t];
-                if (u < box.u0 - bboxEps || u > box.u1 + bboxEps ||
-                    v < box.v0 - bboxEps || v > box.v1 + bboxEps) {
-                    continue;
+                depths.clear();
+                for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+                    const TriBox& box = boxes[t];
+                    if (u < box.u0 - bboxEps || u > box.u1 + bboxEps ||
+                        v < box.v0 - bboxEps || v > box.v1 + bboxEps) {
+                        continue;
+                    }
+                    const auto& tri = mesh.triangles[t];
+                    const Vec3& a = mesh.vertices[tri[0]];
+                    const Vec3& b = mesh.vertices[tri[1]];
+                    const Vec3& c = mesh.vertices[tri[2]];
+                    double depth = 0.0;
+                    if (!intersectRayTriangle(origin, dir, a, b, c,
+                                              tol_.intersectionEpsilon, depth)) {
+                        continue;
+                    }
+                    depths.push_back(depth);
                 }
-                const auto& tri = mesh.triangles[t];
-                const Vec3& a = mesh.vertices[tri[0]];
-                const Vec3& b = mesh.vertices[tri[1]];
-                const Vec3& c = mesh.vertices[tri[2]];
-                double depth = 0.0;
-                if (!intersectRayTriangle(origin, dir, a, b, c,
-                                          tol_.intersectionEpsilon, depth)) {
-                    continue;
-                }
-                depths.push_back(depth);
-            }
-            if (depths.empty()) continue;
+                if (depths.empty()) continue;
 
-            std::sort(depths.begin(), depths.end());
-            // 去重(论文 3.2.2):合并 epsilon 内的交点。
-            const double eps = tol_.intervalMergeEpsilon;
-            std::size_t w = 0;
-            for (std::size_t i = 0; i < depths.size(); ++i) {
-                if (w == 0 || depths[i] - depths[w - 1] > eps) {
-                    depths[w++] = depths[i];
+                std::sort(depths.begin(), depths.end());
+                // 去重(论文 3.2.2):合并 epsilon 内的交点。
+                const double eps = tol_.intervalMergeEpsilon;
+                std::size_t w = 0;
+                for (std::size_t i = 0; i < depths.size(); ++i) {
+                    if (w == 0 || depths[i] - depths[w - 1] > eps) {
+                        depths[w++] = depths[i];
+                    }
                 }
-            }
-            depths.resize(w);
+                depths.resize(w);
 
-            // 顶部开放:奇数交点时在远端补"网格深度上界";若最远交点已经
-            // 达到网格上界(掠射/数值伪影),或射线方向不沿开放边界法矢,
-            // 则丢弃该交点,避免误删材料。
-            if (depths.size() % 2 == 1) {
-                if (openAlongAxis && farDepth > depths.back() + tol_.minIntervalLength) {
-                    depths.push_back(farDepth);
-                    std::sort(depths.begin(), depths.end());
-                } else {
-                    depths.pop_back();
+                // 顶部开放:奇数交点时在远端补"网格深度上界";若最远交点已经
+                // 达到网格上界(掠射/数值伪影),或射线方向不沿开放边界法矢,
+                // 则丢弃该交点,避免误删材料。
+                if (depths.size() % 2 == 1) {
+                    if (openAlongAxis &&
+                        farDepth > depths.back() + tol_.minIntervalLength) {
+                        depths.push_back(farDepth);
+                        std::sort(depths.begin(), depths.end());
+                    } else {
+                        depths.pop_back();
+                    }
                 }
-            }
 
-            DexelIntervals& out = res.rays[static_cast<std::size_t>(py) * roi.width + px];
-            for (std::size_t i = 0; i + 1 < depths.size(); i += 2) {
-                const double b = depths[i];
-                const double e = depths[i + 1];
-                if (e - b > tol_.minIntervalLength) out.push_back({b, e});
+                DexelIntervals& out =
+                    res.rays[static_cast<std::size_t>(py) * roi.width + px];
+                for (std::size_t i = 0; i + 1 < depths.size(); i += 2) {
+                    const double b = depths[i];
+                    const double e = depths[i + 1];
+                    if (e - b > tol_.minIntervalLength) out.push_back({b, e});
+                }
+                sortAndMerge(out, eps);
             }
-            sortAndMerge(out, eps);
         }
+    };
+
+    if (pool_ != nullptr && roi.height > 1) {
+        pool_->parallelFor(0, roi.height, sampleRows);
+    } else {
+        sampleRows(0, roi.height);
     }
     return res;
 }

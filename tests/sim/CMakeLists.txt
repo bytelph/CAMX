@@ -175,6 +175,11 @@ add_executable(test_sim_swept_mesh_depth_sampler
 )
 target_link_libraries(test_sim_swept_mesh_depth_sampler PRIVATE camx_sim)
 
+add_executable(test_sim_swept_mesh_depth_sampler_parallel
+    test_swept_mesh_depth_sampler_parallel.cpp
+)
+target_link_libraries(test_sim_swept_mesh_depth_sampler_parallel PRIVATE camx_sim)
+
 add_executable(test_sim_sweep_batch
     test_sweep_batch.cpp
 )
@@ -286,6 +291,7 @@ if(MSVC)
         test_sim_sweep_instancing
         test_sim_swept_volume_builder
         test_sim_swept_mesh_depth_sampler
+        test_sim_swept_mesh_depth_sampler_parallel
         test_sim_sweep_batch
         test_sim_three_axis_demo
         test_sim_ball_hole_demo
@@ -343,6 +349,8 @@ add_test(NAME sim.prism_overlap_resolver COMMAND test_sim_prism_overlap_resolver
 add_test(NAME sim.sweep_instancing COMMAND test_sim_sweep_instancing)
 add_test(NAME sim.swept_volume_builder COMMAND test_sim_swept_volume_builder)
 add_test(NAME sim.swept_mesh_depth_sampler COMMAND test_sim_swept_mesh_depth_sampler)
+add_test(NAME sim.swept_mesh_depth_sampler_parallel
+         COMMAND test_sim_swept_mesh_depth_sampler_parallel)
 add_test(NAME sim.sweep_batch COMMAND test_sim_sweep_batch)
 add_test(NAME sim.three_axis_demo COMMAND test_sim_three_axis_demo)
 add_test(NAME sim.ball_hole_demo COMMAND test_sim_ball_hole_demo)

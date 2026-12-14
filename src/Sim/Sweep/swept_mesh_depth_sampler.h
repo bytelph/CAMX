@@ -16,9 +16,13 @@
 
 namespace camx::sim {
 
+class TaskPool;
+
 class SweptMeshDepthSampler {
 public:
-    explicit SweptMeshDepthSampler(const GeometryTolerance& tol = {}) : tol_(tol) {}
+    explicit SweptMeshDepthSampler(const GeometryTolerance& tol = {},
+                                   TaskPool* pool = nullptr)
+        : tol_(tol), pool_(pool) {}
 
     // openNormal:扫掠网格开放边界的法矢(默认 +Z,即竖直刀轴)。
     SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid,
@@ -27,6 +31,7 @@ public:
 
 private:
     GeometryTolerance tol_;
+    TaskPool* pool_ = nullptr;
 };
 
 } // namespace camx::sim
