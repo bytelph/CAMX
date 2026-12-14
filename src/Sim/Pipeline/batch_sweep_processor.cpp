@@ -232,7 +232,9 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 Aabb swept{};
                 std::array<SweepAsync, 3> async;
                 std::size_t segCount = 0;
+                bool skip = false;
             };
+            const Aabb modelAabb = triDexelModelAabb(model);
             std::vector<Job> jobs;
             jobs.reserve(ops.size());
             for (std::size_t oi = 0; oi < ops.size(); ++oi) {
@@ -243,6 +245,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 j.path = &paths[oi];
                 j.swept = computeSweptAabb(ops[oi].tool.bounds, paths[oi], 0.0);
                 j.segCount = paths[oi].size() - 1;
+                j.skip = j.swept.intersection(modelAabb).empty();
                 jobs.push_back(j);
             }
 
@@ -252,6 +255,7 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                     std::min(jobs.size(), base + kInFlightGroups);
                 for (std::size_t ji = base; ji < end; ++ji) {
                     Job& job = jobs[ji];
+                    if (job.skip) continue;
                     for (DexelAxis axis : kAllAxes) {
                         job.async[static_cast<std::size_t>(axis)] = gpuBasic->submit(
                             axis, model.grid(axis), job.swept, job.op->tool, *job.path,
@@ -261,12 +265,31 @@ BatchSweepResult BatchSweepProcessor::apply(TriDexelModel& model,
                 }
                 for (std::size_t ji = base; ji < end; ++ji) {
                     Job& job = jobs[ji];
+                    if (job.skip) {
+                        done += job.segCount;
+                        result.sampledSegments += job.segCount;
+                        result.sampledPoses += job.path->size();
+                        if (!report()) {
+                            result.ok = false;
+                            result.message = "cancelled";
+                            result.afterVersion = model.version;
+                            return result;
+                        }
+                        continue;
+                    }
                     for (DexelAxis axis : kAllAxes) {
                         SweepAsync& async = job.async[static_cast<std::size_t>(axis)];
                         if (async.pboSlot < 0 ||
                             !gpuBasic->complete(async, ~0ull, model.version)) {
+                            const SweepGpuStats st = gpuBasic->stats();
                             result.ok = false;
-                            result.message = "GPU group async readback failed";
+                            result.message =
+                                std::string("GPU group async readback failed at job ") +
+                                std::to_string(ji) + " axis " + axisName(axis) +
+                                " slot " + std::to_string(async.pboSlot) +
+                                " fboBytes " + std::to_string(st.fboCurrentBytes) +
+                                " fbos " + std::to_string(st.fboCreateCount) +
+                                " gpu " + st.lastError;
                             result.afterVersion = model.version;
                             return result;
                         }

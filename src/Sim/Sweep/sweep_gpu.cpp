@@ -241,11 +241,13 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
 
     if (!impl_->available || roi.width <= 0 || roi.height <= 0 || poses.empty() ||
         tool.mesh.vertices.empty() || tool.mesh.triangles.empty()) {
+        impl_->lastStats.lastError = "unavailable or empty input";
         return async;
     }
 
     auto& ctx = impl_->ctx;
     if (!ctx.makeCurrent()) {
+        impl_->lastStats.lastError = "makeCurrent failed";
         return async;
     }
     auto& g = ctx.gl;
@@ -306,6 +308,9 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
     const FboHandle fbo =
         impl_->fboPool.acquire(g, {roi.width, roi.height, GL_RG32F, 1, 1});
     if (!fbo.complete) {
+        impl_->lastStats.lastError =
+            "FBO incomplete for ROI " + std::to_string(roi.width) + "x" +
+            std::to_string(roi.height);
         ctx.doneCurrent();
         return async;
     }
@@ -364,6 +369,11 @@ SweepAsync SweepGpuSampler::submit(DexelAxis axis, const DexelGrid& modelGrid,
     // PBO 异步回读 + fence(§6.8),不阻塞 glReadPixels。
     g.bindFramebuffer(GL_READ_FRAMEBUFFER, fbo.fbo);
     async.pboSlot = impl_->pboRing.beginReadback(g, roi.width, roi.height, GL_RG, GL_FLOAT);
+    if (async.pboSlot < 0) {
+        impl_->lastStats.lastError =
+            "PBO beginReadback failed for ROI " + std::to_string(roi.width) + "x" +
+            std::to_string(roi.height);
+    }
 
     g.bindFramebuffer(GL_FRAMEBUFFER, 0);
     g.bindVertexArray(0);

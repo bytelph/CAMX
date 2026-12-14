@@ -1135,3 +1135,18 @@ NC 33 mm：
 - P3：已完成主体。NC 按操作组 GPU 实例化 + PBO 异步（3 组在飞），sim 1410→844 ms；NC 总 1950 ms，仍高于 1.6 s；最终 dirty Chunk 重建 1144 ms 是剩余大头。
 - Task 9：已完成。`SweepGpuSampler` 与 `SweepGpuCorrectedSampler` 均提供 PBO+fence 的 submit/complete；NC 使用基础采样器 3 组在飞，修正采样器补充了异步等价性/过期丢弃测试。Task 11 未做。
 - P4：未做。
+
+### F. 实测案例 0.5 mm 报错修复（2026-12-14）
+
+现象：模具镶块 0.5 mm 仿真到 351,762/1,426,129 段时报
+`GPU group async readback failed`。
+
+根因：批量分组把完全在毛坯之外的 operation（退刀/空行程）也提交 GPU；
+`computeSweepRoi` 返回空 ROI，`SweepGpuSampler::submit` 返回 `pboSlot=-1`，
+批量层把它当成读回失败。
+
+修复：
+- 分组前用 `sweptAabb ∩ modelAabb` 预判；不相交的 operation 标记 `skip`，
+  只计进度、不提交 GPU、不并入掩码；
+- `SweepGpuStats` 增加 `lastError`，批量失败消息带 job/axis/slot/FBO/GPU 原因；
+- 新增回归测试：完全在毛坯外的 operation 返回 `ok` 且不改模型。

@@ -52,6 +52,7 @@ struct SweepGpuStats {
     std::size_t drawCalls = 0;           // 最近一次提交的 draw call 数(Bottom/Top 两 pass)
     bool instanced = false;              // 是否走 instanced 路径
     bool ssboPath = false;               // 位姿缓冲是否使用 SSBO(4.3+);否则 instanced 属性
+    std::string lastError;               // 最近一次 submit 失败原因(诊断)
 };
 
 class SweepGpuSampler {

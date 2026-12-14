@@ -6,6 +6,7 @@
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Sweep/sweep_gpu.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "test_runner.h"
@@ -218,6 +219,32 @@ int main() {
         CHECK(monotonic);
         CHECK(total == 20); // 5 个 4 mm 控制段，maxLinearStep=1 → 每段 4 个子段
         CHECK(lastDone == total);
+    }
+
+    // ---- 6. GPU 分组：完全在毛坯外的 operation 必须跳过而不是失败 ----
+    {
+        SweepGpuSampler probe;
+        if (!probe.available()) {
+            std::printf("SKIP: GPU unavailable\n");
+        } else {
+            TriDexelModel model = makeSolidStock(RectangularStockSpec{40, 30, 10}, 1.0);
+            const TriDexelModel before = model;
+            BatchOperation outside;
+            outside.profile = flat;
+            outside.tool = flatTool;
+            outside.poses = {makeToolPose({10, 15, 100}, {0, 0, 1}),
+                             makeToolPose({20, 15, 100}, {0, 0, 1})};
+            BatchSweepOptions gpuOpts = batchOpts;
+            gpuOpts.useGpu = true;
+            gpuOpts.gpuGroupSampling = true;
+            gpuOpts.continuous = false;
+            TaskPool pool(4);
+            const BatchSweepResult r =
+                BatchSweepProcessor(tol, gpuOpts).apply(model, {outside}, pool);
+            CHECK(r.ok);
+            CHECK(r.changedRays == 0);
+            expectGridsNear(before, model, 0.0);
+        }
     }
 
     return camx::test::reportAndExit();
