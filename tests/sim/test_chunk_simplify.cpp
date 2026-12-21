@@ -848,6 +848,65 @@ int main() {
 #endif
 
 #ifdef CAMX_HAS_CGAL
+    // ---- 15b. Tri-Dexel 平底刀铣三角 0.5mm：显示分块密集简化 ----
+    {
+        TriangleRingDemo demo = buildTriangleRingDemo(0.5, 12);
+        TriDexelModel model = makeSolidStock(demo.spec, 0.5);
+        const Aabb stockAabb = triDexelModelAabb(model);
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0, 0, 0}, 10.0, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0, 0, 0}, 10.0);
+        BatchOperation op;
+        op.profile = demo.op.profile;
+        op.tool = revolveProfileWithTolerance(op.profile, 0.005);
+        op.poses = demo.op.poses;
+        BatchSweepOptions bo;
+        bo.tryWholePath = false;
+        bo.continuous = true;
+        bo.useGpu = false;
+        TaskPool pool(2, 16);
+        BatchSweepProcessor batch(GeometryTolerance{}, bo);
+        const BatchSweepResult br = batch.apply(model, {op}, pool, nullptr);
+        CHECK(br.ok);
+        // 三角形右下角 (65,21.34) 附近的 3D Chunk（z=1 槽壁/槽底与 z=2 顶面）。
+        const ChunkCoord cornerChunks[] = {ChunkCoord{6, 2, 1}, ChunkCoord{6, 2, 2},
+                                           ChunkCoord{6, 2, 0}};
+        std::size_t cornerInputTris[3] = {0, 0, 0};
+        for (int k = 0; k < 3; ++k) {
+            const ChunkSnapshot snap = chunks.createSnapshot(model, cornerChunks[k]);
+            ChunkMesh cm = chunks.rebuild(snap);
+            cornerInputTris[k] = cm.indices.size() / 3u;
+            visible[cornerChunks[k]] = std::move(cm);
+        }
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.dexelStepMm = 0.5;
+        p.layoutBounds = stockAabb;
+        p.twoPointFiveAxis = false;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(visible, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.simplifiedChunks > 0u);
+        CHECK(r.report.maxDeviationOutToInMm <= r.report.toleranceUsedMm + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= r.report.toleranceUsedMm + 1e-5);
+        // 右下角两个含密集切削面的块必须确实被简化（不能回退保留原密集网格）。
+        for (int k = 0; k < 2; ++k) {
+            CHECK(cornerInputTris[k] > 4u);
+            const ChunkMesh& outMesh = r.chunks.at(cornerChunks[k]);
+            CHECK(outMesh.indices.size() / 3u < cornerInputTris[k]);
+        }
+        std::printf("triDexelTriangle05: %zu -> %zu tris chunks=%zu simplified=%zu unchanged=%zu fallback=%zu retried=%zu dev=%.4g/%.4g\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.chunkCount, r.report.simplifiedChunks,
+                    r.report.unchangedChunks, r.report.fallbackChunks,
+                    r.report.retriedChunks, r.report.maxDeviationOutToInMm,
+                    r.report.maxDeviationInToOutMm);
+        if (!r.report.warning.empty())
+            std::printf("triDexelTriangle05 warning: %s\n", r.report.warning.c_str());
+    }
+
     // ---- 16. 纯平面密集块：直边共线边界点可移除，最简为 2 三角形 ----
     {
         std::map<ChunkCoord, ChunkMesh> chunks;

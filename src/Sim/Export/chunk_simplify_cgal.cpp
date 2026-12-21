@@ -157,6 +157,10 @@ BoundarySig boundarySignature(const SurfaceMesh& sm) {
 Vec3 toVec3(const Point3& p) { return Vec3{p.x(), p.y(), p.z()}; }
 
 // b 是否位于线段 a-c 的直线上（a-b-c 共线且 b 在中间）。
+// 容差需兼容 Dexel 重建交点的微小抖动（近似共线的槽边折线），同时远小于真实
+// 曲率边界相邻段的转角。
+constexpr double kStraightCrossTol = 5e-3;
+constexpr double kStraightCosTol = -0.9999;
 bool isStraightThroughVec(const Vec3& a, const Vec3& b, const Vec3& c) {
     const Vec3 e1 = a - b;
     const Vec3 e2 = c - b;
@@ -165,7 +169,7 @@ bool isStraightThroughVec(const Vec3& a, const Vec3& b, const Vec3& c) {
     if (!(l1 > 1e-12) || !(l2 > 1e-12)) return false;
     const double cosA = e1.dot(e2) / (l1 * l2);
     const double crossN = e1.cross(e2).length() / (l1 * l2);
-    return crossN <= 1e-6 && cosA <= -0.999999;
+    return crossN <= kStraightCrossTol && cosA <= kStraightCosTol;
 }
 
 bool isStraightThrough(const Point3& a, const Point3& b, const Point3& c) {
@@ -295,34 +299,18 @@ bool vertexIncidentConstrainedEdge(VertexDesc v, const SurfaceMesh& sm,
     return false;
 }
 
-// 边界顶点是否不可移除：拐角（两侧边界边不共线）、非流形边界、或关联受约束
-// 内部边（特征棱、密集/稀疏分界等）。
-template <typename EdgeMap>
-bool boundaryVertexIsProtected(VertexDesc v, const SurfaceMesh& sm,
-                               const EdgeMap& ecm) {
-    std::vector<Point3> nbrs;
-    for (auto h : halfedges_around_target(v, sm)) {
-        const auto e = edge(h, sm);
-        if (sm.face(h) == SurfaceMesh::null_face() ||
-            sm.face(sm.opposite(h)) == SurfaceMesh::null_face()) {
-            nbrs.push_back(sm.point(sm.source(h)));
-        } else if (get(ecm, e)) {
-            return true;
-        }
-    }
-    if (nbrs.size() != 2u) return true;
-    return !isStraightThrough(nbrs[0], sm.point(v), nbrs[1]);
-}
-
 // 边界共线点可被合并，但边界顶点位置始终固定在原始坐标：
-// - 边界-内部边：若内部端点是受约束顶点则拒绝折叠，否则落在边界端点原坐标；
-// - 边界-边界边：保护端点优先保留原坐标；两端都可移除时取一端原坐标。
+// protectedKeys 为初始判定不可移除的边界坐标（量化）。坐标一旦属于保护集合，
+// 即使折叠后顶点身份/邻居变化也始终受保护，避免动态几何判定漂移。
+// - 边界-边界边：两端均受保护则拒绝折叠；否则落在一端原始坐标（保护端优先）；
+// - 边界-内部边：若内部端点是受约束顶点则拒绝折叠，否则落在边界端点原坐标。
 // 内部-内部边沿用 CGAL Constrained_placement。
 template <typename BasePlacement, typename EdgeMap>
 class BoundaryFixedPlacement {
 public:
-    BoundaryFixedPlacement(EdgeMap ecm, const BasePlacement& base)
-        : ecm_(ecm), base_(base) {}
+    BoundaryFixedPlacement(EdgeMap ecm, const BasePlacement& base,
+                           const std::set<Key3>& protectedKeys)
+        : ecm_(ecm), base_(base), protected_(protectedKeys) {}
 
     template <typename Profile>
     std::optional<typename Profile::Point> operator()(const Profile& profile) const {
@@ -333,8 +321,10 @@ public:
         const bool b1 = CGAL::is_border(v1, sm).has_value();
         if (!b0 && !b1) return base_(profile);
         if (b0 && b1) {
-            const bool p0 = boundaryVertexIsProtected(v0, sm, ecm_);
-            const bool p1 = boundaryVertexIsProtected(v1, sm, ecm_);
+            const bool p0 =
+                protected_.find(pointKey(profile.p0())) != protected_.end();
+            const bool p1 =
+                protected_.find(pointKey(profile.p1())) != protected_.end();
             if (p0 && p1) return std::nullopt;
             if (p0) return profile.p0();
             if (p1) return profile.p1();
@@ -348,6 +338,7 @@ public:
 private:
     EdgeMap ecm_;
     BasePlacement base_;
+    std::set<Key3> protected_;
 };
 
 // 第一遍（只处理边界）：把非边界边的 cost 置空，使 CGAL 只折叠边界共线点；
@@ -743,6 +734,8 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
         if (denseOnly) {
             const std::shared_ptr<ChunkEnvelope> fixedEnv =
                 buildChunkEnvelope(baseSmesh, eps);
+            const std::set<Key3> protectedSet(protectedBoundaryKeys.begin(),
+                                              protectedBoundaryKeys.end());
             // 第一遍：在内部仍是密集网格时先把边界直边共线点收缩掉。
             {
                 GH gh(work);
@@ -750,7 +743,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                     ecm, gh.get_placement());
                 BoundaryFixedPlacement<SMS::Constrained_placement<GH, decltype(ecm)>,
                                        decltype(ecm)>
-                    boundaryPlacement(ecm, basePlacement);
+                    boundaryPlacement(ecm, basePlacement, protectedSet);
                 BoundaryOnlyCost<GH> boundaryCost(gh);
                 FixedEnvelopeFilter<Kernel, BaseFilter> filter(fixedEnv,
                                                                BaseFilter());
