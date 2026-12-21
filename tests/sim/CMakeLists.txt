@@ -129,7 +129,7 @@ add_executable(test_sim_mesh_simplify
     test_mesh_simplify.cpp
 )
 target_link_libraries(test_sim_mesh_simplify PRIVATE camx_sim)
-if(DEFINED CAMX_CGAL_ENABLED AND CAMX_CGAL_ENABLED)
+if(CAMX_CGAL_ENABLED)
     target_compile_definitions(test_sim_mesh_simplify PRIVATE CAMX_HAS_CGAL=1)
 endif()
 

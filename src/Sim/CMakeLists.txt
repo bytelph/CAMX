@@ -124,8 +124,21 @@ add_library(camx_sim STATIC
     ZMap/zmap_surface.cpp
     Export/mesh_simplify.h
     Export/mesh_simplify_common.cpp
-    Export/mesh_simplify_stub.cpp
 )
+
+if(CAMX_CGAL_ENABLED)
+    target_sources(camx_sim PRIVATE Export/mesh_simplify_cgal.cpp)
+    target_include_directories(camx_sim PRIVATE
+        "${CAMX_CGAL_DIR}/include" "${CAMX_BOOST_INCLUDE_DIR}" "${CAMX_EIGEN_INCLUDE_DIR}")
+    # 本机未安装 GMP/MPFR：禁用后 CGAL 精确谓词走纯头文件 MP_Float/cpp_int 后端。
+    target_compile_definitions(camx_sim PRIVATE CAMX_HAS_CGAL=1 CGAL_DISABLE_GMP=1 CGAL_DISABLE_MPFR=1)
+    if(MSVC)
+        set_source_files_properties(Export/mesh_simplify_cgal.cpp PROPERTIES
+            COMPILE_OPTIONS "/bigobj")
+    endif()
+else()
+    target_sources(camx_sim PRIVATE Export/mesh_simplify_stub.cpp)
+endif()
 
 # 遵循 src/ 根目录 include 约定:src/ 内部 #include "Sim/xxx.h"
 target_include_directories(camx_sim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -90,6 +90,52 @@ TriMesh makeTetraSoupWithShift(double shift) {
     return m;
 }
 
+// 闭合外向凸六棱柱：顶点取有理坐标 (4r,0),(2r,4r),(-2r,4r),(-4r,0),(-2r,-4r),(2r,-4r)，
+// 侧面 subdiv×subdiv 四边形细分 flat-shaded，端盖中心扇形。
+// 说明：用有理坐标 + subdiv 取 4 的幂（如 4）可让细分边界点在 double 下严格共线，
+// 从而在默认精确共面/共线阈值（cos=1）下验证平面片重网格；正六边形含无理数坐标，
+// 细分点舍入后不严格共线，精确阈值下会被正确保留为角点。
+TriMesh makeHexPrismSoup(int subdiv, double radius, double height) {
+    TriMesh m;
+    const double r = radius;
+    const double hex[6][2] = {{4.0 * r, 0.0},  {2.0 * r, 4.0 * r},
+                              {-2.0 * r, 4.0 * r}, {-4.0 * r, 0.0},
+                              {-2.0 * r, -4.0 * r}, {2.0 * r, -4.0 * r}};
+    Vec3 bottom[6];
+    Vec3 top[6];
+    for (int k = 0; k < 6; ++k) {
+        bottom[k] = Vec3{hex[k][0], hex[k][1], 0.0};
+        top[k] = Vec3{hex[k][0], hex[k][1], height};
+    }
+    for (int k = 0; k < 6; ++k) {
+        const int kn = (k + 1) % 6;
+        addSubdividedQuad(m, bottom[k], bottom[kn], top[kn], top[k], subdiv);
+    }
+    const Vec3 topCenter{0, 0, height};
+    const Vec3 bottomCenter{0, 0, 0};
+    // 端盖必须使用与侧面细分一致的边界顶点（避免 T 型接点导致开放边）。
+    std::vector<Vec3> topRim;
+    std::vector<Vec3> bottomRim;
+    for (int k = 0; k < 6; ++k) {
+        const int kn = (k + 1) % 6;
+        for (int i = 0; i < subdiv; ++i) {
+            const double u = static_cast<double>(i) / static_cast<double>(subdiv);
+            topRim.push_back(top[k] + (top[kn] - top[k]) * u);
+            bottomRim.push_back(bottom[k] + (bottom[kn] - bottom[k]) * u);
+        }
+    }
+    const std::size_t rimCount = topRim.size();
+    for (std::size_t i = 0; i < rimCount; ++i) {
+        const Vec3& a = topRim[i];
+        const Vec3& b = topRim[(i + 1) % rimCount];
+        addFlatTri(m, topCenter, a, b);
+        const Vec3& c = bottomRim[i];
+        const Vec3& d = bottomRim[(i + 1) % rimCount];
+        addFlatTri(m, bottomCenter, d, c);
+    }
+    return m;
+}
+
 void appendDuplicateTri(TriMesh& m, const TriMesh& src, std::size_t triIndex,
                         bool reverse) {
     const auto& t = src.triangles[triIndex];
@@ -269,6 +315,75 @@ int main() {
         CHECK(r.report.weldedVertices == 8u);
 #ifdef CAMX_HAS_CGAL
         // 后续任务覆盖 ok 路径。
+#else
+        CHECK(!r.report.ok);
+        CHECK(r.report.error == "CGAL 未启用（CAMX_WITH_CGAL=OFF）");
+#endif
+    }
+
+    // ---- 9. CGAL 平面片重网格：细分立方体 → 12 三角形，零位移/体积精确 ----
+    {
+        const TriMesh raw = makeGridBoxSoup(20, 10.0);
+        const MeshWeldResult weld = weldExportMesh(raw, MeshSimplifyParams{});
+        CHECK(weld.ok);
+        CHECK(weld.weldedTriangles == 4800u);
+        const MeshSimplifyResult r =
+            simplifyMeshForExport(raw, MeshSimplifyParams{});
+#ifdef CAMX_HAS_CGAL
+        CHECK(r.report.ok);
+        if (!r.report.ok) std::printf("cgalPlanarCube error: %s\n", r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(!r.report.selfIntersecting);
+        CHECK(r.report.inputTriangles == 4800u);
+        CHECK(r.report.weldedTriangles == 4800u);
+        CHECK(r.report.planarTriangles == 12u);
+        CHECK(r.report.simplifiedTriangles == 12u);
+        CHECK(r.mesh.triangles.size() == 12u);
+        CHECK_NEAR(r.report.volumeBefore, 1000.0, 1e-6);
+        CHECK_NEAR(r.report.volumeAfter, 1000.0, 1e-6);
+        std::set<std::tuple<long long, long long, long long>> inputVerts;
+        for (const Vec3& v : weld.mesh.vertices) {
+            inputVerts.insert({std::llround(v.x * 1e9), std::llround(v.y * 1e9),
+                               std::llround(v.z * 1e9)});
+        }
+        for (const Vec3& v : r.mesh.vertices) {
+            CHECK(inputVerts.count({std::llround(v.x * 1e9), std::llround(v.y * 1e9),
+                                    std::llround(v.z * 1e9)}) != 0u);
+        }
+#else
+        CHECK(!r.report.ok);
+        CHECK(r.report.error == "CGAL 未启用（CAMX_WITH_CGAL=OFF）");
+#endif
+    }
+
+    // ---- 10. CGAL 平面片重网格：六棱柱 → 20 三角形（6×2 侧面 + 2×4 端盖） ----
+    {
+        const TriMesh raw = makeHexPrismSoup(4, 2.0, 8.0);
+        const MeshSimplifyResult r =
+            simplifyMeshForExport(raw, MeshSimplifyParams{});
+#ifdef CAMX_HAS_CGAL
+        CHECK(r.report.ok);
+        if (!r.report.ok) std::printf("cgalPlanarPrism error: %s\n", r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.planarTriangles == 20u);
+        CHECK(r.report.simplifiedTriangles == 20u);
+        // 有理六边形面积 192 × 高 8 = 1536。
+        CHECK_NEAR(r.report.volumeBefore, 1536.0, 1e-6);
+        CHECK_NEAR(r.report.volumeAfter, 1536.0, 1e-6);
+#endif
+    }
+
+    // ---- 11. 平面片阶段可关闭（跳过时 planarTriangles == weldedTriangles） ----
+    {
+        const TriMesh raw = makeGridBoxSoup(8, 2.0);
+        MeshSimplifyParams p;
+        p.enablePlanarStage = false;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+#ifdef CAMX_HAS_CGAL
+        CHECK(r.report.ok);
+        CHECK(r.report.planarTriangles == r.report.weldedTriangles);
+        CHECK(r.report.planarTriangles == 768u);
+        CHECK(r.report.simplifiedTriangles <= 768u);
 #else
         CHECK(!r.report.ok);
         CHECK(r.report.error == "CGAL 未启用（CAMX_WITH_CGAL=OFF）");
