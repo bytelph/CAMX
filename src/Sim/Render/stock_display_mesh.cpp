@@ -200,11 +200,138 @@ TriMesh makeBoxStockMesh(const Aabb& box) {
     return m;
 }
 
+namespace {
+
+// 轴对齐长方体毛坯按 3D Chunk 直接生成表面面片：每个面在 Chunk 内统一 2 个三角形，
+// 避免裁剪全局大三角形产生的斜跨 Chunk 碎面。边的 Chunk 键保持与原三角形包围盒
+// 分块一致（零面积边界 patch 直接跳过）。
+std::map<ChunkCoord, ChunkMesh> buildRegularBoxChunkMeshes(const Aabb& box,
+                                                           const Vec3& origin,
+                                                           double chunkSize) {
+    std::map<ChunkCoord, ChunkMesh> out;
+    if (chunkSize <= 0.0 || box.empty()) return out;
+    const Vec3 ext = box.max - box.min;
+    if (!(ext.x > 0.0) || !(ext.y > 0.0) || !(ext.z > 0.0)) return out;
+    const double scale = std::max({1.0, std::fabs(box.min.x), std::fabs(box.min.y),
+                                   std::fabs(box.min.z), std::fabs(box.max.x),
+                                   std::fabs(box.max.y), std::fabs(box.max.z)});
+    const double eps = 1e-9 * scale;
+
+    const auto emitFace = [&](int axis, bool positive) {
+        const double coord = positive ? box.max[axis] : box.min[axis];
+        const int nKey = static_cast<int>(
+            std::floor((coord - origin[axis]) / chunkSize));
+        int uAxis = 0;
+        int vAxis = 1;
+        if (axis == 0) {
+            uAxis = 1;
+            vAxis = 2;
+        } else if (axis == 1) {
+            uAxis = 0;
+            vAxis = 2;
+        }
+        const double uMin = box.min[uAxis];
+        const double uMax = box.max[uAxis];
+        const double vMin = box.min[vAxis];
+        const double vMax = box.max[vAxis];
+        const int u0 = static_cast<int>(
+            std::floor((uMin - origin[uAxis]) / chunkSize));
+        const int u1 = static_cast<int>(
+            std::floor((uMax - origin[uAxis]) / chunkSize));
+        const int v0 = static_cast<int>(
+            std::floor((vMin - origin[vAxis]) / chunkSize));
+        const int v1 = static_cast<int>(
+            std::floor((vMax - origin[vAxis]) / chunkSize));
+        Vec3 normal{0.0, 0.0, 0.0};
+        normal[axis] = positive ? 1.0 : -1.0;
+        for (int iv = v0; iv <= v1; ++iv) {
+            const double cv0 = origin[vAxis] + static_cast<double>(iv) * chunkSize;
+            const double va = std::max(vMin, cv0);
+            const double vb = std::min(vMax, cv0 + chunkSize);
+            if (!(vb - va > eps)) continue;
+            for (int iu = u0; iu <= u1; ++iu) {
+                const double cu0 = origin[uAxis] + static_cast<double>(iu) * chunkSize;
+                const double ua = std::max(uMin, cu0);
+                const double ub = std::min(uMax, cu0 + chunkSize);
+                if (!(ub - ua > eps)) continue;
+                int keys[3] = {0, 0, 0};
+                keys[axis] = nKey;
+                keys[uAxis] = iu;
+                keys[vAxis] = iv;
+                const ChunkCoord key{keys[0], keys[1], keys[2]};
+                ChunkMesh& mesh = out[key];
+                const Vec3 cmin{origin.x + static_cast<double>(keys[0]) * chunkSize,
+                                origin.y + static_cast<double>(keys[1]) * chunkSize,
+                                origin.z + static_cast<double>(keys[2]) * chunkSize};
+                mesh.bounds = Aabb{cmin, {cmin.x + chunkSize, cmin.y + chunkSize,
+                                          cmin.z + chunkSize}};
+                Vec3 a;
+                Vec3 b;
+                Vec3 c;
+                Vec3 d;
+                if (axis == 2) { // XY 面：u=x, v=y
+                    const double x0 = ua, x1 = ub, y0 = va, y1 = vb, z = coord;
+                    if (positive) {
+                        a = {x0, y0, z}; b = {x1, y0, z};
+                        c = {x1, y1, z}; d = {x0, y1, z};
+                    } else {
+                        a = {x0, y0, z}; b = {x0, y1, z};
+                        c = {x1, y1, z}; d = {x1, y0, z};
+                    }
+                } else if (axis == 0) { // YZ 面：u=y, v=z
+                    const double y0 = ua, y1 = ub, z0 = va, z1 = vb, x = coord;
+                    if (positive) {
+                        a = {x, y0, z0}; b = {x, y1, z0};
+                        c = {x, y1, z1}; d = {x, y0, z1};
+                    } else {
+                        a = {x, y0, z0}; b = {x, y0, z1};
+                        c = {x, y1, z1}; d = {x, y1, z0};
+                    }
+                } else { // XZ 面：u=x, v=z
+                    const double x0 = ua, x1 = ub, z0 = va, z1 = vb, y = coord;
+                    if (positive) {
+                        a = {x0, y, z0}; b = {x0, y, z1};
+                        c = {x1, y, z1}; d = {x1, y, z0};
+                    } else {
+                        a = {x0, y, z0}; b = {x1, y, z0};
+                        c = {x1, y, z1}; d = {x0, y, z1};
+                    }
+                }
+                addTri(mesh, a, b, c, normal);
+                addTri(mesh, a, c, d, normal);
+            }
+        }
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        emitFace(axis, false);
+        emitFace(axis, true);
+    }
+    return out;
+}
+
+} // namespace
+
 std::map<ChunkCoord, ChunkMesh> buildStockChunkMeshes(const TriMesh& stockMesh,
                                                       const Vec3& origin,
                                                       double chunkSize) {
     std::map<ChunkCoord, ChunkMesh> out;
     if (chunkSize <= 0.0 || stockMesh.triangles.empty()) return out;
+    if (!stockMesh.vertices.empty()) {
+        Aabb stockBox;
+        stockBox.min = stockMesh.vertices.front();
+        stockBox.max = stockMesh.vertices.front();
+        for (const Vec3& v : stockMesh.vertices) {
+            stockBox.min.x = std::min(stockBox.min.x, v.x);
+            stockBox.min.y = std::min(stockBox.min.y, v.y);
+            stockBox.min.z = std::min(stockBox.min.z, v.z);
+            stockBox.max.x = std::max(stockBox.max.x, v.x);
+            stockBox.max.y = std::max(stockBox.max.y, v.y);
+            stockBox.max.z = std::max(stockBox.max.z, v.z);
+        }
+        if (isAxisAlignedBoxSurface(stockMesh, stockBox)) {
+            return buildRegularBoxChunkMeshes(stockBox, origin, chunkSize);
+        }
+    }
 
     for (const auto& tri : stockMesh.triangles) {
         const Vec3& a = stockMesh.vertices[tri[0]];

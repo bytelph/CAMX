@@ -15,7 +15,8 @@ namespace camx::sim {
 // 轴对齐长方体的 12 三角形网格（外向法线）。
 TriMesh makeBoxStockMesh(const Aabb& box);
 
-// 把 stockMesh 裁剪到每个 Chunk；返回非空 ChunkMesh 表。
+// 把 stockMesh 裁剪到每个 Chunk；返回非空 ChunkMesh 表。轴对齐长方体毛坯直接按
+// 3D Chunk 生成各面统一的两三角形面片，其它毛坯 STL 回退到逐三角形裁剪。
 std::map<ChunkCoord, ChunkMesh> buildStockChunkMeshes(const TriMesh& stockMesh,
                                                       const Vec3& origin,
                                                       double chunkSize);

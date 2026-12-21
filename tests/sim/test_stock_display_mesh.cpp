@@ -93,5 +93,42 @@ int main() {
         }
     }
 
+    // 3D Chunk 路径同样按面片直接生成：顶面每个 XY tile 2 三角形/4 角点。
+    {
+        const std::map<ChunkCoord, ChunkMesh> chunks3 =
+            buildStockChunkMeshes(stock, Vec3{0, 0, 0}, 10.0);
+        std::size_t topTileChunks = 0;
+        for (const auto& kv : chunks3) {
+            const ChunkMesh& mesh = kv.second;
+            int topTris = 0;
+            std::set<std::array<long long, 2>> topPts;
+            for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+                const MeshVertex& a = mesh.vertices[mesh.indices[i]];
+                if (a.nz < 0.9f) continue;
+                ++topTris;
+                for (int k = 0; k < 3; ++k) {
+                    const MeshVertex& v = mesh.vertices[mesh.indices[i + k]];
+                    topPts.insert({std::llround(v.px * 1e4f),
+                                   std::llround(v.py * 1e4f)});
+                }
+            }
+            if (topTris == 0) continue;
+            ++topTileChunks;
+            CHECK(topTris == 2);
+            CHECK(topPts.size() == 4u);
+            const double x0 = kv.first.x * 10.0;
+            const double x1 = x0 + 10.0;
+            auto hasCorner = [&](double x, double y) {
+                return topPts.count({std::llround(x * 1e4),
+                                     std::llround(y * 1e4)}) == 1u;
+            };
+            CHECK(hasCorner(x0, 0.0));
+            CHECK(hasCorner(x1, 0.0));
+            CHECK(hasCorner(x1, 10.0));
+            CHECK(hasCorner(x0, 10.0));
+        }
+        CHECK(topTileChunks == 2u);
+    }
+
     return camx::test::reportAndExit();
 }
