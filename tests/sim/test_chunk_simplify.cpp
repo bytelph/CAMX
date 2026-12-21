@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,120 @@ void appendChunkMesh(ChunkMesh& dst, const ChunkMesh& src) {
 }
 
 using QKey = std::array<long long, 3>;
+bool chunkHasVertex(const ChunkMesh& m, const Vec3& p) {
+    for (const MeshVertex& v : m.vertices) {
+        if (std::fabs(v.px - static_cast<float>(p.x)) <= 1e-4f &&
+            std::fabs(v.py - static_cast<float>(p.y)) <= 1e-4f &&
+            std::fabs(v.pz - static_cast<float>(p.z)) <= 1e-4f)
+            return true;
+    }
+    return false;
+}
+
+// 统计输出块顶面上位于 Chunk 直边内部、且两侧顶面边界边共线的冗余边界点数。
+// 与壁面/特征棱相邻的边界点（折叠会重排特征附近三角化）不计入。
+std::size_t countRedundantTopBorderVertices(const ChunkMesh& mesh, const Aabb& cb,
+                                            double zTop) {
+    using EKey = std::pair<QKey, QKey>;
+    auto keyOf = [](const MeshVertex& v) {
+        return QKey{std::llround(v.px * 1e5f), std::llround(v.py * 1e5f),
+                    std::llround(v.pz * 1e5f)};
+    };
+    auto edgeKey = [](QKey a, QKey b) {
+        if (b < a) std::swap(a, b);
+        return EKey{a, b};
+    };
+    std::set<QKey> wallTopPositions;
+    const std::size_t vCount = mesh.vertices.size();
+    for (std::size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
+        if (mesh.indices[k] >= vCount || mesh.indices[k + 1] >= vCount ||
+            mesh.indices[k + 2] >= vCount)
+            continue;
+        const MeshVertex& v0 = mesh.vertices[mesh.indices[k]];
+        if (std::fabs(v0.nz) >= 0.5f) continue; // 只看非顶/底面（壁面）
+        for (int i = 0; i < 3; ++i) {
+            const MeshVertex& vi = mesh.vertices[mesh.indices[k + i]];
+            if (std::fabs(vi.pz - static_cast<float>(zTop)) <= 1e-3f)
+                wallTopPositions.insert(keyOf(vi));
+        }
+    }
+    std::map<QKey, Vec3> coord;
+    std::map<EKey, int> edgeCount;
+    for (std::size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
+        if (mesh.indices[k] >= vCount || mesh.indices[k + 1] >= vCount ||
+            mesh.indices[k + 2] >= vCount)
+            continue;
+        const MeshVertex* v[3] = {&mesh.vertices[mesh.indices[k]],
+                                  &mesh.vertices[mesh.indices[k + 1]],
+                                  &mesh.vertices[mesh.indices[k + 2]]};
+        if (std::fabs(v[0]->pz - static_cast<float>(zTop)) > 1e-3f ||
+            std::fabs(v[1]->pz - static_cast<float>(zTop)) > 1e-3f ||
+            std::fabs(v[2]->pz - static_cast<float>(zTop)) > 1e-3f ||
+            v[0]->nz < 0.5f)
+            continue;
+        for (int i = 0; i < 3; ++i) {
+            const QKey ka = keyOf(*v[i]);
+            const QKey kb = keyOf(*v[(i + 1) % 3]);
+            coord[ka] = Vec3{v[i]->px, v[i]->py, v[i]->pz};
+            coord[kb] = Vec3{v[(i + 1) % 3]->px, v[(i + 1) % 3]->py,
+                             v[(i + 1) % 3]->pz};
+            ++edgeCount[edgeKey(ka, kb)];
+        }
+    }
+    std::map<QKey, std::vector<QKey>> adj;
+    for (const auto& kv : edgeCount) {
+        if (kv.second != 1) continue;
+        adj[kv.first.first].push_back(kv.first.second);
+        adj[kv.first.second].push_back(kv.first.first);
+    }
+    const auto nearVal = [](double a, double b) { return std::fabs(a - b) <= 1e-3; };
+    std::size_t redundant = 0;
+    for (const auto& kv : adj) {
+        if (kv.second.size() != 2u) continue;
+        if (wallTopPositions.count(kv.first) != 0u) continue;
+        if (wallTopPositions.count(kv.second[0]) != 0u ||
+            wallTopPositions.count(kv.second[1]) != 0u)
+            continue;
+        const Vec3 p = coord.at(kv.first);
+        const bool onX = nearVal(p.x, cb.min.x) || nearVal(p.x, cb.max.x);
+        const bool onY = nearVal(p.y, cb.min.y) || nearVal(p.y, cb.max.y);
+        if (!(onX || onY)) continue;
+        if (onX && onY) continue; // Chunk 角点
+        const Vec3 a = coord.at(kv.second[0]);
+        const Vec3 b = coord.at(kv.second[1]);
+        const Vec3 e1 = a - p;
+        const Vec3 e2 = b - p;
+        const double l1 = e1.length();
+        const double l2 = e2.length();
+        if (!(l1 > 1e-9) || !(l2 > 1e-9)) continue;
+        const double cosA = e1.dot(e2) / (l1 * l2);
+        const double crossN = e1.cross(e2).length() / (l1 * l2);
+        if (crossN <= 1e-4 && cosA <= -0.9999) ++redundant;
+    }
+    return redundant;
+}
+
+bool chunkHasDenseTriangle(const ChunkMesh& m, double threshold) {
+    const std::size_t vCount = m.vertices.size();
+    for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
+        if (m.indices[k] >= vCount || m.indices[k + 1] >= vCount ||
+            m.indices[k + 2] >= vCount)
+            continue;
+        const MeshVertex& a = m.vertices[m.indices[k]];
+        const MeshVertex& b = m.vertices[m.indices[k + 1]];
+        const MeshVertex& c = m.vertices[m.indices[k + 2]];
+        auto len2 = [](const MeshVertex& p, const MeshVertex& q) {
+            const double dx = static_cast<double>(p.px) - q.px;
+            const double dy = static_cast<double>(p.py) - q.py;
+            const double dz = static_cast<double>(p.pz) - q.pz;
+            return dx * dx + dy * dy + dz * dz;
+        };
+        const double m2 = std::max({len2(a, b), len2(b, c), len2(c, a)});
+        if (m2 > 1e-24 && m2 < threshold * threshold) return true;
+    }
+    return false;
+}
+
 bool chunkHasTriangle(const ChunkMesh& m, const Vec3& a, const Vec3& b,
                       const Vec3& c) {
     auto key = [](const Vec3& p) {
@@ -609,7 +724,7 @@ int main() {
         CHECK(r.report.simplifiedChunks == 1u);
         CHECK(r.report.fallbackChunks == 0u);
         CHECK(r.report.inputTriangles == 130u);
-        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.outputTriangles == 4u);
         CHECK(r.report.maxDeviationOutToInMm <= 0.01 + 1e-5);
         CHECK(r.report.maxDeviationInToOutMm <= 0.01 + 1e-5);
         const ChunkMesh& out = r.chunks.at(ChunkCoord{0, 0, 0});
@@ -706,12 +821,58 @@ int main() {
         }
         CHECK(sparseChecked > 0u);
         CHECK(r.report.unchangedChunks >= sparseChecked);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.maxDeviationOutToInMm <= r.report.toleranceUsedMm + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= r.report.toleranceUsedMm + 1e-5);
+        // 简化后的顶面不应再保留 Chunk 直边上的共线冗余顶点（扇形边）；
+        // 稀疏毛坯直显块（裁剪保留的原始块）不在检查范围内。
+        std::size_t redundantBorder = 0;
+        for (const auto& kv : r.chunks) {
+            if (!chunkHasDenseTriangle(visible.at(kv.first), 2.5)) continue;
+            const int cx = kv.first.x;
+            const int cy = kv.first.y;
+            const Aabb cb{{cx * 10.0, cy * 10.0, 0.0},
+                          {(cx + 1) * 10.0, (cy + 1) * 10.0, 30.0}};
+            redundantBorder +=
+                countRedundantTopBorderVertices(kv.second, cb, stockAabb.max.z);
+        }
+        CHECK(redundantBorder == 0u);
+        CHECK(r.report.outputTriangles < 1600u); // 固定边界时约 2534
         const TriMesh merged = mergeExportChunks(r.chunks);
         CHECK(merged.triangles.size() == r.exportMesh.triangles.size());
         std::printf("displayGuiFlatCircle: %zu -> %zu tris, chunks=%zu simplified=%zu unchanged=%zu fallback=%zu\n",
                     r.report.inputTriangles, r.report.outputTriangles,
                     r.report.chunkCount, r.report.simplifiedChunks,
                     r.report.unchangedChunks, r.report.fallbackChunks);
+    }
+#endif
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 16. 纯平面密集块：直边共线边界点可移除，最简为 2 三角形 ----
+    {
+        std::map<ChunkCoord, ChunkMesh> chunks;
+        chunks[ChunkCoord{0, 0, 0}] = makeDenseGridChunk(0.0, 0.0, 10, 1.0);
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.toleranceMm = 0.01;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(chunks, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("displayDenseGridBoundary error: %s\n", r.report.error.c_str());
+        CHECK(r.report.simplifiedChunks == 1u);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.inputTriangles == 200u);
+        CHECK(r.report.outputTriangles == 2u);
+        const ChunkMesh& out = r.chunks.at(ChunkCoord{0, 0, 0});
+        CHECK(out.vertices.size() == 4u);
+        CHECK(chunkHasVertex(out, {0, 0, 0}));
+        CHECK(chunkHasVertex(out, {10, 0, 0}));
+        CHECK(chunkHasVertex(out, {10, 10, 0}));
+        CHECK(chunkHasVertex(out, {0, 10, 0}));
+        std::printf("displayDenseGridBoundary: %zu -> %zu tris, verts=%zu\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    out.vertices.size());
     }
 #endif
 
