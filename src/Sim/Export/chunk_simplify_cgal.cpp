@@ -297,18 +297,20 @@ bool vertexIncidentConstrainedEdge(VertexDesc v, const SurfaceMesh& sm,
     return false;
 }
 
-// 边界共线点可被合并，但边界顶点位置始终固定在原始坐标：
-// protectedKeys 为初始判定不可移除的边界坐标（量化）。坐标一旦属于保护集合，
-// 即使折叠后顶点身份/邻居变化也始终受保护，避免动态几何判定漂移。
-// - 边界-边界边：两端均受保护则拒绝折叠；否则落在一端原始坐标（保护端优先）；
+// 边界/特征棱共线点可被合并，但受保护点位置始终固定在原始坐标：
+// protectedKeys 为初始判定不可移除的边界点与特征棱折点坐标（量化）。坐标一旦属于
+// 保护集合，即使折叠后顶点身份/邻居变化也始终受保护，避免动态几何判定漂移。
+// - 边界-边界边/特征棱边：两端均受保护则拒绝折叠；否则落在一端原始坐标（保护端优先）；
 // - 边界-内部边：若内部端点是受约束顶点则拒绝折叠，否则落在边界端点原坐标。
-// 内部-内部边沿用 CGAL Constrained_placement。
+// 预简化只对边界边与可折叠特征棱调用此 placement；其它路径沿用 Constrained_placement。
 template <typename BasePlacement, typename EdgeMap>
 class BoundaryFixedPlacement {
 public:
     BoundaryFixedPlacement(EdgeMap ecm, const BasePlacement& base,
-                           const std::set<Key3>& protectedKeys)
-        : ecm_(ecm), base_(base), protected_(protectedKeys) {}
+                           const std::set<Key3>& protectedKeys,
+                           EdgeMap prepassEdges)
+        : ecm_(ecm), base_(base), protected_(protectedKeys),
+          prepassEdges_(prepassEdges) {}
 
     template <typename Profile>
     std::optional<typename Profile::Point> operator()(const Profile& profile) const {
@@ -317,12 +319,23 @@ public:
         const VertexDesc v1 = profile.v1();
         const bool b0 = CGAL::is_border(v0, sm).has_value();
         const bool b1 = CGAL::is_border(v1, sm).has_value();
-        if (!b0 && !b1) return base_(profile);
+        const auto isProtected = [this](const auto& p) {
+            return protected_.find(pointKey(p)) != protected_.end();
+        };
+        if (!b0 && !b1) {
+            if (!get(prepassEdges_, edge(profile.v0_v1(), sm)))
+                return base_(profile);
+            // 内部特征棱：保持折线几何不变，合并后落在受保护端或任一端原坐标。
+            const bool p0 = isProtected(profile.p0());
+            const bool p1 = isProtected(profile.p1());
+            if (p0 && p1) return std::nullopt;
+            if (p0) return profile.p0();
+            if (p1) return profile.p1();
+            return profile.p0();
+        }
         if (b0 && b1) {
-            const bool p0 =
-                protected_.find(pointKey(profile.p0())) != protected_.end();
-            const bool p1 =
-                protected_.find(pointKey(profile.p1())) != protected_.end();
+            const bool p0 = isProtected(profile.p0());
+            const bool p1 = isProtected(profile.p1());
             if (p0 && p1) return std::nullopt;
             if (p0) return profile.p0();
             if (p1) return profile.p1();
@@ -337,23 +350,26 @@ private:
     EdgeMap ecm_;
     BasePlacement base_;
     std::set<Key3> protected_;
+    EdgeMap prepassEdges_;
 };
 
-// 第一遍（只处理边界）：把非边界边的 cost 置空，使 CGAL 只折叠边界共线点；
-// 此时内部密集网格仍完整，边界链可在不拉扯圆弧附近三角形的情况下收缩到角点。
-template <typename BaseCost>
+// 第一遍：只对 prepassEdges 标记的边（块边界边 + 可折叠的直特征棱）计算 cost，
+// 其余边 cost 为空 (不被折叠)；此时内部密集网格仍完整，边界/特征折线可先收缩。
+template <typename BaseCost, typename EdgeMap>
 class BoundaryOnlyCost {
 public:
     using Update_tag = CGAL::Tag_true;
 
-    explicit BoundaryOnlyCost(const BaseCost& base) : base_(base) {}
+    BoundaryOnlyCost(const BaseCost& base, EdgeMap prepassEdges)
+        : base_(base), prepassEdges_(prepassEdges) {}
 
     template <typename Profile>
     std::optional<typename Profile::FT> operator()(
         const Profile& profile,
         const std::optional<typename Profile::Point>& placement) const {
-        if (!profile.is_v0_v1_a_border() && !profile.is_v1_v0_a_border())
-            return std::nullopt;
+        const SurfaceMesh& sm = profile.surface_mesh();
+        const EdgeDesc e = edge(profile.v0_v1(), sm);
+        if (!get(prepassEdges_, e)) return std::nullopt;
         return base_(profile, placement);
     }
 
@@ -370,6 +386,7 @@ public:
 
 private:
     BaseCost base_;
+    EdgeMap prepassEdges_;
 };
 
 bool buildOpenSurfaceMesh(const chunk_detail::PartitionedChunk& base,
@@ -497,11 +514,13 @@ TriKey triangleKey(const Point3& a, const Point3& b, const Point3& c) {
     return k;
 }
 
-double maxEdgeLength(const Point3& a, const Point3& b, const Point3& c) {
+// 密集判定使用最短边：深槽竖直壁按步长细分的条带三角形可能有一条长边（槽深），
+// 但短边仍是采样步长；大块稀疏三角形（如毛坯直显方块）三条边都大于阈值。
+double minEdgeLength(const Point3& a, const Point3& b, const Point3& c) {
     const double ab2 = CGAL::to_double((b - a).squared_length());
     const double bc2 = CGAL::to_double((c - b).squared_length());
     const double ca2 = CGAL::to_double((a - c).squared_length());
-    const double m2 = std::max({ab2, bc2, ca2});
+    const double m2 = std::min({ab2, bc2, ca2});
     return m2 > 0.0 ? std::sqrt(m2) : 0.0;
 }
 
@@ -566,6 +585,10 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
     cancelled = false;
     SurfaceMesh work = baseSmesh;
     std::vector<Key3> protectedBoundaryKeys;
+    std::vector<Key3> protectedFeatureKeys;
+    auto prepassEdgePair =
+        work.add_property_map<EdgeDesc, bool>("e:chunk_prepass", false);
+    auto prepassEdge = prepassEdgePair.first;
     try {
         auto densePair = work.add_property_map<FaceDesc, bool>("f:chunk_dense", true);
         auto denseMap = densePair.first;
@@ -575,7 +598,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 const Point3& a = work.point(work.target(h));
                 const Point3& b = work.point(work.target(work.next(h)));
                 const Point3& c = work.point(work.target(work.next(work.next(h))));
-                const double len = maxEdgeLength(a, b, c);
+                const double len = minEdgeLength(a, b, c);
                 denseMap[f] = len > 1e-12 && len < denseThreshold;
             }
         }
@@ -600,26 +623,36 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
         };
 
         if (denseOnly) {
-            // 第一步：非边界边约束（密集/稀疏分界、特征棱）。
+            auto denseFeatPair =
+                work.add_property_map<EdgeDesc, bool>("e:chunk_dense_feature", false);
+            auto denseFeature = denseFeatPair.first;
+            // 第一步：非边界边约束（密集/稀疏分界、特征棱），同时标记密集面之间的特征棱。
             for (auto e : work.edges()) {
                 if (isBorderEdge(e)) continue;
                 const auto h = work.halfedge(e);
                 const FaceDesc f1 = work.face(h);
                 const FaceDesc f2 = work.face(work.opposite(h));
-                ecm[e] = !(denseMap[f1] && denseMap[f2]) ||
-                         isFeatureConstrained(f1, f2);
+                const bool bothDense = denseMap[f1] && denseMap[f2];
+                const bool denseFeat = bothDense && isFeatureConstrained(f1, f2);
+                denseFeature[e] = denseFeat;
+                ecm[e] = !bothDense || denseFeat;
             }
-            // 第二步：收集边界顶点相邻的边界边；只有"直线中间点且不关联受约束
-            // 内部边"的边界顶点允许被移除，其余（拐角/特征交点）固定。
+            // 第二步：收集边界边与密集特征棱的顶点邻接。
             std::map<std::size_t, std::vector<VertexDesc>> borderNbrs;
+            std::map<std::size_t, std::vector<VertexDesc>> featureNbrs;
             for (auto e : work.edges()) {
-                if (!isBorderEdge(e)) continue;
                 const auto h = work.halfedge(e);
                 const VertexDesc u = work.source(h);
                 const VertexDesc v = work.target(h);
-                borderNbrs[static_cast<std::size_t>(u)].push_back(v);
-                borderNbrs[static_cast<std::size_t>(v)].push_back(u);
+                if (isBorderEdge(e)) {
+                    borderNbrs[static_cast<std::size_t>(u)].push_back(v);
+                    borderNbrs[static_cast<std::size_t>(v)].push_back(u);
+                } else if (denseFeature[e]) {
+                    featureNbrs[static_cast<std::size_t>(u)].push_back(v);
+                    featureNbrs[static_cast<std::size_t>(v)].push_back(u);
+                }
             }
+            // 边界顶点：只有"直线中间点且不关联受约束内部边"才允许移除。
             auto remPair =
                 work.add_property_map<VertexDesc, bool>("v:chunk_bnd_removable", false);
             auto removable = remPair.first;
@@ -636,13 +669,46 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 removable[v] = removableV;
                 if (!removableV) protectedBoundaryKeys.push_back(pointKey(work.point(v)));
             }
-            // 第三步：边界边仅在至少一端可移除时放开（用于合并共线中间点）。
+            // 内部特征棱顶点：位于直线特征折线中间且无其它受约束边时可移除；
+            // 特征拐角/端点/交点固定，避免扯动台阶棱线。
+            auto featRemPair =
+                work.add_property_map<VertexDesc, bool>("v:chunk_feat_removable", false);
+            auto featureRemovable = featRemPair.first;
+            for (auto v : work.vertices()) {
+                const auto fit = featureNbrs.find(static_cast<std::size_t>(v));
+                if (fit == featureNbrs.end()) continue;
+                if (borderNbrs.find(static_cast<std::size_t>(v)) != borderNbrs.end())
+                    continue; // 边界点已按边界规则判定
+                const std::vector<VertexDesc>& fn = fit->second;
+                bool removableF = false;
+                if (fn.size() == 2u &&
+                    isStraightThrough(work.point(fn[0]), work.point(v),
+                                      work.point(fn[1]))) {
+                    bool otherConstrained = false;
+                    for (auto h : halfedges_around_target(v, work)) {
+                        const auto e = edge(h, work);
+                        if (!isBorderEdge(e) && get(ecm, e) && !get(denseFeature, e)) {
+                            otherConstrained = true;
+                            break;
+                        }
+                    }
+                    removableF = !otherConstrained;
+                }
+                featureRemovable[v] = removableF;
+                if (!removableF) protectedFeatureKeys.push_back(pointKey(work.point(v)));
+            }
+            // 第三步：边界边与密集特征棱仅在至少一端可移除时放开（预简化用）。
             for (auto e : work.edges()) {
-                if (!isBorderEdge(e)) continue;
                 const auto h = work.halfedge(e);
                 const VertexDesc u = work.source(h);
                 const VertexDesc v = work.target(h);
-                ecm[e] = !(removable[u] || removable[v]);
+                if (isBorderEdge(e)) {
+                    ecm[e] = !(removable[u] || removable[v]);
+                    prepassEdge[e] = true;
+                } else if (denseFeature[e]) {
+                    ecm[e] = !(featureRemovable[u] || featureRemovable[v]);
+                    prepassEdge[e] = true;
+                }
             }
         } else {
             for (auto e : work.edges()) {
@@ -668,17 +734,22 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
         ChunkStopPredicate stop;
         stop.cancel = cancel;
         if (denseOnly) {
-            const std::set<Key3> protectedSet(protectedBoundaryKeys.begin(),
-                                              protectedBoundaryKeys.end());
-            // 第一遍：在内部仍是密集网格时先把边界直边共线点收缩掉。
+            std::vector<Key3> allProtected = protectedBoundaryKeys;
+            allProtected.insert(allProtected.end(), protectedFeatureKeys.begin(),
+                                protectedFeatureKeys.end());
+            const std::set<Key3> protectedSet(allProtected.begin(),
+                                              allProtected.end());
+            // 第一遍：在内部仍是密集网格时先把边界直边与直特征棱上的共线点收缩掉。
             {
                 GH gh(work);
                 SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
                     ecm, gh.get_placement());
                 BoundaryFixedPlacement<SMS::Constrained_placement<GH, decltype(ecm)>,
                                        decltype(ecm)>
-                    boundaryPlacement(ecm, basePlacement, protectedSet);
-                BoundaryOnlyCost<GH> boundaryCost(gh);
+                    boundaryPlacement(ecm, basePlacement, protectedSet,
+                                      prepassEdge);
+                BoundaryOnlyCost<GH, decltype(prepassEdge)> boundaryCost(
+                    gh, prepassEdge);
                 SMS::edge_collapse(work, stop,
                                    CGAL::parameters::geom_traits(Kernel())
                                        .edge_is_constrained_map(ecm)
@@ -691,6 +762,17 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 if (!validateOpenChunk(work, &prepassWhy)) {
                     why = "边界预简化结果无效：" + prepassWhy;
                     return false;
+                }
+                if (!protectedFeatureKeys.empty()) {
+                    std::set<Key3> present;
+                    for (auto v : work.vertices())
+                        present.insert(pointKey(work.point(v)));
+                    for (const Key3& k : protectedFeatureKeys) {
+                        if (present.find(k) == present.end()) {
+                            why = "受保护特征顶点丢失";
+                            return false;
+                        }
+                    }
                 }
             }
             // 边界直边已最简：剩余边界边全部固定，重建内部边约束后做整体简化。
@@ -1094,7 +1176,7 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
             const Point3 pa{a.x, a.y, a.z};
             const Point3 pb{b.x, b.y, b.z};
             const Point3 pc{c.x, c.y, c.z};
-            const double len = maxEdgeLength(pa, pb, pc);
+            const double len = minEdgeLength(pa, pb, pc);
             if (len > 1e-12 && len < denseThreshold) {
                 hasDense = true;
             } else {

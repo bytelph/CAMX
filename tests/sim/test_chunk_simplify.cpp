@@ -908,6 +908,61 @@ int main() {
             std::printf("triDexelTriangle05 warning: %s\n", r.report.warning.c_str());
     }
 
+    // ---- 15c. Z-MAP 深槽台阶：切削后上平面与竖直壁显示简化 ----
+    {
+        ZMapModel zmodel = makeBoxZMapStock(40.0, 20.0, 20.0, 1.0);
+        for (int v = 0; v < zmodel.ny; ++v) {
+            for (int u = 0; u < zmodel.nx; ++u) {
+                if (zmodel.xMin + static_cast<double>(u) * zmodel.dx >= 10.0 - 1e-9)
+                    zmodel.mutableHeight(u, v) = 10.0;
+            }
+        }
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0, 0, 0}, 10.0, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible;
+        for (int x = 0; x <= 3; ++x) {
+            for (int y = 0; y <= 1; ++y) {
+                const ChunkCoord c{x, y, 0};
+                const ChunkSnapshot snap = chunks.createSnapshot(zmodel, c);
+                visible[c] = chunks.rebuild(snap);
+            }
+        }
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.dexelStepMm = 1.0;
+        p.layoutBounds = zmodel.bounds();
+        p.twoPointFiveAxis = true;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(visible, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.maxDeviationOutToInMm <= r.report.toleranceUsedMm + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= r.report.toleranceUsedMm + 1e-5);
+        // 深槽纯切削面块：顶面/底面/竖直侧壁都应大幅简化（旧实现因壁面条带
+        // 最长边>阈值被当稀疏而保留，顶面边界也被钉死，输出 42 三角形）。
+        {
+            const ChunkMesh& cm = r.chunks.at(ChunkCoord{1, 0, 0});
+            int top = 0, bottom = 0, wall = 0;
+            for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
+                const MeshVertex& a = cm.vertices[cm.indices[k]];
+                if (a.nz > 0.9f) ++top;
+                else if (a.nz < -0.9f) ++bottom;
+                else ++wall;
+            }
+            CHECK(top <= 4);
+            CHECK(bottom <= 4);
+            CHECK(wall <= 4);
+        }
+        // 含台阶上平面+竖直壁的块同样应简化到少量三角形（旧实现输出约 120）。
+        CHECK(r.chunks.at(ChunkCoord{0, 0, 0}).indices.size() / 3u <= 24u);
+        CHECK(r.report.outputTriangles <= 100u); // 旧实现约 572
+        std::printf("zMapDeepStep: %zu -> %zu tris chunks=%zu simplified=%zu unchanged=%zu fallback=%zu ms=%.0f\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.chunkCount, r.report.simplifiedChunks,
+                    r.report.unchangedChunks, r.report.fallbackChunks,
+                    r.report.elapsedMs);
+    }
+
     // ---- 16. 纯平面密集块：直边共线边界点可移除，最简为 2 三角形 ----
     {
         std::map<ChunkCoord, ChunkMesh> chunks;
