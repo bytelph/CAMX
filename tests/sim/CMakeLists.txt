@@ -133,6 +133,14 @@ if(CAMX_CGAL_ENABLED)
     target_compile_definitions(test_sim_mesh_simplify PRIVATE CAMX_HAS_CGAL=1)
 endif()
 
+add_executable(test_sim_chunk_simplify
+    test_chunk_simplify.cpp
+)
+target_link_libraries(test_sim_chunk_simplify PRIVATE camx_sim)
+if(CAMX_CGAL_ENABLED)
+    target_compile_definitions(test_sim_chunk_simplify PRIVATE CAMX_HAS_CGAL=1)
+endif()
+
 add_executable(test_sim_view_camera
     test_view_camera.cpp
 )
@@ -344,6 +352,7 @@ if(MSVC)
         test_sim_chunk_renderer
         test_sim_mesh_lod
         test_sim_mesh_simplify
+        test_sim_chunk_simplify
         test_sim_view_camera
         test_sim_fbo_pool
         test_sim_sweep_async
@@ -410,6 +419,7 @@ add_test(NAME sim.chunk_manager COMMAND test_sim_chunk_manager)
 add_test(NAME sim.chunk_renderer COMMAND test_sim_chunk_renderer)
 add_test(NAME sim.mesh_lod COMMAND test_sim_mesh_lod)
 add_test(NAME sim.mesh_simplify COMMAND test_sim_mesh_simplify)
+add_test(NAME sim.chunk_simplify COMMAND test_sim_chunk_simplify)
 add_test(NAME sim.view_camera COMMAND test_sim_view_camera)
 add_test(NAME sim.chunk_page COMMAND test_sim_chunk_page)
 add_test(NAME sim.fbo_pool COMMAND test_sim_fbo_pool)

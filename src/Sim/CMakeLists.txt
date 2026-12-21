@@ -126,6 +126,8 @@ add_library(camx_sim STATIC
     Export/mesh_simplify_common.cpp
     Export/export_mesh_capture.h
     Export/export_mesh_capture.cpp
+    Export/chunk_simplify.h
+    Export/chunk_simplify_stub.cpp
 )
 
 if(CAMX_CGAL_ENABLED)
