@@ -5,11 +5,17 @@
 #include "Sim/Export/chunk_simplify.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <vector>
 
 namespace camx::sim::chunk_detail {
+
+// 仅测试用（内部头，不属于公开 API；默认关闭）。仅当 workerThreads<=1 时在主调线程生效。
+inline thread_local int testForceFallbackChunkOrdinal = -1;
+inline thread_local std::function<void(std::size_t)> testAfterChunkHook;
 
 struct PartitionedChunk {
     std::vector<Vec3> positions; // 块内紧凑顶点（与全局共享坐标逐位一致）

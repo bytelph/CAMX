@@ -457,6 +457,11 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
             out.cancelled = true;
             return out;
         }
+        if (chunk_detail::testForceFallbackChunkOrdinal >= 0 &&
+            static_cast<int>(idx) == chunk_detail::testForceFallbackChunkOrdinal) {
+            fallback("测试注入失败");
+            return out;
+        }
         SurfaceMesh baseSmesh;
         std::string why;
         if (!buildOpenSurfaceMesh(base, baseSmesh, &why)) {
@@ -525,7 +530,11 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
     nThreads = std::clamp<std::size_t>(nThreads, 1u, n);
     std::vector<ChunkOutcome> outcomes(n);
     if (nThreads <= 1) {
-        for (std::size_t i = 0; i < n; ++i) outcomes[i] = processChunk(i);
+        for (std::size_t i = 0; i < n; ++i) {
+            outcomes[i] = processChunk(i);
+            if (chunk_detail::testAfterChunkHook)
+                chunk_detail::testAfterChunkHook(i);
+        }
     } else {
         std::atomic<std::size_t> next{0};
         std::vector<std::thread> threads;
@@ -536,12 +545,24 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
                     const std::size_t i = next.fetch_add(1);
                     if (i >= n) break;
                     outcomes[i] = processChunk(i);
+                    if (chunk_detail::testAfterChunkHook)
+                        chunk_detail::testAfterChunkHook(i);
                 }
             });
         }
         for (std::thread& th : threads) th.join();
     }
 
+    // 最后一块完成/偏差测量/结果汇总前的取消检查（避免最后阶段置位被忽略）。
+    if (cancel && cancel->load()) {
+        rep.cancelled = true;
+        rep.error = "已取消";
+        rep.ok = false;
+        rep.elapsedMs = msSince(tStart);
+        result.chunks.clear();
+        result.exportMesh.triangles.clear();
+        return result;
+    }
     for (const ChunkOutcome& out : outcomes) {
         if (out.cancelled) {
             rep.cancelled = true;

@@ -896,6 +896,9 @@ void SimulationController::onChunkSimplifyFinished(
         std::vector<camx::sim::ChunkPageMesh> pages =
             buildPagesFromSimplifiedChunks(m_simplifiedChunks);
         m_viewport->simulationSetPages(m_stockBoundsGui, std::move(pages), false);
+        // 页模式顺序播放镜像已与视口（简化页）不一致，必须失效以便下一次跳转重建。
+        m_pageScrubMirrorValid = false;
+        m_pageScrubCurrent.clear();
         m_simplifiedFinalApplied = true;
     }
 

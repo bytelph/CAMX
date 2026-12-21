@@ -32,7 +32,10 @@ std::map<ChunkCoord, PartitionedChunk> partitionIntoChunks(
     std::map<ChunkCoord, PartitionedChunk> out;
     if (weldedMesh.triangles.empty() || weldedMesh.vertices.empty()) return out;
     Aabb bounds = params.layoutBounds;
-    if (bounds.empty()) bounds = weldedMesh.boundingBox();
+    const bool degenerateBounds =
+        bounds.max.x <= bounds.min.x && bounds.max.y <= bounds.min.y &&
+        bounds.max.z <= bounds.min.z;
+    if (bounds.empty() || degenerateBounds) bounds = weldedMesh.boundingBox();
     const double chunkSize = params.chunkSize > 0.0 ? params.chunkSize : 1.0;
     const Vec3 origin = params.chunkOrigin;
     const int maxX = maxChunkIndex(origin.x, bounds.max.x, chunkSize);

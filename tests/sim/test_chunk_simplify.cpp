@@ -2,6 +2,7 @@
 // 设计见 docs/superpowers/specs/2026-12-21-chunk-internal-simplify-design.md。
 
 #include "Sim/Export/chunk_simplify.h"
+#include "Sim/Export/chunk_simplify_internal.h"
 #include "Sim/Export/export_mesh_capture.h"
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/Chunk/chunk_manager.h"
@@ -174,6 +175,8 @@ int main() {
             std::printf("chunkPlanarBox error: %s\n", r.report.error.c_str());
         CHECK(r.report.chunkCount > 1u);
         CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.retriedChunks == 0u);
         const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
         CHECK(w.ok);
         CHECK(w.openEdges == 0u);
@@ -200,6 +203,20 @@ int main() {
         for (const auto& kv : r10.chunks) {
             CHECK(kv.first.x == 0 && kv.first.y == 0 && kv.first.z == 0);
         }
+        // 默认 layoutBounds（未设置/零体积）应回退为网格包围盒，而不是全部塞进 {0,0,0}。
+        ChunkSimplifyParams pDef;
+        pDef.chunkSize = 10.0;
+        pDef.toleranceMm = 0.01;
+        pDef.workerThreads = 1;
+        const ChunkSimplifyResult rDef = simplifyChunksLocal(raw, pDef);
+        CHECK(rDef.report.ok);
+        CHECK(rDef.report.chunkCount == r.report.chunkCount);
+        for (const auto& kv : rDef.chunks) {
+            CHECK(kv.first.x >= 0 && kv.first.x <= 1);
+            CHECK(kv.first.y >= 0 && kv.first.y <= 1);
+            CHECK(kv.first.z >= 0 && kv.first.z <= 1);
+        }
+        CHECK(weldExportMesh(rDef.exportMesh, MeshSimplifyParams{}).ok);
         // 确定性。
         const ChunkSimplifyResult r2 = simplifyChunksLocal(raw, p);
         CHECK(r2.report.outputTriangles == r.report.outputTriangles);
@@ -248,6 +265,8 @@ int main() {
             std::printf("chunkFlatCircle error: %s\n", r.report.error.c_str());
         CHECK(r.report.chunkCount > 1u);
         CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.retriedChunks == 0u);
         const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
         CHECK(w.ok);
         CHECK(w.openEdges == 0u);
@@ -287,6 +306,8 @@ int main() {
             std::printf("chunkCurvedSphere error: %s\n", r.report.error.c_str());
         CHECK(r.report.chunkCount > 1u);
         CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.retriedChunks == 0u);
         const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
         CHECK(w.ok);
         CHECK(w.openEdges == 0u);
@@ -333,6 +354,8 @@ int main() {
         if (!r.report.ok)
             std::printf("chunkTriDexelBallHole error: %s\n", r.report.error.c_str());
         CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.retriedChunks == 0u);
         const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
         CHECK(w.ok);
         CHECK(w.openEdges == 0u);
@@ -384,15 +407,86 @@ int main() {
         p.toleranceMm = 0.5;
         p.workerThreads = 1;
         const ChunkSimplifyResult r = simplifyChunksLocal(raw, p);
-        if (r.report.ok) {
-            CHECK(r.report.maxDeviationOutToInMm <= 0.5 + 1e-5);
-            CHECK(r.report.maxDeviationInToOutMm <= 0.5 + 1e-5);
-            const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
-            CHECK(w.ok);
-            CHECK(w.openEdges == 0u);
-        } else {
-            CHECK(r.report.fallbackChunks > 0u ||
-                  r.report.error.find("不闭合") != std::string::npos);
+        CHECK(r.report.ok);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.5 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.5 + 1e-5);
+        const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+        CHECK(w.ok);
+        CHECK(w.openEdges == 0u);
+        CHECK(w.nonManifoldEdges == 0u);
+    }
+
+    // ---- 10b. 单块失败回退：回退基础块、其余块照常简化、合并仍水密 ----
+    {
+        const TriMesh raw = makeGridBoxSoup(10, 20.0);
+        ChunkSimplifyParams p;
+        p.chunkOrigin = Vec3{0.0, 0.0, 0.0};
+        p.chunkSize = 10.0;
+        p.layoutBounds = Aabb{{0.0, 0.0, 0.0}, {20.0, 20.0, 20.0}};
+        p.toleranceMm = 0.01;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult ref = simplifyChunksLocal(raw, p);
+        CHECK(ref.report.ok);
+        CHECK(ref.report.chunkCount >= 2u);
+        camx::sim::chunk_detail::testForceFallbackChunkOrdinal = 1;
+        const ChunkSimplifyResult r = simplifyChunksLocal(raw, p);
+        camx::sim::chunk_detail::testForceFallbackChunkOrdinal = -1;
+        CHECK(r.report.ok);
+        CHECK(r.report.fallbackChunks == 1u);
+        CHECK(r.report.simplifiedChunks == r.report.chunkCount - 1u);
+        CHECK(r.report.warning.find("回退") != std::string::npos);
+        CHECK(r.report.warning.find("(0,0,1)") != std::string::npos);
+        CHECK(r.report.outputTriangles > ref.report.outputTriangles);
+        const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+        CHECK(w.ok);
+        CHECK(w.openEdges == 0u);
+        CHECK(w.nonManifoldEdges == 0u);
+    }
+
+    // ---- 10c. 任务中途取消与最后一块完成后取消 ----
+    {
+        const TriMesh raw = makeGridBoxSoup(10, 20.0);
+        ChunkSimplifyParams p;
+        p.chunkOrigin = Vec3{0.0, 0.0, 0.0};
+        p.chunkSize = 10.0;
+        p.layoutBounds = Aabb{{0.0, 0.0, 0.0}, {20.0, 20.0, 20.0}};
+        p.toleranceMm = 0.01;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult ref = simplifyChunksLocal(raw, p);
+        CHECK(ref.report.ok);
+        const std::size_t lastIdx = ref.report.chunkCount - 1u;
+
+        // 中途取消：第一块完成后取消，后续块/汇总必须中止且无结果。
+        {
+            std::atomic<bool> cancel{false};
+            camx::sim::chunk_detail::testAfterChunkHook =
+                [&](std::size_t idx) {
+                    if (idx == 0u) cancel.store(true);
+                };
+            const ChunkSimplifyResult r =
+                simplifyChunksLocal(raw, p, &cancel);
+            camx::sim::chunk_detail::testAfterChunkHook = {};
+            CHECK(r.report.cancelled);
+            CHECK(!r.report.ok);
+            CHECK(r.report.error == "已取消");
+            CHECK(r.chunks.empty());
+            CHECK(r.exportMesh.triangles.empty());
+        }
+        // 最后一块完成后取消：汇总前取消检查也必须生效。
+        {
+            std::atomic<bool> cancel{false};
+            camx::sim::chunk_detail::testAfterChunkHook =
+                [&](std::size_t idx) {
+                    if (idx == lastIdx) cancel.store(true);
+                };
+            const ChunkSimplifyResult r =
+                simplifyChunksLocal(raw, p, &cancel);
+            camx::sim::chunk_detail::testAfterChunkHook = {};
+            CHECK(r.report.cancelled);
+            CHECK(!r.report.ok);
+            CHECK(r.report.error == "已取消");
+            CHECK(r.chunks.empty());
+            CHECK(r.exportMesh.triangles.empty());
         }
     }
 #endif
