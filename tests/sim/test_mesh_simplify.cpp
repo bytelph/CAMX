@@ -4,7 +4,10 @@
 
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/Common/sim_types.h"
+#include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Stock/stl_reader.h"
+#include "Sim/ZMap/zmap_surface.h"
+#include "Sim/ZMap/zmap_sweep.h"
 #include "test_runner.h"
 
 #include <atomic>
@@ -620,6 +623,106 @@ int main() {
         CHECK(bb.max.x <= 10.1 && bb.max.y <= 10.1 && bb.max.z <= 10.1);
         CHECK(bb.max.x - bb.min.x > 19.0);
         fs::remove(stlPath);
+    }
+    // ---- 20~22. 真实重建场景（ZMap 演示最终表面网格）端到端 ----
+    {
+        FlatCircleDemo flat = buildFlatCircleDemo(1.0, 24);
+        ZMapSweepProcessor proc;
+        std::uint64_t sid = 0;
+        bool flatApplied = true;
+        for (std::size_t i = 0; i + 1 < flat.op.poses.size(); ++i) {
+            const ZMapSweepResult sr =
+                proc.process(flat.stock, flat.op.profile, flat.op.poses[i],
+                             flat.op.poses[i + 1], ++sid);
+            if (sr.status != ZMapSweepStatus::Applied) flatApplied = false;
+        }
+        CHECK(flatApplied);
+        const TriMesh flatRaw = buildZMapSurfaceMesh(flat.stock);
+        CHECK(!flatRaw.triangles.empty());
+
+        MeshSimplifyParams p;
+        p.dexelStepMm = 1.0;
+        const MeshSimplifyResult r1 = simplifyMeshForExport(flatRaw, p);
+        CHECK(r1.report.ok);
+        if (!r1.report.ok)
+            std::printf("sceneFlatCircle error: %s\n", r1.report.error.c_str());
+        CHECK(r1.report.closed && r1.report.manifold && r1.report.outward);
+        CHECK(!r1.report.selfIntersecting);
+        CHECK(r1.report.inputTriangles > 5000u);
+        CHECK(r1.report.simplifiedTriangles * 2u <= r1.report.inputTriangles);
+        CHECK(r1.report.maxDeviationOutToInMm <= 0.02 + 1e-5);
+        CHECK(r1.report.maxDeviationInToOutMm <= 0.02 + 1e-5);
+        CHECK(std::fabs(r1.report.volumeAfter - r1.report.volumeBefore) /
+                  r1.report.volumeBefore <
+              0.02);
+        std::printf("sceneFlatCircle: %zu -> %zu tris, dev %.4g/%.4g mm, "
+                    "ms weld=%.0f fix=%.0f planar=%.0f qem=%.0f val=%.0f\n",
+                    r1.report.inputTriangles, r1.report.simplifiedTriangles,
+                    r1.report.maxDeviationOutToInMm, r1.report.maxDeviationInToOutMm,
+                    r1.report.stageElapsedMs[0], r1.report.stageElapsedMs[1],
+                    r1.report.stageElapsedMs[2], r1.report.stageElapsedMs[3],
+                    r1.report.stageElapsedMs[4]);
+
+        MeshSimplifyParams pSmall;
+        pSmall.toleranceMm = 0.002;
+        const MeshSimplifyResult r2 = simplifyMeshForExport(flatRaw, pSmall);
+        CHECK(r2.report.ok);
+        CHECK(r2.report.closed && r2.report.manifold && r2.report.outward);
+        CHECK(r2.report.maxDeviationOutToInMm <= 0.002 + 1e-5);
+        CHECK(r2.report.maxDeviationInToOutMm <= 0.002 + 1e-5);
+        CHECK(r2.report.simplifiedTriangles >= r1.report.simplifiedTriangles);
+
+        // 球头下孔 ZMap 表面在孔口竖直台阶处存在显示网格 T 型接点（开放边）；
+        // 按 spec 红线不猜补面，应被阶段 1 预检明确拒绝。
+        BallHoleDemo hole = buildBallHoleDemo(1.0, 12);
+        ZMapSweepProcessor proc2;
+        std::uint64_t sid2 = 0;
+        bool holeApplied = true;
+        for (std::size_t i = 0; i + 1 < hole.op.poses.size(); ++i) {
+            const ZMapSweepResult sr =
+                proc2.process(hole.stock, hole.op.profile, hole.op.poses[i],
+                              hole.op.poses[i + 1], ++sid2);
+            if (sr.status != ZMapSweepStatus::Applied) holeApplied = false;
+        }
+        CHECK(holeApplied);
+        const TriMesh holeRaw = buildZMapSurfaceMesh(hole.stock);
+        CHECK(!holeRaw.triangles.empty());
+        const MeshSimplifyResult rh = simplifyMeshForExport(holeRaw, p);
+        CHECK(!rh.report.ok);
+        CHECK(rh.report.inputOpenEdges > 0u);
+        CHECK(rh.report.error.find("不闭合") != std::string::npos);
+
+        // 光滑 ZMap 曲面（无尖锐台阶 → 无 T 型接点，闭合重建网格）端到端简化。
+        ZMapModel bump = makeBoxZMapStock(40.0, 40.0, 20.0, 1.0);
+        for (int v = 0; v < bump.ny; ++v) {
+            for (int u = 0; u < bump.nx; ++u) {
+                const double x = bump.xMin + static_cast<double>(u) * bump.dx;
+                const double y = bump.yMin + static_cast<double>(v) * bump.dy;
+                const double r2 = (x - 20.0) * (x - 20.0) + (y - 20.0) * (y - 20.0);
+                bump.mutableHeight(u, v) = 20.0 - 2.0 * std::exp(-r2 / (2.0 * 8.0 * 8.0));
+            }
+        }
+        const TriMesh bumpRaw = buildZMapSurfaceMesh(bump);
+        CHECK(!bumpRaw.triangles.empty());
+        const MeshSimplifyResult rb = simplifyMeshForExport(bumpRaw, p);
+        CHECK(rb.report.ok);
+        if (!rb.report.ok)
+            std::printf("sceneSmoothBump error: %s\n", rb.report.error.c_str());
+        CHECK(rb.report.closed && rb.report.manifold && rb.report.outward);
+        CHECK(rb.report.inputTriangles > 2000u);
+        CHECK(rb.report.simplifiedTriangles * 2u <= rb.report.inputTriangles);
+        CHECK(rb.report.maxDeviationOutToInMm <= 0.02 + 1e-5);
+        CHECK(rb.report.maxDeviationInToOutMm <= 0.02 + 1e-5);
+        CHECK(std::fabs(rb.report.volumeAfter - rb.report.volumeBefore) /
+                  rb.report.volumeBefore <
+              0.02);
+        std::printf("sceneSmoothBump: %zu -> %zu tris, dev %.4g/%.4g mm, "
+                    "ms weld=%.0f fix=%.0f planar=%.0f qem=%.0f val=%.0f\n",
+                    rb.report.inputTriangles, rb.report.simplifiedTriangles,
+                    rb.report.maxDeviationOutToInMm, rb.report.maxDeviationInToOutMm,
+                    rb.report.stageElapsedMs[0], rb.report.stageElapsedMs[1],
+                    rb.report.stageElapsedMs[2], rb.report.stageElapsedMs[3],
+                    rb.report.stageElapsedMs[4]);
     }
 #endif
 
