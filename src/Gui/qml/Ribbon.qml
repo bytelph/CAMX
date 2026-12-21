@@ -42,16 +42,19 @@ Rectangle {
             { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
         ]},
         { title: "仿真", groups: [
-            { name: "三轴切削", actions: ["3轴双刀测试", "平底刀铣圆", "平底刀铣方", "平底刀铣三角"] },
+            { name: "三轴切削", actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆", "平底刀铣方", "平底刀铣三角"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
-            { name: "实测案例", actions: ["模具镶块 NC"] },
+            { name: "实测案例", actions: ["NC 文件仿真…"] },
             { name: "下刀", actions: ["球头竖直下刀"] },
+            { name: "模型", widget: "simModel" },
             { name: "精度", widget: "simResolution" },
             { name: "结果", widget: "simResultMode" },
             { name: "毛坯", widget: "simSmoothShading" },
             { name: "扫掠", widget: "simSweptVolume" },
             { name: "刀具", widget: "simTool" },
-            { name: "控制", actions: ["暂停", "重置"] }
+            { name: "控制", actions: ["暂停", "重置"] },
+            { name: "导出", actions: ["导出毛坯 STL…"] },
+            { name: "速度", widget: "simPlaybackSpeed" }
         ]},
         { title: "配置", groups: [
             { name: "系统", actions: ["单位", "语言", "路径"] },
@@ -90,6 +93,7 @@ Rectangle {
     // 动作文字 → 图标名映射（ribbon 展开态工具按钮与收起态下拉菜单共用）
     function iconForAction(text) {
         if (text.indexOf("精度 · ") === 0) return "tol"
+        if (text.indexOf("模型 · ") === 0) return "sliders"
         switch (text) {
         case "新建项目": return "new"
         case "导入模型": return "import"
@@ -123,14 +127,16 @@ Rectangle {
         case "环绕":     return "spiral"
         case "清根":     return "rest"
         case "S件加工仿真": return "play"
+        case "3轴综合测试": return "play"
         case "3轴双刀测试": return "play"
         case "平底刀铣圆": return "play"
         case "平底刀铣方": return "play"
         case "平底刀铣三角": return "play"
         case "球头竖直下刀": return "play"
-        case "模具镶块 NC": return "play"
+        case "NC 文件仿真…": return "play"
         case "暂停":     return "pause"
         case "重置":     return "reset"
+        case "导出毛坯 STL…": return "export"
 
         case "单位":     return "units"
         case "语言":     return "lang"
@@ -166,6 +172,9 @@ Rectangle {
         } else if (text === "S件加工仿真") {
             if (ribbon.target && ribbon.target.runSDemo)
                 ribbon.target.runSDemo()
+        } else if (text === "3轴综合测试") {
+            if (ribbon.target && ribbon.target.runCombinedDemo)
+                ribbon.target.runCombinedDemo()
         } else if (text === "3轴双刀测试") {
             if (ribbon.target && ribbon.target.run3AxisDemo)
                 ribbon.target.run3AxisDemo()
@@ -181,19 +190,26 @@ Rectangle {
         } else if (text === "球头竖直下刀") {
             if (ribbon.target && ribbon.target.runBallHoleDemo)
                 ribbon.target.runBallHoleDemo()
-        } else if (text === "模具镶块 NC") {
-            if (ribbon.target && ribbon.target.runMoldInsertNcDemo)
-                ribbon.target.runMoldInsertNcDemo()
+        } else if (text === "NC 文件仿真…") {
+            if (ribbon.target && ribbon.target.openNcSimulationDialog)
+                ribbon.target.openNcSimulationDialog()
         } else if (text === "暂停") {
             if (ribbon.target && ribbon.target.pauseSimulation)
                 ribbon.target.pauseSimulation()
         } else if (text === "重置") {
             if (ribbon.target && ribbon.target.resetSimulation)
                 ribbon.target.resetSimulation()
+        } else if (text === "导出毛坯 STL…") {
+            if (ribbon.target && ribbon.target.exportStockStl)
+                ribbon.target.exportStockStl()
         } else if (text.indexOf("精度 · ") === 0) {
             var v = parseFloat(text.substring(text.indexOf("·") + 1))
             if (!isNaN(v) && ribbon.target && ribbon.target.setSimulationResolution)
                 ribbon.target.setSimulationResolution(v)
+        } else if (text.indexOf("模型 · ") === 0) {
+            var isTri = text.indexOf("Tri-Dexel") >= 0
+            if (ribbon.target && ribbon.target.setSimulationThreeAxisModel)
+                ribbon.target.setSimulationThreeAxisModel(isTri ? 1 : 0)
         } else
             console.log("操作：" + text + "（待接入）")
     }
@@ -247,6 +263,7 @@ Rectangle {
         var list = []
         for (var g = 0; g < tab.groups.length; g++) {
             var group = tab.groups[g]
+            if (group.widget === "simPlaybackSpeed") continue
             list.push({ type: "header", text: group.name })
             if (group.widget === "displayMode") {
                 for (var i = 0; i < ribbon.shapeModes.length; i++)
@@ -259,6 +276,9 @@ Rectangle {
             } else if (group.widget === "display") {
                 list.push({ type: "toggle", key: "grid", text: "网格" })
                 list.push({ type: "toggle", key: "origin", text: "坐标系" })
+            } else if (group.widget === "simModel") {
+                list.push({ type: "action", text: "模型 · 2.5D Z-MAP" })
+                list.push({ type: "action", text: "模型 · Tri-Dexel" })
             } else if (group.widget === "simResolution") {
                 var presets = [0.1, 0.2, 0.5, 1.0, 2.0]
                 for (var r = 0; r < presets.length; r++)

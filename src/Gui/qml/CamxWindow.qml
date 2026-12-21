@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Window
 import CAMX.Theme 1.0
 import CAMX.NotificationManager 1.0
@@ -69,6 +70,9 @@ ApplicationWindow {
     function run3AxisDemo() {
         simulation.run3AxisDemo()
     }
+    function runCombinedDemo() {
+        simulation.runCombinedDemo()
+    }
     function runBallHoleDemo() {
         simulation.runBallHoleDemo()
     }
@@ -81,14 +85,26 @@ ApplicationWindow {
     function runTriangleRingDemo() {
         simulation.runTriangleRingDemo()
     }
-    function runMoldInsertNcDemo() {
-        simulation.runMoldInsertNcDemo()
+    // 「仿真 → 实测案例 → NC 文件仿真…」：先让用户选择 NC 与毛坯，再启动仿真。
+    function openNcSimulationDialog() {
+        ncSimulationDialog.open()
+    }
+    function runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
+                              toolCornerRadius, tool2Diameter, tool2Length,
+                              tool2CornerRadius) {
+        simulation.runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
+                                    toolCornerRadius, tool2Diameter, tool2Length,
+                                    tool2CornerRadius)
     }
     function pauseSimulation() {
         simulation.pause()
     }
     function resetSimulation() {
         simulation.reset()
+    }
+    // 「仿真 → 导出 → 导出毛坯 STL…」：选择保存路径后交给控制器（后台简化/缓存）。
+    function exportStockStl() {
+        stockStlDialog.open()
     }
     // 「仿真 → 精度」：修改 Dexel 步长（下次运行生效）。
     function setSimulationResolution(step) {
@@ -97,6 +113,14 @@ ApplicationWindow {
     // 「仿真 → 结果」：切换“只显示最终结果 / 逐段动画”（下次运行生效）。
     function setSimulationFinalOnly(on) {
         simulation.finalOnly = on
+    }
+    // 「仿真 → 模型」：三轴数据模型 0 = 2.5D Z-MAP，1 = Tri-Dexel（下次运行生效）。
+    function setSimulationThreeAxisModel(kind) {
+        simulation.threeAxisModel = kind
+    }
+    // 「仿真 → 速度」：动画/面片刷新速度（0.02..1.0，1=m最大；不改变底层仿真计算）。
+    function setSimulationPlaybackSpeed(speed) {
+        simulation.playbackSpeed = speed
     }
     // 「仿真 → 扫掠」：显示/隐藏刀具扫掠体（半透明透视）。
     function setSimulationSweptVolume(on) {
@@ -117,6 +141,8 @@ ApplicationWindow {
     readonly property real simulationResolution: simulation.dexelStep
     readonly property bool simulationRunning: simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
+    readonly property int simulationThreeAxisModel: simulation.threeAxisModel
+    readonly property real simulationPlaybackSpeed: simulation.playbackSpeed
     readonly property bool simulationSweptVolume: simulation.showSweptVolume
     readonly property bool simulationToolVisible: simulation.showTool
     readonly property bool simulationSmoothShading: mainViewport.gfxViewport
@@ -298,6 +324,50 @@ ApplicationWindow {
                     }
                 }
 
+                // 回放控制：进度条可拖动；仿真完成后可播放/暂停缓存时间轴（速度由功能区滑块控制）。
+                Row {
+                    id: playbackRow
+                    visible: simulation.scrubEnabled
+                    spacing: 8
+
+                    Rectangle {
+                        width: 62
+                        height: 22
+                        radius: 4
+                        color: playMouse.pressed ? Theme.accent
+                                                 : (simulation.running ? Theme.borderLight
+                                                                       : Theme.bg)
+                        border.color: Theme.accent
+                        border.width: 1
+                        opacity: simulation.running ? 0.5 : 1.0
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: simulation.timelinePlaying ? "⏸ 暂停" : "▶ 播放"
+                            color: simulation.timelinePlaying ? "#ffffff" : Theme.text
+                            font.pixelSize: 10
+                            font.family: Theme.fontFamily
+                        }
+
+                        MouseArea {
+                            id: playMouse
+                            anchors.fill: parent
+                            enabled: !simulation.running
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: simulation.toggleTimelinePlayback()
+                        }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: simulation.timelinePlaying ? "回放中"
+                              : (simulation.running ? "仿真中…" : "回放")
+                        color: Theme.textDim
+                        font.pixelSize: 10
+                        font.family: Theme.fontFamily
+                    }
+                }
+
                 Text {
                     width: parent.width
                     text: {
@@ -335,12 +405,44 @@ ApplicationWindow {
         }
     }
 
+    // 导出毛坯 STL：保存路径对话框（由仿真控制器在后台简化完成后原子写出）。
+    FileDialog {
+        id: stockStlDialog
+        title: "导出毛坯 STL"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["STL 文件 (*.stl)"]
+        onAccepted: {
+            var p = selectedFile.toString()
+            if (!/\.stl$/i.test(p))
+                p += ".stl"
+            simulation.exportStockStl(p)
+        }
+    }
+
+    // 毛坯网格导出结果 → 顶部 toast（"正在简化/简化完成"等中间态不弹）。
+    Connections {
+        target: simulation
+        function onExportStatusChanged() {
+            var s = simulation.exportStatus
+            if (s.indexOf("导出失败：") === 0)
+                toastLayer.push("error", "导出失败", s.replace("导出失败：", ""))
+            else if (s.indexOf("已导出：") === 0)
+                toastLayer.push("success", "导出成功", s.replace("已导出：", ""))
+        }
+    }
+
     // —— 刀具库弹窗：独立无边框浮动窗口，父窗口为主文档窗口（窗口级模态）——
     ToolLibraryDialog {
         id: toolLibraryDialog
         ownerWindow: root
         transientParent: root
         modality: Qt.WindowModal
+    }
+
+    // —— NC 文件仿真：选择 NC 程序与毛坯 STL 后启动 ——
+    NcSimulationDialog {
+        id: ncSimulationDialog
+        ownerWindow: root
     }
 
     // —— 四周缩放把手（无边框窗口手动提供边缘拖拽缩放）——
