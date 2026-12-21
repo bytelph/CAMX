@@ -36,6 +36,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -502,6 +503,61 @@ double distToTree(const TriTree& tree, const Point3& p) {
     return sq > 0.0 ? std::sqrt(sq) : 0.0;
 }
 
+// 快速局部偏差过滤（用于超差重试）：与最终双程偏差门同一度量——新放置点及折叠后
+// link 扇形新三角形的重心/边中点到原始块网格的距离均不超过 eps。复杂度 O(log N)
+// 远低于精确 PolyhedralEnvelope；eps 随重试减半逐步收紧。
+template <typename BaseFilter>
+class DeviationFilter {
+public:
+    DeviationFilter(const TriTree* tree, double eps, const BaseFilter& base)
+        : tree_(tree), eps_(eps), base_(base) {}
+
+    template <typename Profile>
+    std::optional<typename Profile::Point> operator()(
+        const Profile& profile,
+        std::optional<typename Profile::Point> op) const {
+        using Point = typename Profile::Point;
+        op = base_(profile, op);
+        if (!op) return op;
+        const Point& p = *op;
+        if (!std::isfinite(CGAL::to_double(p.x())) ||
+            !std::isfinite(CGAL::to_double(p.y())) ||
+            !std::isfinite(CGAL::to_double(p.z())))
+            return std::nullopt;
+        if (distToTree(*tree_, p) > eps_) return std::nullopt;
+        const auto& link = profile.link();
+        if (link.empty()) return op;
+        Point pv = get(profile.vertex_point_map(), link.back());
+        for (std::size_t i = 0; i < link.size(); ++i) {
+            Point pw = get(profile.vertex_point_map(), link[i]);
+            if (!triangleWithin(p, pv, pw)) return std::nullopt;
+            pv = pw;
+        }
+        return op;
+    }
+
+private:
+    bool triangleWithin(const Point3& a, const Point3& b, const Point3& c) const {
+        const Point3 cen{(a.x() + b.x() + c.x()) / 3.0,
+                         (a.y() + b.y() + c.y()) / 3.0,
+                         (a.z() + b.z() + c.z()) / 3.0};
+        if (distToTree(*tree_, cen) > eps_) return false;
+        const Point3 ab{(a.x() + b.x()) * 0.5, (a.y() + b.y()) * 0.5,
+                        (a.z() + b.z()) * 0.5};
+        const Point3 bc{(b.x() + c.x()) * 0.5, (b.y() + c.y()) * 0.5,
+                        (b.z() + c.z()) * 0.5};
+        const Point3 ca{(c.x() + a.x()) * 0.5, (c.y() + a.y()) * 0.5,
+                        (c.z() + a.z()) * 0.5};
+        return distToTree(*tree_, ab) <= eps_ &&
+               distToTree(*tree_, bc) <= eps_ &&
+               distToTree(*tree_, ca) <= eps_;
+    }
+
+    const TriTree* tree_;
+    double eps_;
+    BaseFilter base_;
+};
+
 struct ChunkDeviation {
     double outToIn = 0.0;
     double inToOut = 0.0;
@@ -577,13 +633,20 @@ struct ChunkStopPredicate {
 bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                         const SurfaceMesh& baseSmesh, const BoundarySig& baseSig,
                         const std::vector<Tri3>& baseTris, double eps,
-                        double featureAngleDeg, const std::atomic<bool>* cancel,
-                        bool denseOnly, double denseThreshold,
-                        const std::vector<TriKey>& sparseKeys, SurfaceMesh& workOut,
-                        ChunkDeviation& devOut, std::string& why, bool& cancelled) {
+                        double deviationFilterEps, double featureAngleDeg,
+                        const std::atomic<bool>* cancel, bool denseOnly,
+                        double denseThreshold, const std::vector<TriKey>& sparseKeys,
+                        SurfaceMesh& workOut, ChunkDeviation& devOut, std::string& why,
+                        bool& cancelled) {
     (void)base;
+    (void)eps;
     cancelled = false;
     SurfaceMesh work = baseSmesh;
+    std::unique_ptr<TriTree> devTree;
+    if (deviationFilterEps > 0.0 && !baseTris.empty()) {
+        devTree = std::make_unique<TriTree>(baseTris.begin(), baseTris.end());
+        devTree->build();
+    }
     std::vector<Key3> protectedBoundaryKeys;
     std::vector<Key3> protectedFeatureKeys;
     auto prepassEdgePair =
@@ -740,7 +803,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
             const std::set<Key3> protectedSet(allProtected.begin(),
                                               allProtected.end());
             // 第一遍：在内部仍是密集网格时先把边界直边与直特征棱上的共线点收缩掉。
-            {
+            auto runPrepass = [&](const auto& filter) {
                 GH gh(work);
                 SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
                     ecm, gh.get_placement());
@@ -755,7 +818,14 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                                        .edge_is_constrained_map(ecm)
                                        .get_cost(boundaryCost)
                                        .get_placement(boundaryPlacement)
-                                       .filter(BaseFilter()));
+                                       .filter(filter));
+            };
+            if (devTree) {
+                DeviationFilter<BaseFilter> filter(
+                    devTree.get(), deviationFilterEps, BaseFilter());
+                runPrepass(filter);
+            } else {
+                runPrepass(BaseFilter());
             }
             {
                 std::string prepassWhy;
@@ -787,7 +857,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 ecm[e] = !(denseMap[f1] && denseMap[f2]) ||
                          isFeatureConstrained(f1, f2);
             }
-            {
+            auto runMain = [&](const auto& filter) {
                 GH gh(work);
                 SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
                     ecm, gh.get_placement());
@@ -796,7 +866,14 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                                        .edge_is_constrained_map(ecm)
                                        .get_cost(gh.get_cost())
                                        .get_placement(basePlacement)
-                                       .filter(BaseFilter()));
+                                       .filter(filter));
+            };
+            if (devTree) {
+                DeviationFilter<BaseFilter> filter(
+                    devTree.get(), deviationFilterEps, BaseFilter());
+                runMain(filter);
+            } else {
+                runMain(BaseFilter());
             }
         } else {
             GH gh(work);
@@ -964,8 +1041,9 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
             std::string attemptWhy;
             bool cancelled = false;
             const bool ok = simplifyOneAttempt(
-                base, baseSmesh, baseSig, baseTris, eps, params.featureAngleDeg,
-                cancel, false, 0.0, {}, work, dev, attemptWhy, cancelled);
+                base, baseSmesh, baseSig, baseTris, eps, 0.0,
+                params.featureAngleDeg, cancel, false, 0.0, {}, work, dev,
+                attemptWhy, cancelled);
             if (cancelled) {
                 out.cancelled = true;
                 return out;
@@ -1212,10 +1290,11 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
             ChunkDeviation dev;
             std::string attemptWhy;
             bool cancelled = false;
+            const double devFilterEps = attempt == 0 ? 0.0 : eps;
             const bool ok = simplifyOneAttempt(
-                base, baseSmesh, baseSig, baseTris, eps, params.featureAngleDeg,
-                cancel, true, denseThreshold, sparseKeys, work, dev, attemptWhy,
-                cancelled);
+                base, baseSmesh, baseSig, baseTris, eps, devFilterEps,
+                params.featureAngleDeg, cancel, true, denseThreshold, sparseKeys,
+                work, dev, attemptWhy, cancelled);
             if (cancelled) {
                 out.cancelled = true;
                 return out;

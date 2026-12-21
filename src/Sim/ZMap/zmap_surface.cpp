@@ -171,11 +171,15 @@ void emitZMapSurface(const ZMapModel& m, const Aabb& domain, const Aabb* chunkBo
                                node(i, j + 1)}; // CCW: p00,p10,p11,p01
             const double h[4] = {p[0].z, p[1].z, p[2].z, p[3].z};
 
-            const Vec3 b[4] = {{p[0].x, p[0].y, zb},
-                               {p[1].x, p[1].y, zb},
-                               {p[2].x, p[2].y, zb},
-                               {p[3].x, p[3].y, zb}};
-            out.emitQuad(b[0], b[1], b[2], b[3], Vec3{0.0, 0.0, -1.0});
+            if (chunk == nullptr) {
+                // 整模型表面保留逐单元底面；Chunk 显示网格在循环后统一生成
+                // 每块 2 三角形的毛坯底面（底面不会被 Z-MAP 切削，无需密集网格）。
+                const Vec3 b[4] = {{p[0].x, p[0].y, zb},
+                                   {p[1].x, p[1].y, zb},
+                                   {p[2].x, p[2].y, zb},
+                                   {p[3].x, p[3].y, zb}};
+                out.emitQuad(b[0], b[1], b[2], b[3], Vec3{0.0, 0.0, -1.0});
+            }
 
             double sorted[4] = {h[0], h[1], h[2], h[3]};
             std::sort(sorted, sorted + 4);
@@ -282,6 +286,19 @@ void emitZMapSurface(const ZMapModel& m, const Aabb& domain, const Aabb* chunkBo
                 }
                 emitPolygon(poly, region);
             }
+        }
+    }
+
+    if (chunk != nullptr && chunkBounds != nullptr) {
+        // Chunk 底面：取 Chunk 正方形与毛坯范围的交集，固定为 2 个三角形，
+        // 不受顶面切削复杂度/简化回退影响。
+        const double bx0 = std::max(chunkBounds->min.x, domain.min.x);
+        const double bx1 = std::min(chunkBounds->max.x, domain.max.x);
+        const double by0 = std::max(chunkBounds->min.y, domain.min.y);
+        const double by1 = std::min(chunkBounds->max.y, domain.max.y);
+        if (bx1 > bx0 + 1e-12 && by1 > by0 + 1e-12) {
+            out.emitQuad({bx0, by0, zb}, {bx1, by0, zb}, {bx1, by1, zb},
+                         {bx0, by1, zb}, Vec3{0.0, 0.0, -1.0});
         }
     }
 

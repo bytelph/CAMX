@@ -218,6 +218,16 @@ std::size_t countRedundantTopBorderVertices(const ChunkMesh& mesh, const Aabb& c
     return redundant;
 }
 
+int countBottomFaces(const ChunkMesh& m) {
+    int n = 0;
+    const std::size_t vCount = m.vertices.size();
+    for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
+        if (m.indices[k] >= vCount) continue;
+        if (m.vertices[m.indices[k]].nz < -0.9f) ++n;
+    }
+    return n;
+}
+
 bool chunkHasDenseTriangle(const ChunkMesh& m, double threshold) {
     const std::size_t vCount = m.vertices.size();
     for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
@@ -993,12 +1003,104 @@ int main() {
         // 顶/底各 2 三角形（旧质心归属产生锯齿边界，234~304 三角形/块）。
         for (int x : {1, 2, 3}) {
             const ChunkCoord c{x, 2, 0};
-            CHECK(inT.at(c) > 1000u);
+            CHECK(inT.at(c) > 500u);
             CHECK(r.chunks.at(c).indices.size() / 3u <= 8u);
         }
+        for (const auto& kv : r.chunks) CHECK(countBottomFaces(kv.second) == 2);
         CHECK(r.report.outputTriangles <= 300u); // 旧实现 2616
         std::printf("unalignedFlat: %zu -> %zu fallback=%zu ms=%.0f\n",
                     r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.fallbackChunks, r.report.elapsedMs);
+    }
+
+    // ---- 15e. 非网格对齐大件局部切削：底面/回退诊断 ----
+    {
+        const Aabb box{{0.0, 0.0, 0.0}, {81.3, 81.3, 20.0}};
+        ZMapModel zm = makeBoxZMapStock(box, 1.0);
+        for (int v = 0; v < zm.ny; ++v) {
+            for (int u = 0; u < zm.nx; ++u) {
+                const double x = zm.xMin + static_cast<double>(u) * zm.dx;
+                const double y = zm.yMin + static_cast<double>(v) * zm.dy;
+                if (x < 40.0 && y < 40.0) zm.mutableHeight(u, v) = 10.0;
+            }
+        }
+        ChunkManager chunks(ChunkManagerConfig{box.min, 20.0, 1}, GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> vis;
+        for (int x = 0; x <= 4; ++x) {
+            for (int y = 0; y <= 4; ++y) {
+                const ChunkCoord c{x, y, 0};
+                const ChunkSnapshot snap = chunks.createSnapshot(zm, c);
+                vis[c] = chunks.rebuild(snap);
+            }
+        }
+        ChunkSimplifyParams p;
+        p.chunkSize = 20.0;
+        p.dexelStepMm = 1.0;
+        p.layoutBounds = zm.bounds();
+        p.twoPointFiveAxis = true;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(vis, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        for (const auto& kv : r.chunks) CHECK(countBottomFaces(kv.second) == 2);
+        std::printf("unalignedStep: %zu -> %zu fallback=%zu simp=%zu unchanged=%zu ms=%.0f\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.fallbackChunks, r.report.simplifiedChunks,
+                    r.report.unchangedChunks, r.report.elapsedMs);
+    }
+
+    // ---- 15f. 三轴综合 Z-MAP：显示分块简化回退诊断 ----
+    {
+        ThreeAxisCombinedDemo demo = buildThreeAxisCombinedDemo(1.0);
+        ZMapModel& model = demo.stock;
+        const Aabb stockAabb = model.bounds();
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0, 0, 0}, 10.0, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockTileMeshes(
+            makeBoxStockMesh(stockAabb), stockAabb, 10.0);
+        ZMapSweepProcessor proc;
+        std::uint64_t sid = 0;
+        bool applied = true;
+        for (const DemoOperation* op :
+             {&demo.circleOp, &demo.squareOp, &demo.triangleOp, &demo.flatLineOp,
+              &demo.ballLineOp, &demo.ballHoleOp}) {
+            for (std::size_t i = 0; i + 1 < op->poses.size(); ++i) {
+                const ZMapSweepResult sr =
+                    proc.process(model, op->profile, op->poses[i], op->poses[i + 1],
+                                 ++sid, &chunks);
+                if (sr.status != ZMapSweepStatus::Applied) applied = false;
+            }
+        }
+        CHECK(applied);
+        for (;;) {
+            const auto reqs = chunks.consumeDirtyChunks();
+            if (reqs.empty()) break;
+            for (const ChunkRebuildRequest& req : reqs) {
+                const ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
+                visible[req.coord] = chunks.rebuild(snap);
+            }
+        }
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.dexelStepMm = 1.0;
+        p.layoutBounds = stockAabb;
+        p.twoPointFiveAxis = true;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(visible, p);
+        CHECK(r.report.ok);
+        // 曲面/台阶复杂块通过收紧偏差过滤重试成功，不再整块回退保留密集网格。
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        // 所有块底面恒为 2 个三角形，不受顶面切削/简化影响。
+        for (const auto& kv : visible) {
+            const ChunkMesh& cm = r.chunks.at(kv.first);
+            CHECK(countBottomFaces(cm) == 2);
+        }
+        std::printf("combinedZMap: %zu -> %zu chunks=%zu simp=%zu unch=%zu retried=%zu fallback=%zu ms=%.0f\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.chunkCount, r.report.simplifiedChunks,
+                    r.report.unchangedChunks, r.report.retriedChunks,
                     r.report.fallbackChunks, r.report.elapsedMs);
     }
 
