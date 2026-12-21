@@ -2,7 +2,9 @@
 // Task 1: 阶段 1 焊接/预检、二进制 STL 写、stub 行为（无 CGAL 依赖）。
 // 后续任务在此文件追加 CGAL 平面/曲面/场景测试。
 
+#include "Sim/Export/export_mesh_capture.h"
 #include "Sim/Export/mesh_simplify.h"
+#include "Sim/Chunk/chunk.h"
 #include "Sim/Common/sim_types.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Stock/stl_reader.h"
@@ -725,6 +727,37 @@ int main() {
                     rb.report.stageElapsedMs[4]);
     }
 #endif
+
+    // ---- 23. mergeExportChunks：按 map 顺序合并、索引偏移正确 ----
+    {
+        ChunkMesh a;
+        a.vertices = {{0, 0, 0, 0, 0, 1}, {1, 0, 0, 0, 0, 1}, {0, 1, 0, 0, 0, 1}};
+        a.indices = {0, 1, 2};
+        ChunkMesh b;
+        b.vertices = {{2, 0, 0, 0, 0, 1}, {3, 0, 0, 0, 0, 1}, {2, 1, 0, 0, 0, 1}};
+        b.indices = {0, 1, 2};
+        std::map<ChunkCoord, ChunkMesh> visible;
+        visible[ChunkCoord{0, 0, 0}] = a;
+        visible[ChunkCoord{1, 0, 0}] = b;
+        const TriMesh m = mergeExportChunks(visible);
+        CHECK(m.vertices.size() == 6u);
+        CHECK(m.triangles.size() == 2u);
+        CHECK(m.triangles[0][0] == 0u);
+        CHECK(m.triangles[1][0] == 3u);
+        CHECK(m.vertices[3].x == 2.0);
+        CHECK(m.vertices[5].y == 1.0);
+    }
+
+    // ---- 24. effectiveSamplingStepMm：Tri-Dexel / ZMap 有效步长 ----
+    {
+        const TriDexelModel td =
+            makeSolidStock(RectangularStockSpec{100.0, 60.0, 20.0}, 0.5);
+        CHECK_NEAR(effectiveSamplingStepMm(td), 0.5, 1e-12);
+        ZMapModel z;
+        z.dx = 0.25;
+        z.dy = 0.3;
+        CHECK_NEAR(effectiveSamplingStepMm(z), 0.3, 1e-12);
+    }
 
     return camx::test::reportAndExit();
 }

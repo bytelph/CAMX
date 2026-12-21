@@ -124,6 +124,8 @@ add_library(camx_sim STATIC
     ZMap/zmap_surface.cpp
     Export/mesh_simplify.h
     Export/mesh_simplify_common.cpp
+    Export/export_mesh_capture.h
+    Export/export_mesh_capture.cpp
 )
 
 if(CAMX_CGAL_ENABLED)

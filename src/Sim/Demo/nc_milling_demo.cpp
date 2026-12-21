@@ -6,21 +6,24 @@
 #include "Sim/Chunk/chunk_snapshot.h"
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Common/task_pool.h"
-#include "Sim/Pipeline/batch_sweep_processor.h"
-#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/NC/nc_program.h"
 #include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Stock/mesh_stock.h"
 #include "Sim/Stock/stl_reader.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
+#include "Sim/ZMap/zmap_model.h"
+#include "Sim/ZMap/zmap_surface.h"
+#include "Sim/ZMap/zmap_sweep.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <exception>
 #include <map>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -45,7 +48,6 @@ TriMesh mergeVisible(const std::map<ChunkCoord, ChunkMesh>& visible) {
     }
     out.vertices.reserve(verts);
     out.triangles.reserve(tris);
-
     for (const auto& kv : visible) {
         const ChunkMesh& cm = kv.second;
         if (cm.empty() || cm.indices.size() % 3 != 0) continue;
@@ -60,21 +62,19 @@ TriMesh mergeVisible(const std::map<ChunkCoord, ChunkMesh>& visible) {
     return out;
 }
 
-std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunks,
+template <typename Model>
+std::size_t rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
                                  std::map<ChunkCoord, ChunkMesh>& visible) {
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
     if (reqs.empty()) return 0;
-
     const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
     const int workers =
         static_cast<int>(std::max(1u, std::min<unsigned>(16u, hc - 1)));
     const std::size_t pending =
         std::min<std::size_t>(32, std::max<std::size_t>(1, reqs.size()));
-
     AsyncChunkBuilder builder(
         [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
         AsyncChunkConfig{workers, pending});
-
     std::size_t collected = 0;
     auto publishOne = [&](ChunkBuildOutput& out) {
         ++collected;
@@ -86,7 +86,6 @@ std::size_t rebuildDirtyParallel(const TriDexelModel& model, ChunkManager& chunk
         if (pr == PublishResult::Accepted) visible[out.coord] = std::move(out.mesh);
         chunks.markUploaded(out.coord, out.sourceVersion);
     };
-
     for (const ChunkRebuildRequest& req : reqs) {
         if (!builder.submit(chunks.createSnapshot(model, req.coord))) {
             builder.stop();
@@ -103,10 +102,69 @@ void status(const NcMillingCallbacks& cb, const std::string& text) {
     if (cb.onStatus) cb.onStatus(text);
 }
 
+// D/L/R 参数 → 回转刀具母线：R=0 平底刀；R=D/2 球头刀；中间为圆柱下端圆角刀。
+ToolProfile makeNcToolProfile(const NcToolSpec& spec) {
+    const double radius = spec.diameter * 0.5;
+    const double r = std::clamp(spec.cornerRadius, 0.0, radius);
+    if (r <= 1e-9) return makeFlatEndProfile(spec.diameter, spec.length);
+    if (r >= radius - 1e-9) return makeBallEndProfile(spec.diameter, spec.length);
+    return makeCornerRadiusProfile(spec.diameter, r, spec.length);
+}
+
+bool validToolSpec(const NcToolSpec& spec) {
+    return spec.diameter > 0.0 && spec.length > 0.0 &&
+           spec.cornerRadius >= 0.0 &&
+           spec.cornerRadius <= spec.diameter * 0.5 + 1e-9;
+}
+
+NcToolSpec toolSpecFor(const NcMillingJob& job, int toolId) {
+    const auto it = job.tools.find(toolId);
+    if (it != job.tools.end()) return it->second;
+    NcToolSpec spec;
+    spec.diameter = job.toolDiameter;
+    spec.length = job.toolLength;
+    spec.cornerRadius = job.toolCornerRadius;
+    return spec;
+}
+
+struct NcToolRuntime {
+    NcToolSpec spec;
+    ToolProfile profile;
+    ToolMesh toolMesh;
+};
+
+// 按 NC 实际用到的 T 号构建刀具表（每个刀号只建一次）。
+std::map<int, NcToolRuntime> buildToolRuntimes(const NcMillingJob& job,
+                                               const NcProgram& program,
+                                               std::size_t totalBlocks,
+                                               double dexelStep) {
+    std::set<int> used;
+    for (std::size_t i = 0; i < totalBlocks && i < program.moves.size(); ++i)
+        used.insert(program.moves[i].tool);
+    if (used.empty()) used.insert(1);
+    std::map<int, NcToolRuntime> out;
+    for (int id : used) {
+        NcToolRuntime rt;
+        rt.spec = toolSpecFor(job, id);
+        rt.profile = makeNcToolProfile(rt.spec);
+        rt.toolMesh = revolveProfileWithTolerance(
+            rt.profile, std::clamp(dexelStep * 0.02, 0.005, 0.05));
+        out.emplace(id, std::move(rt));
+    }
+    return out;
+}
+
+double minUsedToolDiameter(const std::map<int, NcToolRuntime>& tools) {
+    double minD = 1e300;
+    for (const auto& kv : tools) minD = std::min(minD, kv.second.spec.diameter);
+    return std::isfinite(minD) ? minD : 33.0;
+}
+
 } // namespace
 
-NcMillingSummary runNcMillingJob(const NcMillingJob& job,
+NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                                  const NcMillingCallbacks& callbacks) {
+    NcMillingJob job = jobIn;
     NcMillingSummary summary;
     try {
         if (job.ncPath.empty() || job.blankStlPath.empty()) {
@@ -118,6 +176,18 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             summary.message = "仿真参数非法（步长/Chunk/刀具尺寸必须为正）";
             return summary;
         }
+        if (!validToolSpec(NcToolSpec{job.toolDiameter, job.toolLength,
+                                      job.toolCornerRadius})) {
+            summary.message = "刀具参数非法（需满足 D>0、L>0、0 ≤ R ≤ D/2）";
+            return summary;
+        }
+        for (const auto& kv : job.tools) {
+            if (!validToolSpec(kv.second)) {
+                summary.message = "T" + std::to_string(kv.first) +
+                                  " 刀具参数非法（需满足 D>0、L>0、0 ≤ R ≤ D/2）";
+                return summary;
+            }
+        }
 
         // ---- 1. 解析 NC ----
         status(callbacks, "解析 NC 程序…");
@@ -127,7 +197,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             return summary;
         }
         if (program.hasRotaryMotion) {
-            summary.message = "NC 包含非零 A/C 旋转轴，本案例仅支持三轴（G43.4 + A0/C0）";
+            summary.message = "NC 包含非零 A/C 旋转轴，本三轴 Z-MAP 路径不支持；"
+                              "四轴/3+2/五轴联动请使用 Tri-Dexel 引擎";
             return summary;
         }
         std::size_t totalBlocks = program.moves.size();
@@ -137,35 +208,275 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             return summary;
         }
         summary.totalBlocks = totalBlocks;
+        // 仿真计算与视图更新解耦：每帧 8 ms 预算处理尽量多 NC 块，帧末统一重建一次。
+        constexpr double kFrameBudgetMs = 8.0;
 
-        // ---- 2. 读取 STL 并装料 ----
+        // ---- 2. 读取 STL 并装料（三轴 Z-MAP 高度场）----
         status(callbacks, "读取毛坯 STL…");
         const StlReadResult stl = readStlFile(job.blankStlPath);
         if (!stl.ok) {
             summary.message = stl.error;
             return summary;
         }
+        if (job.adaptGridToSmallTool) {
+            double minD = 1e300;
+            for (std::size_t i = 0; i < totalBlocks && i < program.moves.size(); ++i)
+                minD = std::min(minD, toolSpecFor(job, program.moves[i].tool).diameter);
+            if (std::isfinite(minD) && minD > 0.0) {
+                const double cand = std::clamp(minD / 10.0, 0.05, job.dexelStep);
+                if (cand < job.dexelStep - 1e-12) {
+                    const Aabb b = stl.mesh.boundingBox();
+                    const double nx = (b.max.x - b.min.x) / cand + 1.0;
+                    const double ny = (b.max.y - b.min.y) / cand + 1.0;
+                    if (nx > 0.0 && ny > 0.0 && nx * ny <= job.maxAdaptiveGridNodes)
+                        job.dexelStep = cand;
+                }
+            }
+        }
+        summary.effectiveDexelStep = job.dexelStep;
 
-        status(callbacks, "生成 Tri-Dexel 毛坯…");
+        if (job.dataModel == SimulationModelKind::TriDexel) {
+            // ---- Tri-Dexel 三轴分支（用户在下拉框选择 Tri-Dexel）----
+            status(callbacks, "生成 Tri-Dexel 毛坯…");
+            const Clock::time_point tStockTri = Clock::now();
+            MeshStockResult stockResult = makeStockFromMesh(stl.mesh, job.dexelStep);
+            summary.stockBuildSeconds = secondsSince(tStockTri);
+            if (!stockResult.ok) {
+                summary.message = stockResult.error;
+                return summary;
+            }
+            TriDexelModel model = std::move(stockResult.model);
+            const Aabb stockAabb = triDexelModelAabb(model);
+            if (stockAabb.empty()) {
+                summary.message = "毛坯包围盒为空";
+                return summary;
+            }
+            ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1},
+                                GeometryTolerance{});
+            std::map<ChunkCoord, ChunkMesh> visible =
+                buildStockChunkMeshes(stl.mesh, stockAabb.min, job.chunkSize);
+            summary.initialChunks = visible.size();
+            status(callbacks, "生成毛坯显示网格…");
+            ChunkPageBuilder pageBuilder;
+            pageBuilder.reset(stockAabb);
+            if (callbacks.onPreviewPages) {
+                const NcMillingProgress p{0, totalBlocks, 0};
+                if (!callbacks.onPreviewPages(p, pageBuilder.build(visible, true))) {
+                    summary.cancelled = true;
+                    return summary;
+                }
+            } else if (callbacks.onPreview) {
+                const auto initial =
+                    std::make_shared<const TriMesh>(mergeVisible(visible));
+                if (!callbacks.onPreview({0, totalBlocks, 0}, initial)) {
+                    summary.cancelled = true;
+                    return summary;
+                }
+            }
+            if (callbacks.cancelled && callbacks.cancelled()) {
+                summary.cancelled = true;
+                return summary;
+            }
+
+            std::map<int, NcToolRuntime> tools =
+                buildToolRuntimes(job, program, totalBlocks, job.dexelStep);
+            int activeTool = program.moves.empty() ? tools.begin()->first
+                                                   : program.moves.front().tool;
+            const NcToolRuntime& firstToolRt = tools.at(activeTool);
+            summary.toolMesh = firstToolRt.toolMesh.mesh;
+            if (callbacks.onToolMesh) callbacks.onToolMesh(firstToolRt.toolMesh.mesh);
+
+            const Vec3 toolAxis{0.0, 0.0, 1.0};
+            if (callbacks.onToolPose && !program.moves.empty())
+                callbacks.onToolPose(
+                    makeToolPose(program.moves.front().start, toolAxis));
+
+            const double minToolDiameter = minUsedToolDiameter(tools);
+            const InterpolationConfig adaptiveInterp = adaptiveInterpolationForTool(
+                minToolDiameter * 0.5, std::max(0.02, job.dexelStep * 0.1),
+                std::min(8.0, minToolDiameter * 0.25), 0.05);
+            MotionSegmentOptions options;
+            options.interpolation = adaptiveInterp;
+            options.useGpu = true;
+            options.preferAnalyticCorrection = true;
+            options.sweepGeometry = SweepGeometry::Discrete;
+            options.roiFastPath = true;
+
+            const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
+            TaskPool pool(hc > 1 ? hc - 1 : 1, 64);
+            MotionSegmentProcessor proc(GeometryTolerance{}, options, &pool);
+            summary.gpuAvailable = proc.gpuAvailable();
+            if (!summary.gpuAvailable)
+                status(callbacks, "GPU 采样不可用，使用 CPU 精确回退（会非常慢）");
+
+            ArcFlattenOptions flatten;
+            flatten.sagittaTolerance = job.arcSagittaTolerance > 0.0
+                                           ? job.arcSagittaTolerance
+                                           : std::max(0.05, job.dexelStep * 0.5);
+            flatten.maxAngleRad = 3.14159265358979323846 / 180.0 *
+                                  std::clamp(job.arcMaxAngleDeg, 0.1, 90.0);
+            const double stockTop = stockAabb.max.z;
+
+            auto emitPreview = [&](const NcMillingProgress& p, bool fit) -> bool {
+                if (callbacks.onPreviewPages)
+                    return callbacks.onPreviewPages(p, pageBuilder.build(visible, fit));
+                if (!callbacks.onPreview) return true;
+                const auto mesh = std::make_shared<const TriMesh>(mergeVisible(visible));
+                return callbacks.onPreview(p, mesh);
+            };
+
+            std::size_t processed = 0;
+            std::uint64_t segmentId = 0;
+            double simSeconds = 0.0;
+            double rebuildSeconds = 0.0;
+            auto returnCancelled = [&]() -> NcMillingSummary {
+                summary.cancelled = true;
+                summary.processedBlocks = processed;
+                summary.simulationSeconds = simSeconds;
+                summary.rebuildSeconds = rebuildSeconds;
+                return summary;
+            };
+
+            auto applyResult = [&](const MotionSegmentResult& r) {
+                ++summary.processCalls;
+                summary.poseSamples += r.stats.poseCount;
+                for (int a = 0; a < 3; ++a) {
+                    if (r.stats.gpuPath[a]) ++summary.gpuAxisCalls;
+                    if (r.stats.fallback[a]) ++summary.fallbackAxisCalls;
+                    summary.samplingSeconds[a] += r.stats.samplingMs[a] / 1000.0;
+                }
+                summary.interpSeconds += r.stats.interpolateMs / 1000.0;
+                summary.validateSeconds += r.stats.validateMs / 1000.0;
+                summary.booleanSeconds += r.stats.booleanMs / 1000.0;
+                summary.chunkMarkSeconds += r.stats.chunkMarkMs / 1000.0;
+                if (r.status == MotionSegmentStatus::Applied ||
+                    r.status == MotionSegmentStatus::NoInteraction) {
+                    ++summary.appliedMoves;
+                } else {
+                    ++summary.rejectedMoves;
+                    if (summary.message.empty()) summary.message = r.message;
+                }
+            };
+
+            // 只看结果：过程中不重建/刷新网格，仅在全部运动完成后重建并刷新一次。
+            std::size_t i = 0;
+            while (i < totalBlocks) {
+                if (callbacks.cancelled && callbacks.cancelled())
+                    return returnCancelled();
+                const Clock::time_point frameStart = Clock::now();
+                const std::size_t frameFirst = i;
+                // 8 ms 预算内尽量多扫掠 Tri-Dexel 射线；帧末统一重建一次 dirty Chunk。
+                while (i < totalBlocks) {
+                    if (i > frameFirst) {
+                        const double elapsedMs =
+                            std::chrono::duration<double, std::milli>(Clock::now() -
+                                                                     frameStart)
+                                .count();
+                        if (elapsedMs >= kFrameBudgetMs) break;
+                    }
+                    if (callbacks.cancelled && callbacks.cancelled())
+                        return returnCancelled();
+                    const NcMove& move = program.moves[i];
+                    const auto toolIt = tools.find(move.tool);
+                    const NcToolRuntime& rt =
+                        toolIt != tools.end() ? toolIt->second : firstToolRt;
+                    if (move.tool != activeTool) {
+                        activeTool = move.tool;
+                        if (callbacks.onToolMesh)
+                            callbacks.onToolMesh(rt.toolMesh.mesh);
+                    }
+                    const ToolPose startPose = makeToolPose(move.start, toolAxis);
+                    const ToolPose endPose = makeToolPose(move.end, toolAxis);
+                    const bool rapidAboveStock =
+                        move.kind == NcMoveKind::Rapid &&
+                        std::min(move.start.z, move.end.z) > stockTop + 1e-9;
+                    if (rapidAboveStock ||
+                        (!job.includeRapids && move.kind == NcMoveKind::Rapid)) {
+                        ++summary.skippedRapids;
+                    } else if (move.kind == NcMoveKind::Arc) {
+                        const std::vector<Vec3> points = flattenArc(move, flatten);
+                        for (std::size_t k = 0; k + 1 < points.size(); ++k) {
+                            if (callbacks.cancelled && callbacks.cancelled())
+                                return returnCancelled();
+                            const Clock::time_point t0 = Clock::now();
+                            const MotionSegmentResult r = proc.process(
+                                model, rt.profile, rt.toolMesh,
+                                makeToolPose(points[k], toolAxis),
+                                makeToolPose(points[k + 1], toolAxis), ++segmentId,
+                                &chunks);
+                            simSeconds += secondsSince(t0);
+                            ++summary.arcChords;
+                            applyResult(r);
+                        }
+                    } else {
+                        const Clock::time_point t0 = Clock::now();
+                        const MotionSegmentResult r = proc.process(
+                            model, rt.profile, rt.toolMesh, startPose, endPose,
+                            ++segmentId, &chunks);
+                        simSeconds += secondsSince(t0);
+                        applyResult(r);
+                    }
+                    ++i;
+                    processed = i;
+                    summary.processedBlocks = processed;
+                    const int percent =
+                        static_cast<int>(100.0 * static_cast<double>(processed) /
+                                         static_cast<double>(totalBlocks));
+                    if (callbacks.onProgress)
+                        callbacks.onProgress({processed, totalBlocks, percent});
+                    if (callbacks.onToolPose) callbacks.onToolPose(endPose);
+                }
+                const bool frameUpdate =
+                    !job.finalOnlyBatch && i < totalBlocks && i > frameFirst;
+                if (frameUpdate) {
+                    const Clock::time_point tRebuild = Clock::now();
+                    rebuildDirtyParallel(model, chunks, visible);
+                    rebuildSeconds += secondsSince(tRebuild);
+                    const int percent =
+                        static_cast<int>(100.0 * static_cast<double>(processed) /
+                                         static_cast<double>(totalBlocks));
+                    if (!emitPreview({processed, totalBlocks, percent}, false))
+                        return returnCancelled();
+                }
+            }
+            if (callbacks.cancelled && callbacks.cancelled())
+                return returnCancelled();
+
+            status(callbacks, "重建最终网格…");
+            const Clock::time_point tFinal = Clock::now();
+            rebuildDirtyParallel(model, chunks, visible);
+            rebuildSeconds += secondsSince(tFinal);
+            emitPreview({processed, totalBlocks, 100}, false);
+
+            summary.simulationSeconds = simSeconds;
+            summary.rebuildSeconds = rebuildSeconds;
+            summary.finalChunks = visible.size();
+            summary.processedBlocks = processed;
+            if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
+            if (job.retainStock) summary.triDexelStock = std::move(model);
+            summary.ok = true;
+            return summary;
+        }
+
+        status(callbacks, "生成 Z-MAP 毛坯…");
         const Clock::time_point tStock = Clock::now();
-        MeshStockResult stockResult = makeStockFromMesh(stl.mesh, job.dexelStep);
+        ZMapStockResult stockResult = makeZMapStockFromMesh(stl.mesh, job.dexelStep);
         summary.stockBuildSeconds = secondsSince(tStock);
         if (!stockResult.ok) {
             summary.message = stockResult.error;
             return summary;
         }
-        TriDexelModel model = std::move(stockResult.model);
-        const Aabb stockAabb = triDexelModelAabb(model);
+        ZMapModel model = std::move(stockResult.model);
+        const Aabb stockAabb = model.bounds();
         if (stockAabb.empty()) {
             summary.message = "毛坯包围盒为空";
             return summary;
         }
-
         ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1},
                             GeometryTolerance{});
-        // 未切削区域直接用毛坯 STL 直显，避免 0.5 mm 大工件首帧重建数千个 Chunk。
+        // 未切削区域直接用毛坯 STL 直显（2.5D XY tile 键）。
         std::map<ChunkCoord, ChunkMesh> visible =
-            buildStockChunkMeshes(stl.mesh, stockAabb.min, job.chunkSize);
+            buildStockTileMeshes(stl.mesh, stockAabb, job.chunkSize);
         summary.initialChunks = visible.size();
         status(callbacks, "生成毛坯显示网格…");
         ChunkPageBuilder pageBuilder;
@@ -188,31 +499,23 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             return summary;
         }
 
-        // ---- 3. 刀具与处理器 ----
-        const ToolProfile profile = makeFlatEndProfile(job.toolDiameter, job.toolLength);
-        const ToolMesh tool = revolveProfileWithTolerance(
-            profile, std::clamp(job.dexelStep * 0.02, 0.005, 0.05));
-        // 5 轴/大刀具按刀半径与弦高自适应：长直线少插点，姿态变化按角度保证精度。
-        const InterpolationConfig adaptiveInterp = adaptiveInterpolationForTool(
-            job.toolDiameter * 0.5, std::max(0.02, job.dexelStep * 0.1),
-            std::min(8.0, job.toolDiameter * 0.25), 0.05);
-        summary.toolMesh = tool.mesh;
-        if (callbacks.onToolMesh) callbacks.onToolMesh(tool.mesh);
+        // ---- 3. 刀具与 Z-MAP 扫掠处理器（支持 T1/T2 多刀换刀）----
+        std::map<int, NcToolRuntime> tools =
+            buildToolRuntimes(job, program, totalBlocks, job.dexelStep);
+        int activeTool = program.moves.empty() ? tools.begin()->first
+                                               : program.moves.front().tool;
+        const NcToolRuntime& firstToolRt = tools.at(activeTool);
+        summary.toolMesh = firstToolRt.toolMesh.mesh;
+        if (callbacks.onToolMesh) callbacks.onToolMesh(firstToolRt.toolMesh.mesh);
 
         const Vec3 toolAxis{0.0, 0.0, 1.0};
         if (callbacks.onToolPose && !program.moves.empty())
             callbacks.onToolPose(makeToolPose(program.moves.front().start, toolAxis));
 
-        MotionSegmentOptions options;
-        options.interpolation = adaptiveInterp;
-        options.useGpu = true;
-        options.preferAnalyticCorrection = true;
-        options.sweepGeometry = SweepGeometry::Discrete;
-        options.roiFastPath = true; // 大毛坯 + 大量运动段：只处理 ROI 射线
-        MotionSegmentProcessor proc(GeometryTolerance{}, options);
-        summary.gpuAvailable = proc.gpuAvailable();
-        if (!summary.gpuAvailable)
-            status(callbacks, "GPU 采样不可用，使用 CPU 精确回退（会非常慢）");
+        const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
+        TaskPool pool(hc > 1 ? hc - 1 : 1, 64);
+        ZMapSweepProcessor proc(&pool);
+        summary.gpuAvailable = false; // 三轴 Z-MAP 由 CPU 高度场解析扫掠
 
         ArcFlattenOptions flatten;
         flatten.sagittaTolerance = job.arcSagittaTolerance > 0.0
@@ -222,90 +525,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
                               std::clamp(job.arcMaxAngleDeg, 0.1, 90.0);
 
         const double stockTop = stockAabb.max.z;
-        const double previewStep = std::clamp(job.previewPercentStep, 1.0, 100.0);
-        double nextPreviewPercent = previewStep;
-
-        const bool useBatch = job.finalOnlyBatch;
-        if (useBatch) {
-            // 只看最终结果：每个直线/圆弧弦作为一个 BatchOperation；一个 operation
-            // 的完整位姿集一次 GPU 实例化采样（凸扫掠体，单区间假设成立），
-            // 全部 operation 合成并集掩码后只做一次布尔。
-            std::vector<BatchOperation> ops;
-            std::size_t applied = 0;
-            for (std::size_t mi = 0; mi < totalBlocks; ++mi) {
-                const NcMove& move = program.moves[mi];
-                const bool rapidAboveStock =
-                    move.kind == NcMoveKind::Rapid &&
-                    std::min(move.start.z, move.end.z) > stockTop + 1e-9;
-                if (rapidAboveStock || (!job.includeRapids && move.kind == NcMoveKind::Rapid))
-                    continue;
-                if (callbacks.cancelled && callbacks.cancelled()) {
-                    summary.cancelled = true;
-                    return summary;
-                }
-                if (move.kind == NcMoveKind::Arc) {
-                    const std::vector<Vec3> pts = flattenArc(move, flatten);
-                    for (std::size_t k = 0; k + 1 < pts.size(); ++k) {
-                        ops.push_back(BatchOperation{
-                            profile, tool,
-                            {makeToolPose(pts[k], toolAxis),
-                             makeToolPose(pts[k + 1], toolAxis)}});
-                    }
-                } else {
-                    ops.push_back(BatchOperation{
-                        profile, tool,
-                        {makeToolPose(move.start, toolAxis),
-                         makeToolPose(move.end, toolAxis)}});
-                }
-                ++applied;
-            }
-
-            TaskPool pool(std::max(1u, std::thread::hardware_concurrency() - 1), 64);
-            BatchSweepOptions bopts;
-            bopts.tryWholePath = false;
-            bopts.continuous = false; // NC 走离散刀具/位姿采样
-            bopts.useGpu = job.toolDiameter > 12.0;
-            bopts.gpuGroupSampling = job.toolDiameter > 12.0;
-            bopts.interpolation = adaptiveInterp;
-            bopts.sampleBatchSegments = 64;
-            bopts.progress = [&](int done, int total) {
-                if (callbacks.onProgress)
-                    callbacks.onProgress({static_cast<std::size_t>(done),
-                                          static_cast<std::size_t>(total),
-                                          total > 0 ? 100 * done / total : 0});
-                return !(callbacks.cancelled && callbacks.cancelled());
-            };
-            BatchSweepProcessor batch(GeometryTolerance{}, bopts);
-            const Clock::time_point tSim = Clock::now();
-            const BatchSweepResult br = batch.apply(model, ops, pool, &chunks);
-            summary.simulationSeconds = secondsSince(tSim);
-            if (!br.ok) {
-                if (br.message == "cancelled") summary.cancelled = true;
-                else summary.message = br.message;
-                return summary;
-            }
-            const Clock::time_point tRebuild = Clock::now();
-            rebuildDirtyParallel(model, chunks, visible);
-            summary.rebuildSeconds = secondsSince(tRebuild);
-            NcMillingProgress p{totalBlocks, totalBlocks, 100};
-            if (callbacks.onPreviewPages) {
-                ChunkPageBuilder pageBuilder;
-                pageBuilder.reset(stockAabb);
-                const ChunkPageBatch pages = pageBuilder.build(visible, true);
-                callbacks.onPreviewPages(p, pages);
-            } else if (callbacks.onPreview) {
-                const auto mesh = std::make_shared<const TriMesh>(mergeVisible(visible));
-                callbacks.onPreview(p, mesh);
-            }
-            summary.ok = true;
-            summary.processedBlocks = totalBlocks;
-            summary.appliedMoves = applied;
-            summary.arcChords = br.sampledSegments;
-            summary.finalChunks = visible.size();
-            if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
-            if (job.retainStock) summary.stock = std::move(model);
-            return summary;
-        }
+        // 帧末统一重建一次 dirty tile 并回调一次预览（一帧可跨大量 NC 运动块）。
 
         auto emitPreview = [&](const NcMillingProgress& p, bool fit) -> bool {
             if (callbacks.onPreviewPages) {
@@ -316,223 +536,140 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& job,
             return callbacks.onPreview(p, mesh);
         };
 
-        if (job.batchPerPreview) {
-            // 每个预览区间内按 32 个运动块子批提交 GPU 分组异步采样；
-            // 预览点再并行重建 dirty Chunk。CPU 的并集/布尔/重建与 GPU 重叠。
-            TaskPool pool(std::max(1u, std::thread::hardware_concurrency() - 1), 64);
-            BatchSweepOptions bopts;
-            bopts.tryWholePath = false;
-            bopts.continuous = false;
-            bopts.useGpu = job.toolDiameter > 12.0;
-            bopts.gpuGroupSampling = job.toolDiameter > 12.0;
-            bopts.interpolation = adaptiveInterp;
-            bopts.sampleBatchSegments = 64;
-            BatchSweepProcessor batch(GeometryTolerance{}, bopts);
+        std::size_t processed = 0;
+        std::uint64_t segmentId = 0;
+        std::size_t applied = 0;
+        std::size_t chords = 0;
+        double simSeconds = 0.0;
+        double rebuildSeconds = 0.0;
 
-            auto appendOps = [&](const NcMove& move,
-                                 std::vector<BatchOperation>& out) -> std::size_t {
-                if (move.kind == NcMoveKind::Arc) {
-                    const std::vector<Vec3> pts = flattenArc(move, flatten);
-                    for (std::size_t k = 0; k + 1 < pts.size(); ++k) {
-                        out.push_back(BatchOperation{
-                            profile, tool,
-                            {makeToolPose(pts[k], toolAxis),
-                             makeToolPose(pts[k + 1], toolAxis)}});
-                    }
-                    return pts.size() > 1 ? pts.size() - 1 : 0;
+        auto applySegment = [&](const ToolProfile& profile, const ToolPose& startPose,
+                                const ToolPose& endPose) {
+            const Clock::time_point t0 = Clock::now();
+            const ZMapSweepResult r = proc.process(model, profile, startPose, endPose,
+                                                   ++segmentId);
+            const double dt = secondsSince(t0);
+            simSeconds += dt;
+            summary.booleanSeconds += dt;
+            ++summary.processCalls;
+            summary.poseSamples += 1;
+            if (r.status == ZMapSweepStatus::Applied) {
+                ++applied;
+                if (r.changedCells > 0) {
+                    const Clock::time_point tMark = Clock::now();
+                    chunks.markDirtyZMap(r.changedRegion, model.version);
+                    summary.chunkMarkSeconds += secondsSince(tMark);
                 }
-                out.push_back(BatchOperation{
-                    profile, tool,
-                    {makeToolPose(move.start, toolAxis),
-                     makeToolPose(move.end, toolAxis)}});
-                return 1;
-            };
+            } else if (r.status == ZMapSweepStatus::NoInteraction) {
+                ++applied;
+            } else {
+                ++summary.rejectedMoves;
+                if (summary.message.empty())
+                    summary.message = r.message.empty() ? "Z-MAP 扫掠失败" : r.message;
+            }
+        };
 
-            std::size_t processed = 0;
-            std::size_t applied = 0;
-            std::size_t chords = 0;
-            double simSeconds = 0.0;
-            double rebuildSeconds = 0.0;
-            double nextPreviewPercent = previewStep;
-            std::vector<BatchOperation> ops;
-            constexpr std::size_t kMovesPerBatch = 32;
+        auto returnCancelled = [&]() -> NcMillingSummary {
+            summary.cancelled = true;
+            summary.processedBlocks = processed;
+            summary.appliedMoves = applied;
+            summary.arcChords = chords;
+            summary.simulationSeconds = simSeconds;
+            summary.rebuildSeconds = rebuildSeconds;
+            return summary;
+        };
 
-            auto applyOps = [&]() -> bool {
-                if (ops.empty()) return true;
-                const Clock::time_point t0 = Clock::now();
-                const BatchSweepResult br = batch.apply(model, ops, pool, &chunks);
-                simSeconds += secondsSince(t0);
-                ops.clear();
-                if (!br.ok) {
-                    summary.message = br.message;
-                    return false;
+        // 只看结果：过程中不重建/刷新网格，仅在全部运动完成后重建并刷新一次。
+        std::size_t i = 0;
+        while (i < totalBlocks) {
+            if (callbacks.cancelled && callbacks.cancelled())
+                return returnCancelled();
+            const Clock::time_point frameStart = Clock::now();
+            const std::size_t frameFirst = i;
+            // 本帧 8 ms 预算内尽量多处理 NC 运动块：只改写 Z-MAP 高度并标记 dirty。
+            while (i < totalBlocks) {
+                if (i > frameFirst) {
+                    const double elapsedMs =
+                        std::chrono::duration<double, std::milli>(Clock::now() - frameStart)
+                            .count();
+                    if (elapsedMs >= kFrameBudgetMs) break;
                 }
-                return true;
-            };
-
-            for (std::size_t mi = 0; mi < totalBlocks; ++mi) {
-                if (callbacks.cancelled && callbacks.cancelled()) {
-                    summary.cancelled = true;
-                    return summary;
+                if (callbacks.cancelled && callbacks.cancelled())
+                    return returnCancelled();
+                const NcMove& move = program.moves[i];
+                const auto toolIt = tools.find(move.tool);
+                const NcToolRuntime& rt =
+                    toolIt != tools.end() ? toolIt->second : firstToolRt;
+                if (move.tool != activeTool) {
+                    activeTool = move.tool;
+                    if (callbacks.onToolMesh) callbacks.onToolMesh(rt.toolMesh.mesh);
                 }
-                const NcMove& move = program.moves[mi];
+                const ToolPose startPose = makeToolPose(move.start, toolAxis);
+                const ToolPose endPose = makeToolPose(move.end, toolAxis);
                 const bool rapidAboveStock =
                     move.kind == NcMoveKind::Rapid &&
                     std::min(move.start.z, move.end.z) > stockTop + 1e-9;
                 if (rapidAboveStock ||
                     (!job.includeRapids && move.kind == NcMoveKind::Rapid)) {
                     ++summary.skippedRapids;
+                } else if (move.kind == NcMoveKind::Arc) {
+                    const std::vector<Vec3> points = flattenArc(move, flatten);
+                    for (std::size_t k = 0; k + 1 < points.size(); ++k) {
+                        if (callbacks.cancelled && callbacks.cancelled())
+                            return returnCancelled();
+                        applySegment(rt.profile, makeToolPose(points[k], toolAxis),
+                                     makeToolPose(points[k + 1], toolAxis));
+                        ++chords;
+                    }
                 } else {
-                    chords += appendOps(move, ops);
-                    ++applied;
+                    applySegment(rt.profile, startPose, endPose);
                 }
-                processed = mi + 1;
-                const int percent = static_cast<int>(
-                    100.0 * static_cast<double>(processed) /
-                    static_cast<double>(totalBlocks));
+                ++i;
+                processed = i;
+                summary.processedBlocks = processed;
+                const int percent =
+                    static_cast<int>(100.0 * static_cast<double>(processed) /
+                                     static_cast<double>(totalBlocks));
                 if (callbacks.onProgress)
                     callbacks.onProgress({processed, totalBlocks, percent});
-                if (callbacks.onToolPose) callbacks.onToolPose(makeToolPose(move.end, toolAxis));
-
-                const bool previewDue =
-                    (processed < totalBlocks && percent >= nextPreviewPercent) ||
-                    processed == totalBlocks;
-                if (ops.size() >= kMovesPerBatch && !previewDue) {
-                    if (!applyOps()) return summary;
-                }
-                if (previewDue) {
-                    if (!applyOps()) return summary;
-                    const Clock::time_point tRebuild = Clock::now();
-                    rebuildDirtyParallel(model, chunks, visible);
-                    rebuildSeconds += secondsSince(tRebuild);
-                    if (!emitPreview({processed, totalBlocks, percent}, false)) {
-                        summary.cancelled = true;
-                        return summary;
-                    }
-                    while (nextPreviewPercent <= static_cast<double>(percent))
-                        nextPreviewPercent += previewStep;
-                }
+                if (callbacks.onToolPose) callbacks.onToolPose(endPose);
             }
 
-            summary.simulationSeconds = simSeconds;
-            summary.rebuildSeconds = rebuildSeconds;
-            summary.totalBlocks = totalBlocks;
-            summary.processedBlocks = processed;
-            summary.appliedMoves = applied;
-            summary.arcChords = chords;
-            summary.finalChunks = visible.size();
-            if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
-            if (job.retainStock) summary.stock = std::move(model);
-            summary.ok = true;
-            return summary;
-        }
-
-        std::size_t processed = 0;
-        std::uint64_t segmentId = 0;
-        double rebuildSeconds = 0.0;
-        const Clock::time_point tSim = Clock::now();
-
-        for (std::size_t i = 0; i < totalBlocks; ++i) {
-            if (callbacks.cancelled && callbacks.cancelled()) {
-                summary.cancelled = true;
-                return summary;
-            }
-
-            const NcMove& move = program.moves[i];
-            const ToolPose startPose = makeToolPose(move.start, toolAxis);
-            const ToolPose endPose = makeToolPose(move.end, toolAxis);
-
-            auto applyResult = [&](const MotionSegmentResult& r) {
-                ++summary.processCalls;
-                summary.poseSamples += r.stats.poseCount;
-                for (int a = 0; a < 3; ++a) {
-                    if (r.stats.gpuPath[a]) ++summary.gpuAxisCalls;
-                    if (r.stats.fallback[a]) ++summary.fallbackAxisCalls;
-                    summary.samplingSeconds[a] += r.stats.samplingMs[a] / 1000.0;
-                }
-                summary.interpSeconds += r.stats.interpolateMs / 1000.0;
-                summary.validateSeconds += r.stats.validateMs / 1000.0;
-                summary.booleanSeconds += r.stats.booleanMs / 1000.0;
-                summary.chunkMarkSeconds += r.stats.chunkMarkMs / 1000.0;
-
-                if (r.status == MotionSegmentStatus::Applied) {
-                    ++summary.appliedMoves;
-                    if (!r.changedRays.empty())
-                        chunks.markDirty(model, r.changedRays, model.version);
-                } else if (r.status == MotionSegmentStatus::NoInteraction) {
-                    ++summary.appliedMoves;
-                } else {
-                    ++summary.rejectedMoves;
-                    if (summary.message.empty()) summary.message = r.message;
-                }
-            };
-
-            const bool rapidAboveStock =
-                move.kind == NcMoveKind::Rapid &&
-                std::min(move.start.z, move.end.z) > stockTop + 1e-9;
-            if (rapidAboveStock || (!job.includeRapids && move.kind == NcMoveKind::Rapid)) {
-                ++summary.skippedRapids;
-            } else if (move.kind == NcMoveKind::Arc) {
-                const std::vector<Vec3> points = flattenArc(move, flatten);
-                for (std::size_t k = 0; k + 1 < points.size(); ++k) {
-                    if (callbacks.cancelled && callbacks.cancelled()) {
-                        summary.cancelled = true;
-                        return summary;
-                    }
-                    const MotionSegmentResult r = proc.process(
-                        model, profile, tool, makeToolPose(points[k], toolAxis),
-                        makeToolPose(points[k + 1], toolAxis), ++segmentId, nullptr);
-                    ++summary.arcChords;
-                    applyResult(r);
-                }
-            } else {
-                const MotionSegmentResult r =
-                    proc.process(model, profile, tool, startPose, endPose, ++segmentId,
-                                 nullptr);
-                applyResult(r);
-            }
-
-            processed = i + 1;
-            summary.processedBlocks = processed;
-            const int percent =
-                static_cast<int>(100.0 * static_cast<double>(processed) /
-                                 static_cast<double>(totalBlocks));
-            if (callbacks.onProgress)
-                callbacks.onProgress({processed, totalBlocks, percent});
-            if (callbacks.onToolPose) callbacks.onToolPose(endPose);
-
-            if (processed < totalBlocks && percent >= nextPreviewPercent) {
+            // 帧末：动画模式最多重建一次 dirty tile、最多刷新一次视图；
+            // 只看结果模式跳过所有中间重建/刷新，收尾时统一提交最终网格。
+            const bool frameUpdate =
+                !job.finalOnlyBatch && i < totalBlocks && i > frameFirst;
+            if (frameUpdate) {
                 const Clock::time_point tRebuild = Clock::now();
                 rebuildDirtyParallel(model, chunks, visible);
                 rebuildSeconds += secondsSince(tRebuild);
-                if (!emitPreview({processed, totalBlocks, percent},
-                                 percent == 0)) {
-                    summary.cancelled = true;
-                    return summary;
-                }
-                while (nextPreviewPercent <= static_cast<double>(percent))
-                    nextPreviewPercent += previewStep;
+                const int percent =
+                    static_cast<int>(100.0 * static_cast<double>(processed) /
+                                     static_cast<double>(totalBlocks));
+                if (!emitPreview({processed, totalBlocks, percent}, false))
+                    return returnCancelled();
             }
         }
 
-        summary.simulationSeconds = secondsSince(tSim) - rebuildSeconds;
+        if (callbacks.cancelled && callbacks.cancelled())
+            return returnCancelled();
 
-        if (callbacks.cancelled && callbacks.cancelled()) {
-            summary.cancelled = true;
-            return summary;
-        }
-
-        // ---- 4. 最终重建与预览 ----
+        // ---- 4. 最终重建与预览（收尾帧）----
         status(callbacks, "重建最终网格…");
         const Clock::time_point tFinal = Clock::now();
         rebuildDirtyParallel(model, chunks, visible);
         rebuildSeconds += secondsSince(tFinal);
-        summary.rebuildSeconds = rebuildSeconds;
-        summary.finalChunks = visible.size();
+
         emitPreview({processed, totalBlocks, 100}, false);
         if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
         if (job.retainStock) summary.stock = std::move(model);
 
+        summary.simulationSeconds = simSeconds;
+        summary.rebuildSeconds = rebuildSeconds;
+        summary.finalChunks = visible.size();
+        summary.processedBlocks = processed;
+        summary.appliedMoves = applied;
+        summary.arcChords = chords;
         summary.ok = true;
         return summary;
     } catch (const std::exception& e) {

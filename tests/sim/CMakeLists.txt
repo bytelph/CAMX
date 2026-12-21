@@ -287,6 +287,9 @@ add_executable(test_sim_nc_milling_demo
     test_nc_milling_demo.cpp
 )
 target_link_libraries(test_sim_nc_milling_demo PRIVATE camx_sim)
+if(CAMX_CGAL_ENABLED)
+    target_compile_definitions(test_sim_nc_milling_demo PRIVATE CAMX_HAS_CGAL=1)
+endif()
 
 add_executable(test_sim_roi_fast_path
     test_roi_fast_path.cpp
