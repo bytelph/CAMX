@@ -47,12 +47,12 @@ void addSubdividedQuad(TriMesh& m, const Vec3& a, const Vec3& b, const Vec3& c,
     }
 }
 
-// [0,side]^3 长方体，6 面各 n×n 细分，flat-shaded（每三角形独立顶点），外法向。
-TriMesh makeGridBoxSoup(int n, double side) {
+// [0,sx]×[0,sy]×[0,sz] 长方体，6 面各 n×n 细分，flat-shaded（每三角形独立顶点），外法向。
+TriMesh makeBoxSoup(double sx, double sy, double sz, int n) {
     TriMesh m;
-    const Vec3 p000{0, 0, 0}, p100{side, 0, 0}, p010{0, side, 0}, p110{side, side, 0};
-    const Vec3 p001{0, 0, side}, p101{side, 0, side}, p011{0, side, side},
-        p111{side, side, side};
+    const Vec3 p000{0, 0, 0}, p100{sx, 0, 0}, p010{0, sy, 0}, p110{sx, sy, 0};
+    const Vec3 p001{0, 0, sz}, p101{sx, 0, sz}, p011{0, sy, sz},
+        p111{sx, sy, sz};
     addSubdividedQuad(m, p000, p001, p011, p010, n); // -X
     addSubdividedQuad(m, p100, p110, p111, p101, n); // +X
     addSubdividedQuad(m, p000, p100, p101, p001, n); // -Y
@@ -61,6 +61,75 @@ TriMesh makeGridBoxSoup(int n, double side) {
     addSubdividedQuad(m, p001, p101, p111, p011, n); // +Z
     return m;
 }
+
+TriMesh makeGridBoxSoup(int n, double side) { return makeBoxSoup(side, side, side, n); }
+
+// 闭合外向经纬球面：共享顶点，两极单顶点三角扇，中间纬带四边形分 2 三角形。
+TriMesh makeSphereMesh(double radius, int lat, int lon) {
+    TriMesh m;
+    constexpr double kPi = 3.14159265358979323846;
+    const std::uint32_t north = 0;
+    m.vertices.push_back(Vec3{0.0, 0.0, radius});
+    const int ringCount = lat - 1;
+    for (int k = 1; k < lat; ++k) {
+        const double theta = kPi * static_cast<double>(k) / static_cast<double>(lat);
+        const double rr = radius * std::sin(theta);
+        const double z = radius * std::cos(theta);
+        for (int j = 0; j < lon; ++j) {
+            const double phi = 2.0 * kPi * static_cast<double>(j) / static_cast<double>(lon);
+            m.vertices.push_back(Vec3{rr * std::cos(phi), rr * std::sin(phi), z});
+        }
+    }
+    const std::uint32_t south = static_cast<std::uint32_t>(m.vertices.size());
+    m.vertices.push_back(Vec3{0.0, 0.0, -radius});
+    auto ring = [&](int k, int j) -> std::uint32_t {
+        const int jj = ((j % lon) + lon) % lon;
+        return static_cast<std::uint32_t>(1 + k * lon + jj);
+    };
+    for (int j = 0; j < lon; ++j) {
+        m.triangles.push_back({north, ring(0, j), ring(0, j + 1)});
+    }
+    for (int k = 0; k + 1 < ringCount; ++k) {
+        for (int j = 0; j < lon; ++j) {
+            const std::uint32_t a = ring(k, j);
+            const std::uint32_t b = ring(k, j + 1);
+            const std::uint32_t c = ring(k + 1, j + 1);
+            const std::uint32_t d = ring(k + 1, j);
+            m.triangles.push_back({a, d, c});
+            m.triangles.push_back({a, c, b});
+        }
+    }
+    const int last = ringCount - 1;
+    for (int j = 0; j < lon; ++j) {
+        m.triangles.push_back({south, ring(last, j + 1), ring(last, j)});
+    }
+    return m;
+}
+
+void addTetraOutward(TriMesh& m, const Vec3 p[4]) {
+    static constexpr int kFaces[4][3] = {{1, 2, 3}, {0, 3, 2}, {0, 1, 3}, {0, 2, 1}};
+    static constexpr int kOpp[4] = {0, 1, 2, 3};
+    for (int f = 0; f < 4; ++f) {
+        Vec3 a = p[kFaces[f][0]];
+        Vec3 b = p[kFaces[f][1]];
+        Vec3 c = p[kFaces[f][2]];
+        const Vec3 n = (b - a).cross(c - a);
+        if (n.dot(p[kOpp[f]] - a) > 0.0) std::swap(b, c);
+        addFlatTri(m, a, b, c);
+    }
+}
+
+// 两个闭合外向四面体共享一个顶点 (0,0,0)（捏合非流形顶点）。
+TriMesh makeTwoTetrahedraSharingVertex() {
+    TriMesh m;
+    const Vec3 a[4] = {{0, 0, 0}, {2, 0, 0}, {0, 2, 0}, {0, 0, 2}};
+    const Vec3 b[4] = {{0, 0, 0}, {-2, 0, 0}, {0, -2, 0}, {0, 0, -2}};
+    addTetraOutward(m, a);
+    addTetraOutward(m, b);
+    return m;
+}
+
+TriMesh makeThinSlabSoup() { return makeBoxSoup(20.0, 20.0, 0.05, 10); }
 
 TriMesh makeOpenCubeSoup() {
     TriMesh m = makeGridBoxSoup(1, 2.0);
@@ -389,6 +458,170 @@ int main() {
         CHECK(r.report.error == "CGAL 未启用（CAMX_WITH_CGAL=OFF）");
 #endif
     }
+
+    // ---- 12. CGAL QEM：高细分球面 ε=0.01 至少减面 5 倍、双程偏差有界 ----
+#ifdef CAMX_HAS_CGAL
+    {
+        const TriMesh raw = makeSphereMesh(2.0, 48, 96);
+        MeshSimplifyParams p;
+        p.toleranceMm = 0.01;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok) std::printf("cgalSphereSimplify error: %s\n", r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(!r.report.selfIntersecting);
+        CHECK(r.report.inputTriangles > 8000u);
+        CHECK(r.report.simplifiedTriangles * 5u <= r.report.inputTriangles);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.01 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.01 + 1e-5);
+        CHECK(r.report.rmsDeviationMm <= r.report.maxDeviationOutToInMm + 1e-12);
+        CHECK_NEAR(r.report.toleranceUsedMm, 0.01, 1e-12);
+        CHECK(std::fabs(r.report.volumeAfter - r.report.volumeBefore) /
+                  r.report.volumeBefore <
+              0.01);
+        CHECK(r.mesh.triangles.size() == r.report.simplifiedTriangles);
+        std::printf("cgalSphereSimplify: %zu -> %zu tris, dev %.4g/%.4g mm, attempts %zu, "
+                    "ms weld=%.0f fix=%.0f planar=%.0f qem=%.0f val=%.0f\n",
+                    r.report.inputTriangles, r.report.simplifiedTriangles,
+                    r.report.maxDeviationOutToInMm, r.report.maxDeviationInToOutMm,
+                    r.report.qemAttempts, r.report.stageElapsedMs[0],
+                    r.report.stageElapsedMs[1], r.report.stageElapsedMs[2],
+                    r.report.stageElapsedMs[3], r.report.stageElapsedMs[4]);
+    }
+
+    // ---- 13. 容限单调：ε 更大 → 面数不增且更少 ----
+    {
+        const TriMesh raw = makeSphereMesh(3.0, 32, 64);
+        MeshSimplifyParams pSmall;
+        pSmall.toleranceMm = 0.02;
+        MeshSimplifyParams pLarge;
+        pLarge.toleranceMm = 0.1;
+        const MeshSimplifyResult a = simplifyMeshForExport(raw, pSmall);
+        const MeshSimplifyResult b = simplifyMeshForExport(raw, pLarge);
+        CHECK(a.report.ok);
+        CHECK(b.report.ok);
+        CHECK(a.report.simplifiedTriangles >= b.report.simplifiedTriangles);
+        CHECK(b.report.simplifiedTriangles < a.report.simplifiedTriangles);
+        CHECK(b.report.maxDeviationOutToInMm <= 0.1 + 1e-5);
+        CHECK(b.report.maxDeviationInToOutMm <= 0.1 + 1e-5);
+    }
+
+    // ---- 14. 自动容限公式 ----
+    {
+        const TriMesh raw = makeGridBoxSoup(2, 2.0);
+        auto used = [&](double step, double tol) {
+            MeshSimplifyParams p;
+            p.dexelStepMm = step;
+            p.toleranceMm = tol;
+            return simplifyMeshForExport(raw, p).report;
+        };
+        CHECK_NEAR(used(0.5, 0.0).toleranceUsedMm, 0.01, 1e-12);
+        CHECK_NEAR(used(0.05, 0.0).toleranceUsedMm, 0.001, 1e-12);
+        CHECK_NEAR(used(2.0, 0.0).toleranceUsedMm, 0.02, 1e-12);
+        CHECK_NEAR(used(0.5, 0.005).toleranceUsedMm, 0.005, 1e-12);
+    }
+
+    // ---- 15. maxFaces 停止谓词 ----
+    {
+        const TriMesh raw = makeSphereMesh(3.0, 32, 64);
+        MeshSimplifyParams p;
+        p.toleranceMm = 1.0;
+        p.maxFaces = 500;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.simplifiedTriangles <= 500u);
+        CHECK(r.report.simplifiedTriangles > 0u);
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.maxDeviationOutToInMm <= 1.0 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 1.0 + 1e-5);
+    }
+
+    // ---- 16. 捏合非流形顶点拆分：两个闭合分量 ----
+    {
+        const TriMesh raw = makeTwoTetrahedraSharingVertex();
+        const MeshWeldResult w = weldExportMesh(raw, MeshSimplifyParams{});
+        CHECK(w.ok);
+        CHECK(w.weldedVertices == 7u);
+        CHECK(w.weldedTriangles == 8u);
+        CHECK(w.openEdges == 0u);
+        CHECK(w.nonManifoldEdges == 0u);
+        MeshSimplifyParams p;
+        p.toleranceMm = 0.01;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok) std::printf("cgalPinchedVertexRepair error: %s\n", r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.components == 2u);
+        CHECK_NEAR(r.report.volumeAfter, 8.0 / 3.0, 1e-6);
+    }
+
+    // ---- 17. 薄板 + 大容限契约：成功则双程偏差必须 ≤ 容限 ----
+    {
+        const TriMesh raw = makeThinSlabSoup();
+        MeshSimplifyParams p;
+        p.toleranceMm = 0.5;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        const double slack = 1e-5;
+        const bool contractOk =
+            !r.report.ok ||
+            (r.report.maxDeviationOutToInMm <= 0.5 + slack &&
+             r.report.maxDeviationInToOutMm <= 0.5 + slack && r.report.closed &&
+             r.report.manifold && r.report.outward);
+        CHECK(contractOk);
+    }
+#endif
+
+    // ---- 18. 取消 ----
+    {
+        std::atomic<bool> cancel{true};
+        const MeshSimplifyResult r =
+            simplifyMeshForExport(makeSphereMesh(10.0, 24, 48), MeshSimplifyParams{},
+                                  &cancel);
+        CHECK(!r.report.ok);
+        CHECK(r.report.cancelled);
+        CHECK(r.report.error == "已取消");
+        CHECK(r.mesh.triangles.empty());
+    }
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 19. 确定性 + 简化结果 STL 读回 ----
+    {
+        const TriMesh raw = makeSphereMesh(10.0, 24, 48);
+        MeshSimplifyParams p;
+        p.toleranceMm = 0.05;
+        const MeshSimplifyResult a = simplifyMeshForExport(raw, p);
+        const MeshSimplifyResult b = simplifyMeshForExport(raw, p);
+        CHECK(a.report.ok);
+        CHECK(b.report.ok);
+        CHECK(a.report.simplifiedTriangles == b.report.simplifiedTriangles);
+        CHECK_NEAR(a.report.volumeAfter, b.report.volumeAfter, 1e-9);
+        CHECK_NEAR(a.report.maxDeviationInToOutMm, b.report.maxDeviationInToOutMm, 1e-9);
+
+        const fs::path stlPath = dir / "camx_test_mesh_simplify_sphere.stl";
+        fs::remove(stlPath);
+        std::string err;
+        CHECK(writeBinaryStl(stlPath.string(), a.mesh, &err));
+        const std::vector<unsigned char> bytes = readAllBytes(stlPath.string());
+        std::uint32_t count = 0;
+        if (bytes.size() >= 84u) std::memcpy(&count, bytes.data() + 80, sizeof(count));
+        CHECK(count == a.mesh.triangles.size());
+        for (std::uint32_t t = 0; t < count && bytes.size() >= 84u + 50u * (t + 1); ++t) {
+            const std::size_t off = 84u + static_cast<std::size_t>(t) * 50u;
+            float n[3];
+            std::memcpy(n, bytes.data() + off, 12);
+            const Vec3 nf{n[0], n[1], n[2]};
+            CHECK_NEAR(nf.length(), 1.0, 1e-4);
+        }
+        const StlReadResult rr = readStlFile(stlPath.string());
+        CHECK(rr.ok);
+        CHECK(rr.mesh.triangles.size() == a.mesh.triangles.size());
+        const Aabb bb = rr.mesh.boundingBox();
+        CHECK(bb.min.x >= -10.1 && bb.min.y >= -10.1 && bb.min.z >= -10.1);
+        CHECK(bb.max.x <= 10.1 && bb.max.y <= 10.1 && bb.max.z <= 10.1);
+        CHECK(bb.max.x - bb.min.x > 19.0);
+        fs::remove(stlPath);
+    }
+#endif
 
     return camx::test::reportAndExit();
 }
