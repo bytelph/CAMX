@@ -249,6 +249,68 @@ bool chunkHasDenseTriangle(const ChunkMesh& m, double threshold) {
     return false;
 }
 
+struct NearEdgeStats {
+    int pairs3 = 0;
+    int pairs8 = 0;
+    int maxDeg = 0;
+    double minGapDeg = 180.0;
+};
+
+NearEdgeStats analyzeNearCoincidentEdges(const ChunkMesh& m) {
+    NearEdgeStats st;
+    std::map<QKey, int> idx;
+    std::vector<Vec3> pos;
+    auto keyOfV = [](const MeshVertex& v) {
+        return QKey{std::llround(v.px * 1e4f), std::llround(v.py * 1e4f),
+                    std::llround(v.pz * 1e4f)};
+    };
+    auto idOf = [&](const MeshVertex& v) {
+        const QKey k = keyOfV(v);
+        const auto it = idx.find(k);
+        if (it != idx.end()) return it->second;
+        const int id = static_cast<int>(pos.size());
+        idx.emplace(k, id);
+        pos.push_back(Vec3{v.px, v.py, v.pz});
+        return id;
+    };
+    std::set<std::pair<int, int>> edges;
+    for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
+        int ids[3];
+        for (int i = 0; i < 3; ++i) ids[i] = idOf(m.vertices[m.indices[k + i]]);
+        for (int i = 0; i < 3; ++i) {
+            int a = ids[i], b = ids[(i + 1) % 3];
+            if (a == b) continue;
+            if (b < a) std::swap(a, b);
+            edges.insert({a, b});
+        }
+    }
+    std::map<int, std::vector<int>> adj;
+    for (const auto& e : edges) {
+        adj[e.first].push_back(e.second);
+        adj[e.second].push_back(e.first);
+    }
+    for (const auto& kv : adj) {
+        const Vec3& p = pos[static_cast<std::size_t>(kv.first)];
+        const int d = static_cast<int>(kv.second.size());
+        st.maxDeg = std::max(st.maxDeg, d);
+        std::vector<Vec3> dirs;
+        for (int nb : kv.second) {
+            const Vec3 e = pos[static_cast<std::size_t>(nb)] - p;
+            if (e.length() > 0.3) dirs.push_back(e.normalized());
+        }
+        for (std::size_t i = 0; i < dirs.size(); ++i) {
+            for (std::size_t j = i + 1; j < dirs.size(); ++j) {
+                const double c = std::clamp(dirs[i].dot(dirs[j]), -1.0, 1.0);
+                const double ang = std::acos(c) * 180.0 / 3.14159265358979323846;
+                if (ang < st.minGapDeg) st.minGapDeg = ang;
+                if (ang < 3.0) ++st.pairs3;
+                if (ang < 8.0) ++st.pairs8;
+            }
+        }
+    }
+    return st;
+}
+
 bool chunkHasTriangle(const ChunkMesh& m, const Vec3& a, const Vec3& b,
                       const Vec3& c) {
     auto key = [](const Vec3& p) {
@@ -848,6 +910,24 @@ int main() {
         }
         CHECK(redundantBorder == 0u);
         CHECK(r.report.outputTriangles < 1600u); // 固定边界时约 2534
+        {
+            NearEdgeStats agg;
+            for (const auto& kv : r.chunks) {
+                if (!chunkHasDenseTriangle(visible.at(kv.first), 2.5)) continue;
+                const NearEdgeStats st = analyzeNearCoincidentEdges(kv.second);
+                agg.pairs3 += st.pairs3;
+                agg.pairs8 += st.pairs8;
+                agg.maxDeg = std::max(agg.maxDeg, st.maxDeg);
+                agg.minGapDeg = std::min(agg.minGapDeg, st.minGapDeg);
+            }
+            // Delaunay 翻转后不再有 <3° 的近重合同端点边对（翻转前 12 对/3°、67 对/8°，
+            // 最小夹角 0.54°）；顶点集合与圆弧边界不变，输出三角形数不变。
+            CHECK(agg.pairs3 == 0);
+            CHECK(agg.pairs8 <= 30);
+            CHECK(agg.minGapDeg >= 3.0);
+            std::printf("nearCoincident flatCircle: pairs3=%d pairs8=%d maxDeg=%d minGap=%.2f\n",
+                        agg.pairs3, agg.pairs8, agg.maxDeg, agg.minGapDeg);
+        }
         const TriMesh merged = mergeExportChunks(r.chunks);
         CHECK(merged.triangles.size() == r.exportMesh.triangles.size());
         std::printf("displayGuiFlatCircle: %zu -> %zu tris, chunks=%zu simplified=%zu unchanged=%zu fallback=%zu ms=%.0f\n",

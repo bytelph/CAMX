@@ -16,6 +16,7 @@
 #include <CGAL/Surface_mesh_simplification/Policies/Edge_collapse/Polyhedral_envelope_filter.h>
 #include <CGAL/Surface_mesh_simplification/edge_collapse.h>
 #include <CGAL/Vector_3.h>
+#include <CGAL/boost/graph/Euler_operations.h>
 #include <CGAL/boost/graph/helpers.h>
 #include <CGAL/boost/graph/properties.h>
 #include <CGAL/number_utils.h>
@@ -173,6 +174,89 @@ bool isStraightThroughVec(const Vec3& a, const Vec3& b, const Vec3& c) {
 
 bool isStraightThrough(const Point3& a, const Point3& b, const Point3& c) {
     return isStraightThroughVec(toVec3(a), toVec3(b), toVec3(c));
+}
+
+// 对密集显示简化后的共面三角片做 Delaunay 边翻转：顶点集合与边界完全不变
+// （圆弧轮廓保持原样），但把 QEM 折叠顺序产生的大扇形（同一角点连向大量密集
+// 边界点、近重合边）翻成角度更均衡的三角化。
+template <typename EdgeMap, typename FaceMap>
+void flipPlanarDelaunay(SurfaceMesh& sm, const EdgeMap& ecm,
+                        const FaceMap& denseMap) {
+    for (int pass = 0; pass < 64; ++pass) {
+        bool flippedAny = false;
+        std::vector<EdgeDesc> edges;
+        edges.reserve(sm.number_of_edges());
+        for (auto e : sm.edges()) edges.push_back(e);
+        for (EdgeDesc e : edges) {
+            if (get(ecm, e)) continue;
+            const auto h = sm.halfedge(e);
+            const auto oh = sm.opposite(h);
+            const FaceDesc f1 = sm.face(h);
+            const FaceDesc f2 = sm.face(oh);
+            if (f1 == SurfaceMesh::null_face() ||
+                f2 == SurfaceMesh::null_face())
+                continue;
+            if (!denseMap[f1] || !denseMap[f2]) continue;
+            const VertexDesc a = sm.source(h);
+            const VertexDesc b = sm.target(h);
+            const VertexDesc c = sm.target(sm.next(h));
+            const VertexDesc d = sm.target(sm.next(oh));
+            if (c == d || c == a || c == b || d == a || d == b) continue;
+            const Vec3 pa = toVec3(sm.point(a));
+            const Vec3 pb = toVec3(sm.point(b));
+            const Vec3 pc = toVec3(sm.point(c));
+            const Vec3 pd = toVec3(sm.point(d));
+            const Vec3 n1 = (pb - pa).cross(pc - pa);
+            const Vec3 n2 = (pa - pb).cross(pd - pb);
+            const double l1 = n1.length();
+            const double l2 = n2.length();
+            if (!(l1 > 1e-12) || !(l2 > 1e-12)) continue;
+            const Vec3 N = n1 * (1.0 / l1);
+            if (n2.dot(N) < (1.0 - 1e-7) * l2) continue; // 仅处理同向共面邻面
+            const auto orient = [&](const Vec3& p, const Vec3& q,
+                                    const Vec3& r) {
+                return (q - p).cross(r - p).dot(N);
+            };
+            const double epsArea = 1e-9;
+            // 四边形边界顺序 [a,d,b,c] 严格凸才可翻转（新对角线 c-d 在内部）。
+            if (!(orient(pa, pd, pb) > epsArea &&
+                  orient(pd, pb, pc) > epsArea &&
+                  orient(pb, pc, pa) > epsArea &&
+                  orient(pc, pa, pd) > epsArea))
+                continue;
+            const Vec3 ref =
+                std::fabs(N.x) < 0.9 ? Vec3{1.0, 0.0, 0.0} : Vec3{0.0, 1.0, 0.0};
+            Vec3 U = N.cross(ref);
+            U = U.normalized();
+            const Vec3 V = N.cross(U);
+            auto proj = [&](const Vec3& p) {
+                return std::pair<double, double>{p.dot(U), p.dot(V)};
+            };
+            const auto A = proj(pa);
+            const auto B = proj(pb);
+            const auto C = proj(pc);
+            const auto D = proj(pd);
+            const double ax = A.first - D.first;
+            const double ay = A.second - D.second;
+            const double bx = B.first - D.first;
+            const double by = B.second - D.second;
+            const double cx = C.first - D.first;
+            const double cy = C.second - D.second;
+            const double a2 = ax * ax + ay * ay;
+            const double b2 = bx * bx + by * by;
+            const double c2 = cx * cx + cy * cy;
+            const double incircle = a2 * (bx * cy - by * cx) -
+                                    b2 * (ax * cy - ay * cx) +
+                                    c2 * (ax * by - ay * bx);
+            const double scale = std::max(
+                {1.0, (pb - pa).length(), (pc - pb).length(),
+                 (pc - pa).length(), (pd - pa).length(), (pd - pb).length()});
+            if (incircle <= 1e-9 * scale * scale * scale * scale) continue;
+            CGAL::Euler::flip_edge(h, sm);
+            flippedAny = true;
+        }
+        if (!flippedAny) break;
+    }
 }
 
 bool pointOnClosedSegment(const Vec3& p, const Vec3& a, const Vec3& b) {
@@ -639,7 +723,6 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                         SurfaceMesh& workOut, ChunkDeviation& devOut, std::string& why,
                         bool& cancelled) {
     (void)base;
-    (void)eps;
     cancelled = false;
     SurfaceMesh work = baseSmesh;
     std::unique_ptr<TriTree> devTree;
@@ -733,7 +816,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 if (!removableV) protectedBoundaryKeys.push_back(pointKey(work.point(v)));
             }
             // 内部特征棱顶点：位于直线特征折线中间且无其它受约束边时可移除；
-            // 特征拐角/端点/交点固定，避免扯动台阶棱线。
+            // 特征拐角/端点/交点固定，避免扯动台阶/圆弧棱线。
             auto featRemPair =
                 work.add_property_map<VertexDesc, bool>("v:chunk_feat_removable", false);
             auto featureRemovable = featRemPair.first;
@@ -875,6 +958,8 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
             } else {
                 runMain(BaseFilter());
             }
+            // 平面块 Delaunay 翻转：不改顶点/边界轮廓，只消除 QEM 扇形近重合边。
+            flipPlanarDelaunay(work, ecm, denseMap);
         } else {
             GH gh(work);
             SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
