@@ -117,6 +117,36 @@ TriMesh mergeChunkList(const std::vector<const ChunkMesh*>& chunks) {
     return out;
 }
 
+// 由简化后的 Chunk 网格构建最终显示页（与 buildPageBatch 相同的 pageOfChunk 分组）。
+std::vector<ChunkPageMesh> buildPagesFromSimplifiedChunks(
+    const std::map<ChunkCoord, ChunkMesh>& chunks,
+    std::map<ChunkCoord, std::shared_ptr<const TriMesh>>* pageMapOut = nullptr) {
+    std::map<ChunkCoord, std::vector<const ChunkMesh*>> groups;
+    for (const auto& kv : chunks) {
+        if (kv.second.empty() || kv.second.indices.size() % 3u != 0u) continue;
+        groups[pageOfChunk(kv.first)].push_back(&kv.second);
+    }
+    std::vector<ChunkPageMesh> pages;
+    pages.reserve(groups.size());
+    for (const auto& kv : groups) {
+        auto mesh = std::make_shared<const TriMesh>(mergeChunkList(kv.second));
+        pages.push_back({kv.first, mesh});
+        if (pageMapOut) (*pageMapOut)[kv.first] = mesh;
+    }
+    return pages;
+}
+
+ChunkSimplifyParams makeChunkParamsForModel(double dexelStep, const Aabb& bounds,
+                                            bool twoPointFiveAxis) {
+    ChunkSimplifyParams p;
+    p.chunkOrigin = Vec3{0.0, 0.0, 0.0};
+    p.chunkSize = kChunkSize;
+    p.layoutBounds = bounds;
+    p.twoPointFiveAxis = twoPointFiveAxis;
+    p.dexelStepMm = dexelStep;
+    return p;
+}
+
 // 预构建每段连续扫掠网格（并行），供 MotionSegmentProcessor 复用，避免逐段在
 // 仿真线程串行 builder。
 std::shared_ptr<const std::map<std::uint64_t, SweptVolumeMesh>> prebuildSweptCache(
@@ -608,8 +638,8 @@ void SimulationController::startScenario(Scenario scenario)
     if (m_running) return;
     if (m_thread.joinable()) m_thread.join();
 
-    cancelExportJob();
-    clearExportResult();
+    cancelChunkJob();
+    clearChunkResult();
     m_cancel.store(false);
     m_running = true;
     {
@@ -732,8 +762,8 @@ void SimulationController::reset()
     m_cancel.store(true);
     if (m_thread.joinable()) m_thread.join();
     ++m_generation; // 丢弃任何仍在队列中的旧帧/状态
-    cancelExportJob();
-    clearExportResult();
+    cancelChunkJob();
+    clearChunkResult();
 
     m_cancel.store(false);
     m_running = false;
@@ -777,49 +807,58 @@ void SimulationController::setExportToleranceMm(qreal mm)
     emit exportToleranceMmChanged();
 }
 
-void SimulationController::postExportMesh(
-    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> soup,
-    double effectiveDexelStepMm)
+void SimulationController::postChunkSimplify(
+    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> baseMesh,
+    camx::sim::ChunkSimplifyParams params)
 {
-    if (!soup || soup->triangles.empty()) return;
+    if (!baseMesh || baseMesh->triangles.empty()) return;
     QMetaObject::invokeMethod(
         this,
-        [this, generation, soup = std::move(soup), effectiveDexelStepMm] {
+        [this, generation, baseMesh = std::move(baseMesh), params] {
             if (generation != m_generation.load()) return;
-            startExportJob(generation, soup, effectiveDexelStepMm);
+            startChunkJob(generation, baseMesh, params);
         },
         Qt::QueuedConnection);
 }
 
-void SimulationController::startExportJob(
-    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> soup,
-    double effectiveDexelStepMm)
+void SimulationController::startChunkJob(
+    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> baseMesh,
+    camx::sim::ChunkSimplifyParams params)
 {
-    cancelExportJob();
-    clearExportResult();
+    cancelChunkJob();
+    clearChunkResult();
     m_exportJobRunning = true;
     m_exportStatus = QStringLiteral("正在简化网格…");
     emit exportBusyChanged();
     emit exportStatusChanged();
 
-    camx::sim::MeshSimplifyParams params;
-    params.dexelStepMm = effectiveDexelStepMm;
     params.toleranceMm = m_exportToleranceMm;
     m_exportCancel.store(false);
-    m_exportThread = std::thread([this, generation, soup = std::move(soup), params]() {
-        camx::sim::MeshSimplifyResult res =
-            camx::sim::simplifyMeshForExport(*soup, params, &m_exportCancel);
+    m_exportThread = std::thread([this, generation, baseMesh = std::move(baseMesh),
+                                  params]() {
+        camx::sim::ChunkSimplifyResult res =
+            camx::sim::simplifyChunksLocal(*baseMesh, params, &m_exportCancel);
         QMetaObject::invokeMethod(
             this,
             [this, generation, res = std::move(res)]() mutable {
-                onSimplifyFinished(generation, std::move(res));
+                onChunkSimplifyFinished(generation, std::move(res));
             },
             Qt::QueuedConnection);
     });
 }
 
-void SimulationController::onSimplifyFinished(std::uint64_t generation,
-                                              camx::sim::MeshSimplifyResult result)
+bool SimulationController::currentlyOnFinalFrame() const
+{
+    if (!m_timelineReady || timelineFrameCount() <= 1) {
+        return !m_seeking || m_scrubAppliedStep >= 0;
+    }
+    const int last = timelineFrameCount() - 1;
+    if (m_scrubAppliedStep < 0) return !m_seeking;
+    return m_scrubAppliedStep == last;
+}
+
+void SimulationController::onChunkSimplifyFinished(
+    std::uint64_t generation, camx::sim::ChunkSimplifyResult result)
 {
     if (m_exportThread.joinable()) m_exportThread.join();
     if (generation != m_generation.load()) return;
@@ -827,12 +866,13 @@ void SimulationController::onSimplifyFinished(std::uint64_t generation,
     emit exportBusyChanged();
     if (!result.report.ok) {
         m_exportResultReady = false;
+        m_simplifiedChunks.clear();
+        m_exportMesh.reset();
+        m_simplifiedFinalApplied = false;
         const QString reason =
             result.report.error.empty()
                 ? QStringLiteral("未知错误")
                 : QString::fromStdString(result.report.error);
-        // 仅当用户确实请求了导出时才提示"导出失败"toast；后台自动简化失败用
-        // "网格简化失败"前缀（不触发导出失败气泡）。
         const bool userRequestedExport = !m_pendingExportPath.isEmpty();
         m_pendingExportPath.clear();
         m_exportFailureReason = reason;
@@ -844,39 +884,48 @@ void SimulationController::onSimplifyFinished(std::uint64_t generation,
         return;
     }
     m_exportFailureReason.clear();
-    m_simplifiedMesh =
-        std::make_shared<const camx::sim::TriMesh>(std::move(result.mesh));
     m_simplifyReport = result.report;
+    m_simplifiedChunks = std::move(result.chunks);
+    m_exportMesh =
+        std::make_shared<const camx::sim::TriMesh>(std::move(result.exportMesh));
+    m_simplifiedFinalApplied = false;
     m_exportResultReady = true;
     emit exportReadyChanged();
+
+    if (m_viewport && currentlyOnFinalFrame()) {
+        std::vector<camx::sim::ChunkPageMesh> pages =
+            buildPagesFromSimplifiedChunks(m_simplifiedChunks);
+        m_viewport->simulationSetPages(m_stockBoundsGui, std::move(pages), false);
+        m_simplifiedFinalApplied = true;
+    }
+
     if (!m_pendingExportPath.isEmpty()) {
         const QString path = m_pendingExportPath;
         m_pendingExportPath.clear();
         writeExportFile(path);
     } else {
-        const double maxDev =
-            std::max(m_simplifyReport.maxDeviationOutToInMm,
-                     m_simplifyReport.maxDeviationInToOutMm);
-        m_exportStatus = QStringLiteral("网格简化完成：%1→%2 三角形，最大偏差 %3 mm")
+        m_exportStatus = QStringLiteral("网格简化完成（块内 %1 块）：%2→%3 三角形")
+                             .arg(m_simplifyReport.chunkCount)
                              .arg(m_simplifyReport.inputTriangles)
-                             .arg(m_simplifyReport.simplifiedTriangles)
-                             .arg(maxDev, 0, 'f', 4);
+                             .arg(m_simplifyReport.outputTriangles);
         emit exportStatusChanged();
     }
 }
 
-void SimulationController::cancelExportJob()
+void SimulationController::cancelChunkJob()
 {
     m_exportCancel.store(true);
     if (m_exportThread.joinable()) m_exportThread.join();
     m_exportCancel.store(false);
 }
 
-void SimulationController::clearExportResult()
+void SimulationController::clearChunkResult()
 {
-    m_simplifiedMesh.reset();
+    m_simplifiedChunks.clear();
+    m_exportMesh.reset();
     m_exportResultReady = false;
     m_exportJobRunning = false;
+    m_simplifiedFinalApplied = false;
     m_pendingExportPath.clear();
     m_exportFailureReason.clear();
     m_exportStatus.clear();
@@ -887,23 +936,23 @@ void SimulationController::clearExportResult()
 
 bool SimulationController::writeExportFile(const QString& path)
 {
-    if (!m_exportResultReady || !m_simplifiedMesh) {
+    if (!m_exportResultReady || !m_exportMesh) {
         m_exportStatus = QStringLiteral("导出失败：当前没有可导出的仿真结果");
         emit exportStatusChanged();
         return false;
     }
     std::string err;
     const bool ok = camx::sim::writeBinaryStl(QFile::encodeName(path).toStdString(),
-                                             *m_simplifiedMesh, &err);
+                                             *m_exportMesh, &err);
     if (ok) {
-        const double maxDev =
-            std::max(m_simplifyReport.maxDeviationOutToInMm,
-                     m_simplifyReport.maxDeviationInToOutMm);
+        const double maxDev = std::max(m_simplifyReport.maxDeviationOutToInMm,
+                                       m_simplifyReport.maxDeviationInToOutMm);
         m_exportStatus =
-            QStringLiteral("已导出：%1（%2→%3 三角形，最大偏差 %4 mm）")
+            QStringLiteral("已导出：%1（块内简化 %2→%3 三角形，%4 块，最大偏差 %5 mm）")
                 .arg(QFileInfo(path).fileName())
                 .arg(m_simplifyReport.inputTriangles)
-                .arg(m_simplifyReport.simplifiedTriangles)
+                .arg(m_simplifyReport.outputTriangles)
+                .arg(m_simplifyReport.chunkCount)
                 .arg(maxDev, 0, 'f', 4);
     } else {
         m_exportStatus =
@@ -932,7 +981,7 @@ void SimulationController::exportStockStl(const QUrl& url)
         emit exportStatusChanged();
         return;
     }
-    if (!m_exportResultReady || !m_simplifiedMesh) {
+    if (!m_exportResultReady || !m_exportMesh) {
         m_exportStatus = m_exportFailureReason.isEmpty()
                              ? QStringLiteral("导出失败：当前没有可导出的仿真结果")
                              : QStringLiteral("导出失败：") + m_exportFailureReason;
@@ -1243,7 +1292,11 @@ void SimulationController::seek(int step)
         else
             break;
     }
-    if (target == m_scrubAppliedStep) return; // 同一帧不重复重建
+    const bool targetIsFinal = nFrames > 0 && target == nFrames - 1;
+    const bool needApplySimplifiedFinal =
+        targetIsFinal && !m_simplifiedChunks.empty() && !m_simplifiedFinalApplied;
+    if (target == m_scrubAppliedStep && !needApplySimplifiedFinal)
+        return; // 同一帧不重复重建（简化后的最终帧尚未应用时除外）
 
     // 用户接管画面:后续 worker 实时帧不再覆盖;若仍在运行则请求暂停。
     m_seeking = true;
@@ -1289,56 +1342,70 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
         return list;
     };
 
-    const bool sequential =
-        m_pageScrubMirrorValid && frameIndex == m_scrubAppliedStep + 1 && n >= 1;
-    if (sequential) {
-        // 顺序播放：只应用本帧页增量，避免每帧重建整模型页集合。
-        std::vector<ChunkCoord> removed;
-        std::map<ChunkCoord, std::shared_ptr<const TriMesh>> changed;
-        for (const ChunkCoord& key : frame.removals) {
-            if (m_pageScrubCurrent.erase(key) > 0) removed.push_back(key);
-        }
-        for (const auto& kv : frame.pages) {
-            if (!kv.second) continue;
-            m_pageScrubCurrent[kv.first] = kv.second;
-            changed[kv.first] = kv.second;
-        }
-        if (!removed.empty()) m_viewport->simulationRemovePages(std::move(removed));
-        if (!changed.empty())
-            m_viewport->simulationShowPages(toPageMesh(changed));
+    const bool useSimplifiedFinal = (n == maxFrame) && !m_simplifiedChunks.empty();
+    if (useSimplifiedFinal) {
+        std::map<ChunkCoord, std::shared_ptr<const TriMesh>> target;
+        std::vector<ChunkPageMesh> pages =
+            buildPagesFromSimplifiedChunks(m_simplifiedChunks, &target);
+        m_pageScrubCurrent = std::move(target);
+        m_pageScrubMirrorValid = false;
+        m_viewport->simulationSetPages(m_pageScrubStockBounds, std::move(pages), false);
+        m_simplifiedFinalApplied = true;
     } else {
-        // 任意跳转：从基线重建目标页集合，与当前镜像比较后只传差异页。
-        std::map<ChunkCoord, std::shared_ptr<const TriMesh>> target = m_pageScrubBaseline;
-        for (int i = 1; i <= n; ++i) {
-            const PageScrubFrame& f = m_pageScrubFrames[static_cast<std::size_t>(i)];
-            for (const ChunkCoord& key : f.removals) target.erase(key);
-            for (const auto& kv : f.pages) {
-                if (kv.second) target[kv.first] = kv.second;
-            }
-        }
-        if (!m_pageScrubMirrorValid) {
-            m_pageScrubCurrent = target;
-            m_viewport->simulationSetPages(m_pageScrubStockBounds,
-                                           toPageMesh(target), false);
-        } else {
+        const bool sequential =
+            m_pageScrubMirrorValid && frameIndex == m_scrubAppliedStep + 1 && n >= 1;
+        if (sequential) {
+            // 顺序播放：只应用本帧页增量，避免每帧重建整模型页集合。
             std::vector<ChunkCoord> removed;
             std::map<ChunkCoord, std::shared_ptr<const TriMesh>> changed;
-            for (const auto& kv : m_pageScrubCurrent) {
-                if (target.find(kv.first) == target.end())
-                    removed.push_back(kv.first);
+            for (const ChunkCoord& key : frame.removals) {
+                if (m_pageScrubCurrent.erase(key) > 0) removed.push_back(key);
             }
-            for (const auto& kv : target) {
-                const auto it = m_pageScrubCurrent.find(kv.first);
-                if (it == m_pageScrubCurrent.end() || it->second != kv.second)
-                    changed[kv.first] = kv.second;
+            for (const auto& kv : frame.pages) {
+                if (!kv.second) continue;
+                m_pageScrubCurrent[kv.first] = kv.second;
+                changed[kv.first] = kv.second;
             }
             if (!removed.empty()) m_viewport->simulationRemovePages(std::move(removed));
             if (!changed.empty())
                 m_viewport->simulationShowPages(toPageMesh(changed));
-            m_pageScrubCurrent = std::move(target);
+        } else {
+            // 任意跳转：从基线重建目标页集合，与当前镜像比较后只传差异页。
+            std::map<ChunkCoord, std::shared_ptr<const TriMesh>> target =
+                m_pageScrubBaseline;
+            for (int i = 1; i <= n; ++i) {
+                const PageScrubFrame& f = m_pageScrubFrames[static_cast<std::size_t>(i)];
+                for (const ChunkCoord& key : f.removals) target.erase(key);
+                for (const auto& kv : f.pages) {
+                    if (kv.second) target[kv.first] = kv.second;
+                }
+            }
+            if (!m_pageScrubMirrorValid) {
+                m_pageScrubCurrent = target;
+                m_viewport->simulationSetPages(m_pageScrubStockBounds,
+                                               toPageMesh(target), false);
+            } else {
+                std::vector<ChunkCoord> removed;
+                std::map<ChunkCoord, std::shared_ptr<const TriMesh>> changed;
+                for (const auto& kv : m_pageScrubCurrent) {
+                    if (target.find(kv.first) == target.end())
+                        removed.push_back(kv.first);
+                }
+                for (const auto& kv : target) {
+                    const auto it = m_pageScrubCurrent.find(kv.first);
+                    if (it == m_pageScrubCurrent.end() || it->second != kv.second)
+                        changed[kv.first] = kv.second;
+                }
+                if (!removed.empty())
+                    m_viewport->simulationRemovePages(std::move(removed));
+                if (!changed.empty())
+                    m_viewport->simulationShowPages(toPageMesh(changed));
+                m_pageScrubCurrent = std::move(target);
+            }
         }
+        m_pageScrubMirrorValid = true;
+        m_simplifiedFinalApplied = false;
     }
-    m_pageScrubMirrorValid = true;
 
     if (frame.toolMesh && frame.toolMesh != m_seekTool) {
         m_viewport->simulationSetToolMesh(*frame.toolMesh);
@@ -1460,12 +1527,20 @@ void SimulationController::applyScrubFrame(int step)
     const int maxStep = static_cast<int>(m_scrubFrames.size()) - 1;
     const int n = std::clamp(step, 0, maxStep);
 
+    const bool useSimplifiedFinal = (n == maxStep) && !m_simplifiedChunks.empty();
     // 基线 + 第 1..n 段的变化,得到该帧的可见 Chunk 集合(只存指针,不复制网格)。
     std::map<ChunkCoord, const ChunkMesh*> visible;
-    for (const auto& kv : *m_scrubBaseline) visible.emplace(kv.first, kv.second.get());
-    for (int i = 1; i <= n; ++i) {
-        for (const ScrubChangedChunk& c : m_scrubFrames[static_cast<std::size_t>(i)].changed)
-            visible[c.coord] = c.mesh.get();
+    if (useSimplifiedFinal) {
+        for (const auto& kv : m_simplifiedChunks)
+            visible.emplace(kv.first, &kv.second);
+    } else {
+        for (const auto& kv : *m_scrubBaseline)
+            visible.emplace(kv.first, kv.second.get());
+        for (int i = 1; i <= n; ++i) {
+            for (const ScrubChangedChunk& c :
+                 m_scrubFrames[static_cast<std::size_t>(i)].changed)
+                visible[c.coord] = c.mesh.get();
+        }
     }
 
     const ScrubFrame& frame = m_scrubFrames[static_cast<std::size_t>(n)];
@@ -1480,6 +1555,7 @@ void SimulationController::applyScrubFrame(int step)
         m_viewport->simulationSetPages(batch.stockBounds, std::move(batch.pages),
                                        false);
     }
+    m_simplifiedFinalApplied = useSimplifiedFinal;
     m_viewport->simulationShowTool(frame.pose);
     updateSweptForStep(n);
     m_scrubAppliedStep = n;
@@ -1674,10 +1750,11 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
                                 poses.back(), toolPtr);
             postSweptVolume(generation, swept, sweptSteps);
             postProgress(generation, kSegments, kSegments);
-            postExportMesh(
+            postChunkSimplify(
                 generation,
                 std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
-                effectiveSamplingStepMm(model));
+                makeChunkParamsForModel(effectiveSamplingStepMm(model),
+                                        triDexelModelAabb(model), false));
             postFinished(generation, true,
                          QStringLiteral("S 件仿真完成（批量）：%1 段，最终版本 v%2")
                              .arg(kSegments)
@@ -1784,10 +1861,11 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model),
+                                    triDexelModelAabb(model), false));
         postFinished(generation, true,
                      QStringLiteral("S 件仿真完成：%1 段，最终版本 v%2")
                          .arg(kSegments)
@@ -1946,10 +2024,11 @@ void SimulationController::runWorkerTriDexelDemo(std::uint64_t generation,
             if (cfg.sweptMesh)
                 postSweptVolume(generation, cfg.sweptMesh, cfg.sweptSteps);
         }
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model),
+                                    triDexelModelAabb(model), false));
         postFinished(generation, true,
                      QStringLiteral("%1完成：%2 段，最终版本 v%3")
                          .arg(cfg.finishLabel)
@@ -2165,10 +2244,11 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
         postFinished(generation, true,
                      QStringLiteral("3 轴双刀仿真完成：平底刀/球头刀各 1 条直线槽，"
                                     "%1 段，最终版本 v%2")
@@ -2336,10 +2416,11 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
         postFinished(generation, true,
                      QStringLiteral("球头刀竖直下刀完成：x=20、y=20 固定，刀尖 z 18→14，"
                                     "%1 段，最终版本 v%2")
@@ -2512,10 +2593,11 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
         postFinished(generation, true,
                      QStringLiteral("三轴铣圆完成：Φ6 平底刀，圆心 (50,30)、半径 15、"
                                     "两层分层铣削（z=18 与 z=16，总切深 4 mm），"
@@ -2696,10 +2778,11 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
         postFinished(generation, true,
                      QStringLiteral("三轴铣方完成：Φ6 平底刀，正方形边长 30、"
                                     "中心 (50,30)、切深 2 mm，%1 段，最终版本 v%2")
@@ -2879,10 +2962,11 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
         postFinished(generation, true,
                      QStringLiteral("三轴铣三角完成：Φ6 平底刀，等边三角形边长 30、"
                                     "形心 (50,30)、切深 2 mm，%1 段，最终版本 v%2")
@@ -3125,10 +3209,11 @@ void SimulationController::runWorkerCombined(std::uint64_t generation, double de
             postSweptVolume(generation, swept, sweptSteps);
         }
 
-        postExportMesh(
+        postChunkSimplify(
             generation,
             std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
-            effectiveSamplingStepMm(model));
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
         postFinished(generation, true,
                      QStringLiteral("三轴综合测试完成：同一毛坯上两层圆环/方环/三角环/"
                                     "平底刀直线/球头刀直线/球头下刀 6 工序，%1 段，"
@@ -3311,10 +3396,18 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
                 .arg(QString::number(r.simulationSeconds, 'f', 1));
         if (!r.message.empty())
             summary += QStringLiteral("；") + QString::fromStdString(r.message);
-        postExportMesh(
-            generation,
-            std::make_shared<const TriMesh>(std::move(r.exportMesh)),
-            r.effectiveDexelStep > 0.0 ? r.effectiveDexelStep : dexelStep);
+        {
+            ChunkSimplifyParams cp;
+            cp.chunkOrigin = r.exportChunkOrigin;
+            cp.chunkSize = r.exportChunkSize;
+            cp.layoutBounds = r.exportLayoutBounds;
+            cp.twoPointFiveAxis = r.exportTwoPointFiveAxis;
+            cp.dexelStepMm =
+                r.effectiveDexelStep > 0.0 ? r.effectiveDexelStep : dexelStep;
+            postChunkSimplify(
+                generation,
+                std::make_shared<const TriMesh>(std::move(r.exportMesh)), cp);
+        }
         postFinished(generation, true, summary, false);
     } catch (const std::exception& e) {
         postFinished(generation, false,

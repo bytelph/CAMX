@@ -34,6 +34,7 @@
 #include "Sim/Common/sim_types.h"
 #include "Sim/Common/simulation_mode.h"
 #include "Sim/Demo/three_axis_demo.h"
+#include "Sim/Export/chunk_simplify.h"
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Render/chunk_page.h"
@@ -366,18 +367,19 @@ private:
         const camx::sim::ZMapModel& model, camx::sim::ChunkManager& chunks,
         std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible);
 
-    // —— 最终网格导出简化（worker 抓取快照 → GUI 线程启动后台任务） ——
-    void postExportMesh(std::uint64_t generation,
-                        std::shared_ptr<const camx::sim::TriMesh> soup,
-                        double effectiveDexelStepMm);
-    void startExportJob(std::uint64_t generation,
-                        std::shared_ptr<const camx::sim::TriMesh> soup,
-                        double effectiveDexelStepMm);
-    void onSimplifyFinished(std::uint64_t generation,
-                            camx::sim::MeshSimplifyResult result);
-    void cancelExportJob();
-    void clearExportResult();
+    // —— 最终帧块内简化（worker 抓取最终真值整模型表面+Chunk 布局 → GUI 后台任务） ——
+    void postChunkSimplify(std::uint64_t generation,
+                           std::shared_ptr<const camx::sim::TriMesh> baseMesh,
+                           camx::sim::ChunkSimplifyParams params);
+    void startChunkJob(std::uint64_t generation,
+                       std::shared_ptr<const camx::sim::TriMesh> baseMesh,
+                       camx::sim::ChunkSimplifyParams params);
+    void onChunkSimplifyFinished(std::uint64_t generation,
+                                 camx::sim::ChunkSimplifyResult result);
+    void cancelChunkJob();
+    void clearChunkResult();
     bool writeExportFile(const QString& path);
+    bool currentlyOnFinalFrame() const;
 
     GraphicsViewport* m_viewport = nullptr;
     // 分页显示状态。m_postedPages / m_stockBoundsWorker 只由 worker 线程访问；
@@ -420,8 +422,10 @@ private:
     QString m_exportFailureReason;
     double m_exportToleranceMm = 0.0;
     QString m_pendingExportPath;
-    std::shared_ptr<const camx::sim::TriMesh> m_simplifiedMesh;
-    camx::sim::MeshSimplifyReport m_simplifyReport;
+    std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh> m_simplifiedChunks;
+    std::shared_ptr<const camx::sim::TriMesh> m_exportMesh;
+    camx::sim::ChunkSimplifyReport m_simplifyReport;
+    bool m_simplifiedFinalApplied = false;
     std::thread m_exportThread;
     std::atomic<bool> m_exportCancel{false};
 
