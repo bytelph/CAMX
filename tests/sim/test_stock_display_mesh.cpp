@@ -3,8 +3,11 @@
 #include "Sim/Render/stock_display_mesh.h"
 #include "test_runner.h"
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <set>
 
 namespace {
 using namespace camx::sim;
@@ -54,6 +57,41 @@ int main() {
         }
     }
     CHECK_NEAR(area, 2.0 * (20 * 10 + 20 * 10 + 10 * 10), 1e-6);
+
+    // 轴对齐长方体毛坯按 tile 直接生成：每个 tile 顶面统一 2 三角形、4 个角点，
+    // 不出现全局大三角形对角线斜跨 tile 产生的多余裁剪碎面。
+    {
+        const std::map<ChunkCoord, ChunkMesh> tiles =
+            buildStockTileMeshes(makeBoxStockMesh(box), box, 10.0);
+        CHECK(tiles.size() == 2u);
+        for (const auto& kv : tiles) {
+            const double x0 = kv.first.x * 10.0;
+            const double x1 = x0 + 10.0;
+            const ChunkMesh& mesh = kv.second;
+            int topTris = 0;
+            std::set<std::array<long long, 2>> topPts;
+            for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+                const MeshVertex& a = mesh.vertices[mesh.indices[i]];
+                if (a.nz < 0.9f) continue;
+                ++topTris;
+                for (int k = 0; k < 3; ++k) {
+                    const MeshVertex& v = mesh.vertices[mesh.indices[i + k]];
+                    topPts.insert({std::llround(v.px * 1e4f),
+                                   std::llround(v.py * 1e4f)});
+                }
+            }
+            CHECK(topTris == 2);
+            CHECK(topPts.size() == 4u);
+            auto hasCorner = [&](double x, double y) {
+                return topPts.count({std::llround(x * 1e4),
+                                     std::llround(y * 1e4)}) == 1u;
+            };
+            CHECK(hasCorner(x0, 0.0));
+            CHECK(hasCorner(x1, 0.0));
+            CHECK(hasCorner(x1, 10.0));
+            CHECK(hasCorner(x0, 10.0));
+        }
+    }
 
     return camx::test::reportAndExit();
 }
