@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
@@ -59,8 +60,71 @@ double msSince(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
-// 闭合、流形、三角形、外向校验；失败时写入原因。
-bool validateClosedManifoldOutward(const SurfaceMesh& sm, std::string* why) {
+// 面连通分量与有向体积（signedVolume6 = 6 × 有向体积）。
+struct FaceComponent {
+    std::vector<FaceDesc> faces;
+    double signedVolume6 = 0.0;
+};
+
+// BFS 提取各面连通分量并累加有向体积（∑ dot(a, b × c)）。
+std::vector<FaceComponent> faceComponents(const SurfaceMesh& sm) {
+    std::size_t maxFace = 0;
+    for (auto f : sm.faces()) {
+        maxFace = std::max(maxFace, static_cast<std::size_t>(f) + 1u);
+    }
+    std::vector<char> visited(maxFace, 0);
+    std::vector<FaceComponent> comps;
+    for (auto f : sm.faces()) {
+        const std::size_t fi = static_cast<std::size_t>(f);
+        if (fi >= visited.size() || visited[fi]) continue;
+        FaceComponent comp;
+        std::vector<FaceDesc> stack{f};
+        visited[fi] = 1;
+        while (!stack.empty()) {
+            const FaceDesc cur = stack.back();
+            stack.pop_back();
+            comp.faces.push_back(cur);
+            const auto h = sm.halfedge(cur);
+            const Point3& a = sm.point(sm.target(h));
+            const Point3& b = sm.point(sm.target(sm.next(h)));
+            const Point3& c = sm.point(sm.target(sm.next(sm.next(h))));
+            comp.signedVolume6 +=
+                a.x() * (b.y() * c.z() - b.z() * c.y()) +
+                a.y() * (b.z() * c.x() - b.x() * c.z()) +
+                a.z() * (b.x() * c.y() - b.y() * c.x());
+            auto hh = h;
+            do {
+                const FaceDesc nb = sm.face(sm.opposite(hh));
+                if (nb != SurfaceMesh::null_face()) {
+                    const std::size_t ni = static_cast<std::size_t>(nb);
+                    if (ni < visited.size() && !visited[ni]) {
+                        visited[ni] = 1;
+                        stack.push_back(nb);
+                    }
+                }
+                hh = sm.next(hh);
+            } while (hh != h);
+        }
+        comps.push_back(std::move(comp));
+    }
+    return comps;
+}
+
+// 把每个闭合连通分量统一为朝外（有向体积 > 0）。
+void orientComponentsOutward(SurfaceMesh& sm) {
+    for (const FaceComponent& comp : faceComponents(sm)) {
+        if (comp.signedVolume6 < 0.0) {
+            PMP::reverse_face_orientations(comp.faces, sm);
+        }
+    }
+}
+
+// 闭合、流形（边/顶点）、无退化面、每个连通分量外向校验；可选输出实测标志。
+bool checkMeshHealth(const SurfaceMesh& sm, std::string* why, bool* closedOut = nullptr,
+                     bool* manifoldOut = nullptr, bool* outwardOut = nullptr) {
+    if (closedOut) *closedOut = false;
+    if (manifoldOut) *manifoldOut = false;
+    if (outwardOut) *outwardOut = false;
     if (sm.number_of_faces() == 0) {
         if (why) *why = "网格为空";
         return false;
@@ -73,14 +137,37 @@ bool validateClosedManifoldOutward(const SurfaceMesh& sm, std::string* why) {
         if (why) *why = "网格不闭合";
         return false;
     }
+    if (closedOut) *closedOut = true;
     if (!CGAL::is_valid_polygon_mesh(sm)) {
         if (why) *why = "网格无效";
         return false;
     }
-    if (!PMP::is_outward_oriented(sm)) {
-        if (why) *why = "网格法向不朝外";
+    // 退化面（面积 ≤ GeometryTolerance::degenerateTriangleArea = 1e-12 ⇒ 叉积长² ≤ 4e-24）。
+    for (auto f : sm.faces()) {
+        const auto h = sm.halfedge(f);
+        const Point3& p0 = sm.point(sm.target(h));
+        const Point3& p1 = sm.point(sm.target(sm.next(h)));
+        const Point3& p2 = sm.point(sm.target(sm.next(sm.next(h))));
+        const Kernel::Vector_3 cr = CGAL::cross_product(p1 - p0, p2 - p0);
+        if (!(CGAL::to_double(cr.squared_length()) > 4e-24)) {
+            if (why) *why = "网格包含退化三角形";
+            return false;
+        }
+    }
+    std::vector<boost::graph_traits<SurfaceMesh>::halfedge_descriptor> nmv;
+    PMP::non_manifold_vertices(sm, std::back_inserter(nmv));
+    if (!nmv.empty()) {
+        if (why) *why = "网格存在非流形顶点";
         return false;
     }
+    if (manifoldOut) *manifoldOut = true;
+    for (const FaceComponent& comp : faceComponents(sm)) {
+        if (!(comp.signedVolume6 > 0.0)) {
+            if (why) *why = "网格法向不朝外";
+            return false;
+        }
+    }
+    if (outwardOut) *outwardOut = true;
     return true;
 }
 
@@ -310,6 +397,7 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
     try {
         PMP::polygon_soup_to_polygon_mesh(points, polygons, smesh);
         PMP::duplicate_non_manifold_vertices(smesh);
+        orientComponentsOutward(smesh);
     } catch (const std::exception& e) {
         return failResult(result, std::string("输入网格转换失败：") + e.what());
     } catch (...) {
@@ -317,7 +405,7 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
     }
 
     std::string why;
-    if (!validateClosedManifoldOutward(smesh, &why)) {
+    if (!checkMeshHealth(smesh, &why)) {
         return failResult(result, "输入网格校验失败：" + why);
     }
     report.volumeBefore = CGAL::to_double(PMP::volume(smesh));
@@ -346,7 +434,7 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
                     .edge_is_constrained_map(ecmIn)
                     .cosine_of_maximum_angle(params.planarCosThreshold),
                 CGAL::parameters::default_values());
-            planarOk = validateClosedManifoldOutward(planarOut, &planarWhy);
+            planarOk = checkMeshHealth(planarOut, &planarWhy);
         } catch (const std::exception& e) {
             planarWhy = e.what();
             planarOk = false;
@@ -386,6 +474,9 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
 
     bool accepted = false;
     bool finalSelfIntersecting = false;
+    bool finalClosed = false;
+    bool finalManifold = false;
+    bool finalOutward = false;
     DeviationResult lastDev;
     std::string lastError;
 
@@ -457,7 +548,11 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
 
         const Clock::time_point tVal = Clock::now();
         std::string topoWhy;
-        if (!validateClosedManifoldOutward(smesh, &topoWhy)) {
+        bool attemptClosed = false;
+        bool attemptManifold = false;
+        bool attemptOutward = false;
+        if (!checkMeshHealth(smesh, &topoWhy, &attemptClosed, &attemptManifold,
+                             &attemptOutward)) {
             lastError = "简化结果校验失败：" + topoWhy;
             report.stageElapsedMs[4] += msSince(tVal);
             continue;
@@ -490,6 +585,9 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
                         std::to_string(tol) + " mm";
             continue;
         }
+        finalClosed = attemptClosed;
+        finalManifold = attemptManifold;
+        finalOutward = attemptOutward;
         accepted = true;
         break;
     }
@@ -510,9 +608,9 @@ MeshSimplifyResult simplifyMeshForExport(const TriMesh& rawSoup,
     report.maxDeviationInToOutMm = lastDev.inToOutMax;
     report.rmsDeviationMm = lastDev.rms;
     report.selfIntersecting = finalSelfIntersecting;
-    report.closed = true;
-    report.manifold = true;
-    report.outward = true;
+    report.closed = finalClosed;
+    report.manifold = finalManifold;
+    report.outward = finalOutward;
     report.ok = true;
     result.mesh = surfaceMeshToTriMesh(smesh);
     return result;

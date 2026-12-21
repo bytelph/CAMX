@@ -831,8 +831,13 @@ void SimulationController::onSimplifyFinished(std::uint64_t generation,
             result.report.error.empty()
                 ? QStringLiteral("未知错误")
                 : QString::fromStdString(result.report.error);
-        m_exportStatus = QStringLiteral("导出失败：") + reason;
+        // 仅当用户确实请求了导出时才提示"导出失败"toast；后台自动简化失败用
+        // "网格简化失败"前缀（不触发导出失败气泡）。
+        const bool userRequestedExport = !m_pendingExportPath.isEmpty();
         m_pendingExportPath.clear();
+        m_exportStatus = (userRequestedExport ? QStringLiteral("导出失败：")
+                                              : QStringLiteral("网格简化失败：")) +
+                         reason;
         emit exportReadyChanged();
         emit exportStatusChanged();
         return;

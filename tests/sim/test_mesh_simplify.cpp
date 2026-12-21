@@ -5,9 +5,15 @@
 #include "Sim/Export/export_mesh_capture.h"
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/Chunk/chunk.h"
+#include "Sim/Chunk/chunk_manager.h"
+#include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Common/sim_types.h"
+#include "Sim/Common/task_pool.h"
 #include "Sim/Demo/three_axis_demo.h"
+#include "Sim/Pipeline/batch_sweep_processor.h"
+#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Stock/stl_reader.h"
+#include "Sim/Tool/tool_mesh.h"
 #include "Sim/ZMap/zmap_surface.h"
 #include "Sim/ZMap/zmap_sweep.h"
 #include "test_runner.h"
@@ -136,6 +142,15 @@ TriMesh makeTwoTetrahedraSharingVertex() {
 
 TriMesh makeThinSlabSoup() { return makeBoxSoup(20.0, 20.0, 0.05, 10); }
 
+// 闭合但整体法向朝内的四面体（与 makeTetraSoupWithShift(0) 绕向相反）。
+TriMesh makeReversedTetraSoup() {
+    TriMesh m;
+    const Vec3 a[4] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    addTetraOutward(m, a);
+    for (auto& t : m.triangles) std::swap(t[1], t[2]);
+    return m;
+}
+
 TriMesh makeOpenCubeSoup() {
     TriMesh m = makeGridBoxSoup(1, 2.0);
     m.triangles.pop_back();
@@ -237,6 +252,28 @@ int main() {
         const MeshWeldResult r = weldExportMesh(TriMesh{}, MeshSimplifyParams{});
         CHECK(!r.ok);
         CHECK(r.error == "没有可导出的网格");
+
+        TriMesh degenerateOnly;
+        addFlatTri(degenerateOnly, Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{2, 0, 0});
+        const MeshWeldResult rd =
+            weldExportMesh(degenerateOnly, MeshSimplifyParams{});
+        CHECK(!rd.ok);
+        CHECK(rd.error == "没有可导出的网格");
+        CHECK(rd.inputTriangles == 1u);
+
+        TriMesh outOfRange;
+        outOfRange.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+        outOfRange.triangles = {{0, 1, 3}};
+        const MeshWeldResult ro =
+            weldExportMesh(outOfRange, MeshSimplifyParams{});
+        CHECK(!ro.ok);
+        CHECK(ro.error == "没有可导出的网格");
+
+        const MeshSimplifyResult rs =
+            simplifyMeshForExport(degenerateOnly, MeshSimplifyParams{});
+        CHECK(!rs.report.ok);
+        CHECK(rs.report.error == "没有可导出的网格");
+        CHECK(rs.report.inputTriangles == 1u);
     }
 
     // ---- 2. 细分长方体焊接 ----
@@ -557,6 +594,48 @@ int main() {
         if (!r.report.ok) std::printf("cgalPinchedVertexRepair error: %s\n", r.report.error.c_str());
         CHECK(r.report.closed && r.report.manifold && r.report.outward);
         CHECK(r.report.components == 2u);
+        CHECK(r.mesh.vertices.size() == 8u); // 共享顶点已拆分
+        CHECK_NEAR(r.report.volumeAfter, 8.0 / 3.0, 1e-6);
+    }
+
+    // ---- 16b. 整体内向的闭合输入：应自动翻转为外向 ----
+    {
+        const TriMesh raw = makeReversedTetraSoup();
+        MeshSimplifyParams p;
+        p.toleranceMm = 0.01;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("cgalReversedTetraOriented error: %s\n", r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.volumeAfter > 0.0);
+        CHECK_NEAR(r.report.volumeAfter, 1.0 / 6.0, 1e-6);
+        // 输出三角形绕向也必须外向（有向体积为正）。
+        double vol6 = 0.0;
+        for (const auto& t : r.mesh.triangles) {
+            const Vec3& a = r.mesh.vertices[t[0]];
+            const Vec3& b = r.mesh.vertices[t[1]];
+            const Vec3& c = r.mesh.vertices[t[2]];
+            vol6 += a.dot(b.cross(c));
+        }
+        CHECK(vol6 > 0.0);
+    }
+
+    // ---- 16c. 多连通分量混合朝向：每个分量都必须外向，体积为正和 ----
+    {
+        TriMesh raw = makeTwoTetrahedraSharingVertex();
+        for (std::size_t k = 4; k < raw.triangles.size(); ++k)
+            std::swap(raw.triangles[k][1], raw.triangles[k][2]);
+        MeshSimplifyParams p;
+        p.toleranceMm = 0.01;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("cgalMixedOrientationComponents error: %s\n",
+                        r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.components == 2u);
+        CHECK(r.mesh.vertices.size() == 8u);
         CHECK_NEAR(r.report.volumeAfter, 8.0 / 3.0, 1e-6);
     }
 
@@ -758,6 +837,54 @@ int main() {
         z.dy = 0.3;
         CHECK_NEAR(effectiveSamplingStepMm(z), 0.3, 1e-12);
     }
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 25. Tri-Dexel 快照路径端到端（毛坯直显 Chunk + 脏 Chunk 重建） ----
+    {
+        using namespace camx::sim;
+        TriDexelModel model =
+            makeSolidStock(RectangularStockSpec{40.0, 40.0, 20.0}, 1.0);
+        const Aabb stockAabb = triDexelModelAabb(model);
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
+            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, 10.0);
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, 10.0, 1},
+                            GeometryTolerance{});
+        BallHoleDemo demo = buildBallHoleDemo(1.0, 12);
+        BatchOperation op;
+        op.profile = demo.op.profile;
+        op.tool = revolveProfileWithTolerance(op.profile, 0.005);
+        op.poses = demo.op.poses;
+        BatchSweepOptions bo;
+        bo.tryWholePath = false;
+        bo.continuous = true;
+        bo.useGpu = false;
+        TaskPool pool(2, 16);
+        BatchSweepProcessor batch(GeometryTolerance{}, bo);
+        const BatchSweepResult br = batch.apply(model, {op}, pool, &chunks);
+        CHECK(br.ok);
+        for (const ChunkRebuildRequest& req : chunks.consumeDirtyChunks()) {
+            const ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
+            ChunkMesh cm = chunks.rebuild(snap);
+            visible[req.coord] = std::move(cm);
+        }
+        const TriMesh raw = mergeExportChunks(visible);
+        const MeshWeldResult w = weldExportMesh(raw, MeshSimplifyParams{});
+        std::printf("sceneTriDexelBallHole: raw tris=%zu weld ok=%d open=%zu nm=%zu err=%s\n",
+                    raw.triangles.size(), static_cast<int>(w.ok), w.openEdges,
+                    w.nonManifoldEdges, w.error.c_str());
+        // Tri-Dexel 显示网格同样存在块边界/直显毛坯衔接的开放边；按 spec 红线不猜补面，
+        // 预检必须明确拒绝（已知限制，见 ledger Ruling）。
+        CHECK(!w.ok);
+        CHECK(w.openEdges > 0u);
+        CHECK(w.error.find("不闭合") != std::string::npos);
+        MeshSimplifyParams p;
+        p.dexelStepMm = 1.0;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(!r.report.ok);
+        CHECK(r.report.inputOpenEdges > 0u);
+        CHECK(r.report.error.find("不闭合") != std::string::npos);
+    }
+#endif
 
     return camx::test::reportAndExit();
 }

@@ -148,6 +148,16 @@ MeshWeldResult weldExportMesh(const TriMesh& rawSoup, const MeshSimplifyParams& 
         kept.push_back({a, b, c});
     }
 
+    if (kept.empty()) {
+        out.ok = false;
+        out.error = "没有可导出的网格";
+        out.weldedVertices = 0;
+        out.weldedTriangles = 0;
+        out.openEdges = 0;
+        out.nonManifoldEdges = 0;
+        return out;
+    }
+
     // 无向边统计。
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> edgeCount;
     for (const auto& t : kept) {
