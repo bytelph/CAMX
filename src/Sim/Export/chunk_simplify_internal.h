@@ -27,6 +27,12 @@ struct PartitionedChunk {
 std::map<ChunkCoord, PartitionedChunk> partitionIntoChunks(
     const TriMesh& weldedMesh, const ChunkSimplifyParams& params);
 
+// 按位置拆分捏合非流形顶点（同一位置在块内多个不相连扇区 → 拆成多个顶点）。
+void splitSingularVertices(PartitionedChunk& chunk);
+
+// 把显示用 flat-shaded ChunkMesh 按位置焊接为紧凑局部网格（丢弃退化/非法三角形）。
+PartitionedChunk weldChunkMesh(const ChunkMesh& mesh, double weldEpsilonMm);
+
 // 由 positions + 三角形生成 flat-shaded ChunkMesh（与 ChunkMeshBuilder 同风格去重）。
 ChunkMesh makeFlatChunkMesh(
     const std::vector<Vec3>& positions,

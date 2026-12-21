@@ -368,12 +368,16 @@ private:
         std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>& visible);
 
     // —— 最终帧块内简化（worker 抓取最终真值整模型表面+Chunk 布局 → GUI 后台任务） ——
-    void postChunkSimplify(std::uint64_t generation,
-                           std::shared_ptr<const camx::sim::TriMesh> baseMesh,
-                           camx::sim::ChunkSimplifyParams params);
-    void startChunkJob(std::uint64_t generation,
-                       std::shared_ptr<const camx::sim::TriMesh> baseMesh,
-                       camx::sim::ChunkSimplifyParams params);
+    void postChunkSimplify(
+        std::uint64_t generation,
+        std::shared_ptr<const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>>
+            chunks,
+        camx::sim::ChunkSimplifyParams params);
+    void startChunkJob(
+        std::uint64_t generation,
+        std::shared_ptr<const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>>
+            chunks,
+        camx::sim::ChunkSimplifyParams params);
     void onChunkSimplifyFinished(std::uint64_t generation,
                                  camx::sim::ChunkSimplifyResult result);
     void cancelChunkJob();

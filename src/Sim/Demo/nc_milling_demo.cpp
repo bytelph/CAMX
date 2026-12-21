@@ -460,6 +460,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
             if (job.buildExportMesh) summary.exportMesh = reconstructTriDexelExportMesh(model);
             if (job.retainStock) summary.triDexelStock = std::move(model);
+            if (job.buildDisplayChunks) summary.displayChunks = std::move(visible);
             summary.ok = true;
             return summary;
         }
@@ -681,6 +682,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
         summary.processedBlocks = processed;
         summary.appliedMoves = applied;
         summary.arcChords = chords;
+        if (job.buildDisplayChunks) summary.displayChunks = std::move(visible);
         summary.ok = true;
         return summary;
     } catch (const std::exception& e) {

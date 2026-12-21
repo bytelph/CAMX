@@ -1,0 +1,377 @@
+# 仿真重建网格「块内简化」（显示 + 导出）设计
+
+- 日期：2026-12-21
+- 状态：待评审
+- 适用代码：`src/Sim/Export/`、`src/Sim/Demo/nc_milling_demo.*`、`src/Gui/SimulationController.*`、`tests/sim/`
+- 关系：取代 2026-12-21 `sim-mesh-simplify-design.md` 中"仿真结束后全局整模型简化、仅导出"的
+  GUI 路径；该设计的 CGAL 简化/校验/STL 写代码可作为内部实现资产复用。
+
+## 1. 背景与目标
+
+用户明确要求（2026-12-21 澄清）：
+
+- **不是整个网格全局简化，而是块内（按 Chunk）简化——这是重点**；
+- 简化结果**同时用于显示和导出**：仿真结束后视口显示的就是简化后的分块网格，
+  导出的 STL 使用同一份简化后的分块网格（不再另外做全局整模型简化）；
+- **Chunk 边界顶点保持不动**（相邻块不出现裂缝）；
+- **仿真结束后做一次**（运行中的逐段动画仍用原网格，不要求实时简化）。
+
+当前最终显示网格是"未切削毛坯直显 tile + 切削重建 Chunk"拼接，块边界本身存在 T 型接点
+（FlatCircle 分块拼接实测 356 条开放边）；直接在这些 Chunk 上块内简化虽然显示/导出一致，
+但 STL 不水密，无法满足"后续加工/测量/与设计模型对比"的原有用途。因此最终帧采用统一
+水密来源：由最终真值模型整模型重建表面 → 按 Chunk 网格切分 → 每块独立简化（边界固定）
+→ 简化块网格同时用于显示页与 STL 导出。
+
+### 目标
+
+1. 仿真成功结束后（后台线程，不阻塞 GUI）完成一次块内简化：
+   - 由最终真值模型整模型重建水密表面（ZMap / Tri-Dexel 各用已有整模型重建）；
+   - 按显示 Chunk 网格（同一 origin / chunkSize / 2.5D 或 3D 键）用三角形质心切分成
+     `map<ChunkCoord, ChunkMesh>` 基础块网格；
+   - 每个 Chunk 独立用 CGAL 简化：**所有块边界边/顶点固定不动**，只简化块内部；
+   - 输出简化后的 `ChunkMesh` 集合（显示用）与合并后的 STL 网格（导出用），二者几何完全一致。
+2. 显示：简化完成后用简化块重建最终页集合替换视口最终画面（仍走现有分页显示，
+   `ChunkCoord → pageOfChunk → mergeChunkList` 机制不变）；中间回放帧保持原网格，
+   最终步被再次显示时使用简化块。
+3. 导出：导出 STL 直接合并缓存的简化块网格（**不做全局简化/全局重网格**）；
+   边界固定保证合并后与基础真值网格同拓扑（基础水密则导出水密）。
+4. 边界固定可验证：每个 Chunk 输出后的边界顶点集合（数量+坐标）与输入基础块完全一致，
+   块边界边不消失、不移动。
+5. CGAL 关闭（`CAMX_WITH_CGAL=OFF`）时：不做块内简化，返回明确错误；
+   显示保持现有原网格，导出行为与现有 stub 一致。
+
+### 非目标
+
+- 不在逐段动画运行中简化（运行中仍用原 Chunk 重建/显示路径）。
+- 不做全局网格焊接/全局简化/全局重网格作为 GUI 导出路径（整模型重建只用于生成最终水密
+  基础表面并按 Chunk 切分，不对整模型做简化）。
+- 不修改 Tri-Dexel / ZMap 材料真值、Doe 布尔、扫掠、单 Chunk 重建数学。
+- 不实现"导出不同时间快照"（当前只导出最终简化结果；后续可另立需求）。
+- 不改变毛坯直显 tile 的显示/重建逻辑（最终帧整体改用统一整模型切分后的简化块）。
+- 不修复 ZMap 尖锐台阶重建器的开放边界缺陷（见 §7 已知限制）；基础网格不水密时
+  块内简化任务失败并保持原显示。
+
+### 约束
+
+- Sim 层（`Sim/Export/`）保持 Qt-free / OCCT-free；CGAL 仍集中在单一编译单元
+  （遵循 `CAMX_WITH_CGAL` / `CGAL_DISABLE_GMP` 既有 CMake 配置）。
+- 边界固定：块边界边标记为 constrained edge，且边界顶点位置由 placement 固定
+  （`Constrained_placement` / 自定义 placement 返回原边界顶点位置）；不允许折叠边界顶点
+  到其它位置、不允许删除边界顶点或边界边。
+- 简化容限沿用：`toleranceMm<=0` 时 `clamp(0.02 * 有效采样步长, 0.001, 0.02)` mm；
+  有效采样步长取最终模型真实网格步长（Tri-Dexel 三向 du/dv 最大值；ZMap dx/dy 最大值）。
+- 特征约束：块内部边二面角 > `featureAngleDeg`（默认 30°）标记为 constrained，保护加工
+  直棱/台阶/曲面交界；平面区域由 QEM 零误差折叠自然合并。
+- 容差/数值余量：`slack = max(1e-5, 8*FLT_EPSILON*maxAbsCoord)`。
+- 确定性：同一输入/参数得到一致的分块三角形集合（排序后比较）。
+
+## 2. 方案比较（已在对话中确认选择）
+
+### 方案 1（已选）：最终真值整模型切块 → 块内固定边界简化 → 显示/导出共用
+
+如上。优点：显示=导出；边界固定且基础真值水密 → 合并水密；无全局简化；可并行按块处理。
+代价：最终帧未切削区域不再是 2 三角形的毛坯直显 tile，而是统一整模型切分后的简化块；
+最终帧需一次后台简化；沿用现有整模型重建的已知开放边限制。
+
+### 方案 2（未选）：直接对现有最终显示 Chunk 网格做块内简化
+
+改动小、保留毛坯直显 tile，但现有"直显 tile + 重建 Chunk"边界 T 型接点仍在，
+导出 STL 不水密，无法满足原有测量/对比目标。
+
+### 排除
+
+- 全局简化整模型后再导出（用户明确否定；显示仍是原网格，导出与显示不一致）。
+- 逐段动画实时块内简化（用户明确只在仿真结束后做一次；避免运行期性能预算问题）。
+
+## 3. 数据流
+
+```
+仿真 worker 成功且非暂停收尾（所有场景同一模式）
+  · 已有最终真值模型：ZMapModel& model 或 TriDexelModel model
+  · 整模型重建水密基础表面：
+      ZMap    → reconstructZMapExportMesh(model)   (buildZMapSurfaceMesh)
+      TriDexel→ reconstructTriDexelExportMesh(model) (DexelSurfaceReconstructor 全模型)
+  · 记录本次显示 Chunk 网格参数：origin、chunkSize、2.5D/3D 键类型、有效采样步长
+  · postChunkSimplifyJob(generation, baseMesh, chunkLayout, effectiveStep)
+  · 仍照旧 postSimulationFrame(原最终页) + postFinished(...)
+
+GUI 线程收到任务
+  · 校验 generation；cancel/清空旧任务与缓存
+  · 后台线程运行 simplifyChunksLocal(baseMesh, params, cancel)：
+      1) 基础水密/流形预检（复用 weldExportMesh/健康校验；不通过 → ok=false，显示不变）
+      2) 整模型表面按三角形质心切分到 ChunkCoord（与显示网格同 origin/chunkSize；ZMap z=0）
+      3) 每块独立 CGAL 简化和校验（块之间可并行；边界顶点/边固定）
+      4) 输出 map<ChunkCoord, ChunkMesh> + 合并 TriMesh（导出用）+ 报告
+  · queued 回 GUI，generation 通过后：
+      - 缓存 simplifiedChunks / exportMesh / report
+      - 用 simplifiedChunks 构建最终页集合 → viewport 整体替换最终页（fit=false）
+      - 状态/气泡提示“网格已简化 N→M 三角形（块内，K 块）”
+      - 若有待写导出路径 → 写同一份 exportMesh 的二进制 STL
+
+导出（用户点击「导出毛坯 STL…」）
+  · 无缓存且未完成 → 与现状相同错误提示（或正在简化则挂起待写）
+  · 直接 writeBinaryStl(exportMesh)（不做任何全局简化/重网格）
+```
+
+## 4. 模块与接口
+
+### 4.1 新增文件（Sim 层，Qt-free）
+
+| 文件 | 内容 |
+|---|---|
+| `src/Sim/Export/chunk_simplify.h` | 块内简化公开接口/参数/报告/结果 |
+| `src/Sim/Export/chunk_simplify_cgal.cpp` | **唯一**新包含 CGAL 的 TU：逐块 QEM/校验/输出（可复用 `mesh_simplify_cgal.cpp` 内的健康检查/偏差采样思路，或把公共 helper 拆为非公开头） |
+| `src/Sim/Export/chunk_simplify_stub.cpp` | `CAMX_WITH_CGAL=OFF` 时返回明确错误 |
+| `src/Sim/Export/chunk_simplify_common.cpp`（可选） | 不依赖 CGAL：整模型按质心切分为基础 Chunk、`ChunkMesh` 输出/合并，便于单测 |
+
+旧全局导出路径：保留 `simplifyMeshForExport` / `writeBinaryStl` 作为库工具与现有测试资产；
+`SimulationController` 的 GUI 显示/导出路径改为只调用新的 `simplifyChunksLocal` + `writeBinaryStl`
+（不再调用全局 `simplifyMeshForExport`）。是否后续删除旧全局入口不在本次范围。
+
+### 4.2 公开接口（`Sim/Export/chunk_simplify.h`）
+
+```cpp
+namespace camx::sim {
+
+struct ChunkSimplifyParams {
+    double toleranceMm = 0.0;          // <=0 自动：clamp(autoToleranceRatio*dexelStepMm, 0.001, 0.02)
+    double autoToleranceRatio = 0.02;
+    double dexelStepMm = 0.0;          // 有效采样步长
+    double featureAngleDeg = 30.0;     // 块内特征棱约束二面角
+    double weldEpsilonMm = 0.0;        // 0=自动（同阶段 1 容差公式）
+    Vec3 chunkOrigin{0.0, 0.0, 0.0};   // 与显示 Chunk 网格一致的 origin
+    double chunkSize = 10.0;           // 显示 Chunk 网格尺寸
+    Aabb layoutBounds{};               // 显示网格覆盖的毛坯包围盒（分块索引范围/边界钳制用）
+    bool twoPointFiveAxis = false;     // ZMap: 按 XY 质心分块、key.z=0；TriDexel: XYZ 三维
+    std::size_t workerThreads = 0;     // 0=自动（受后台任务上限约束）
+};
+
+struct ChunkSimplifyReport {
+    bool ok = false;
+    bool cancelled = false;
+    std::string error;
+    std::string warning;
+    std::size_t chunkCount = 0;
+    std::size_t simplifiedChunks = 0;
+    std::size_t fallbackChunks = 0;    // 单块失败回退为原始基础块的数量
+    std::size_t retriedChunks = 0;     // 发生过 ε 减半重试的块数
+    std::size_t inputTriangles = 0;
+    std::size_t outputTriangles = 0;
+    double toleranceUsedMm = 0.0;
+    double maxDeviationOutToInMm = 0.0;
+    double maxDeviationInToOutMm = 0.0;
+    double elapsedMs = 0.0;
+};
+
+struct ChunkSimplifyResult {
+    std::map<ChunkCoord, ChunkMesh> chunks; // 简化后（或失败回退）的显示块
+    TriMesh exportMesh;                     // 同一批 chunks 直接合并（无全局简化/重焊）
+    ChunkSimplifyReport report;
+};
+
+// 同步、线程安全、无全局状态；baseMesh 必须为闭合流形（水密）表面；
+// cancel 在块间与每块 QEM 停止谓词中检查。
+ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
+                                        const ChunkSimplifyParams& params,
+                                        const std::atomic<bool>* cancel = nullptr);
+
+} // namespace camx::sim
+```
+
+错误/回退规则：
+
+- 整模型基础表面不闭合/非流形/空：`ok=false`，`error` 复用现有中文诊断
+  （优先“输入网格不闭合：N 条开放边”等）；GUI 保持原显示，导出报该真实原因。
+- `CAMX_WITH_CGAL=OFF`：stub 仍先执行阶段 A 的焊接/预检并填充基础统计；
+  基础网格预检失败时优先返回真实预检错误（与全局 stub 规则一致），否则返回
+  `ok=false, error="CGAL 未启用（CAMX_WITH_CGAL=OFF）"`。
+- 单块简化/校验失败：该块在使用前先按与全局管线相同的规则重试（最多 3 次尝试：
+  ε、ε/2、ε/4，`retriedChunks` 统计有重试的块）；三次均失败则回退为未简化的基础切分块
+  （几何不变、边界仍一致），`fallbackChunks++`，warning 记录；整体仍 `ok=true`
+  （其他块照常简化）。
+- `cancel` 置位：立即中止，`cancelled=true, ok=false`，无结果；GUI 丢弃。
+
+## 5. 块内简化算法（`simplifyChunksLocal`）
+
+### 阶段 A：基础表面校验
+
+对 `fullTruthMesh` 用现有 `weldExportMesh`/健康检查逻辑确认闭合、流形、无退化面、
+每个连通分量外向（复用已修复的逐分量校验）；失败直接返回错误。记录 `maxAbsCoord`。
+
+### 阶段 B：按 Chunk 切分
+
+- 遍历基础表面三角形，按质心 `cen = (a+b+c)/3` 计算 ChunkCoord：
+  - `idx(v, axis) = floor((v - origin_axis) / chunkSize - 1e-9)`，再钳制到
+    `[0, ceil((layoutBounds.max_axis - origin_axis) / chunkSize) - 1]`（与显示网格 tile 一样，
+    恰好落在毛坯最大边界平面上的三角形归入最后一个 Chunk，避免多出越界的第 N 块）；
+  - `twoPointFiveAxis == true`（ZMap）：x/y 按上式取整，`z = 0`；
+  - 否则（TriDexel）：x/y/z 同公式三维取整并钳制。
+- 同一 Chunk 收集三角形（保留原始顶点坐标 double→切分阶段内部用 double；输出 `ChunkMesh`
+  时转 float，与现有显示一致）。三角形恰属一个 Chunk（质心规则）；相邻 Chunk 共享边界顶点
+  坐标来自全局同一顶点 → 边界坐标逐位一致。
+- 输出排序：ChunkCoord 升序；每块三角形按原 FullMesh 三角形顺序（确定性）。
+- **跨块连接处理**：每个三角形只属于一个 Chunk；某个 Chunk 的三角形与邻块三角形相连的
+  公共边/公共顶点，在本块局部网格里必然是边界边/边界顶点（邻块没有同块三角形来共享它），
+  因此天然被 §5 C 的"边界边 constrained + 边界顶点固定"冻结；被多个块共享的顶点在每个
+  所属块中都因邻接跨块边界边而是边界顶点。即使某个三角形几何上跨过 Chunk 平面伸入邻块
+  AABB，规则不变。块内孤岛/多连通片同理各自冻结边界、只简化内部。输出后的边界校验
+  （边界顶点集合与边界边集合不变）兜底，违反则整块回退。
+
+### 阶段 C：逐块 CGAL 简化（每块独立）
+
+对每个非空基础块：
+
+1. **转 Surface_mesh**：按位置焊接（块内顶点已是共享的；仍做位置合并容差兜底），
+   生成 open `Surface_mesh`；保持原绕向（不从零重新定向开放面片）；校验：
+   - 无 >2 面的非流形边、无非流形顶点（`PMP::non_manifold_vertices`）、无退化面；
+   - 若块本身拓扑异常：该块回退（`fallbackChunks++`）。
+2. **边界固定**：
+   - 所有 border edge（`is_border(halfedge)`）标记为 constrained edge；
+   - 收集 border vertex 集合；placement 确保 border vertex 位置永远不变（见下）；
+   - 边界边不参与折叠（CGAL constrained edges 不入优先队列且不会消失）。
+3. **特征约束边**：块内部边按相邻两面法线夹角 > `params.featureAngleDeg` 标记 constrained；
+   退化法线边也标记 constrained。
+4. **QEM 折叠**（每块最多 3 次尝试：失败时 ε 减半重试，同全局管线）：
+   - 代价/位置：`GarlandHeckbert_plane_policies<SurfaceMesh, Kernel>`；
+   - 位置包装：`Constrained_placement` + 自定义保证：若待折叠边任一端点是 border vertex，
+     则新位置固定为该 border vertex 原坐标（不允许边界顶点移动；若两端都是 border vertex
+     且非 constrained 边，按 CGAL 规则跳过保证边界不被合并）；
+   - 过滤：`Bounded_normal_change_filter` + `Polyhedral_envelope_filter(eps)`，
+     `eps = toleranceUsedMm`；开放块同样建立该块三角面的 ε 包络，拒绝包络外的折叠；
+   - 停止谓词：`cancel` 置位即停；否则一直折叠到无可接受边/队列耗尽（ε 内最大化简化）；
+   - 如开放网格上 GH/包络策略的 CGAL 支持存在问题，实现者可在不改变边界固定/误差门限的
+     前提下替换为等价 QEM 代价策略（需在报告/文档记录）。
+5. **块级校验**（通过才采用简化结果，否则回退原始基础块）：
+   - 拓扑：无退化面、无非流形边/顶点、连通分量数不变（或至少无异常拓扑）；
+   - **边界固定**：对比输入基础块的边界顶点位置集合与输出边界顶点位置集合：
+     数量相同且每个坐标在 1e-9 mm（或 float 输出前 double 比较）内一一匹配；
+     边界边集合（按坐标规范化）保持不变；输出不得出现新的边界顶点；
+   - 偏差：采样块输入/输出网格（顶点+重心+边中点）用 AABB 距离计算
+     out-to-in 与 in-to-out 最大值，均需 ≤ `toleranceUsedMm + slack`；
+   - 自交可选检查（块小，`PMP::does_self_intersect` 或跳过，见 §7 性能）。
+6. **输出 `ChunkMesh`**：每个简化三角形输出 flat-shaded 顶点（3 个 `MeshVertex`，
+   位置=double 转 float，法线=面法线 double→float；同一 (位置量化,法线量化) 可复用顶点索引，
+   与 `ChunkMeshBuilder` 风格一致）；`bounds`、版本字段沿用基础块/当前版本占位；
+   输出三角形绕向保持原绕向。`exportMesh` 由所有输出 `ChunkMesh` 直接按
+   `mergeExportChunks` 拼接（不重新焊接、不重新简化）。
+7. **并行**：使用 `std::thread`/TaskPool 按块并行（`workerThreads` 上限默认不超过
+   硬件线程数-1 且 ≤8），每块独立 CGAL 对象；取消标志原子共享；结果按 ChunkCoord 汇总
+   保证顺序确定性。
+
+### 阶段 D：结果
+
+`report.outputTriangles = Σ 简化块三角形数`；`inputTriangles = 基础表面三角形数`；
+计算整模型偏差上界（取各块最大值）与耗时；返回 `chunks`、`exportMesh`、`report`。
+
+## 6. GUI 集成（`SimulationController` / QML）
+
+1. **抓取**：所有 worker 成功非暂停出口（S 批量/动画、TriDexelDemo、3Axis/BallHole/FlatCircle/
+   SquareRing/TriangleRing/Combined 的 ZMap 分支、NC 的 `exportMesh`）把最终真值整模型表面
+   作为 `baseMesh` 提交；同时携带 `ChunkSimplifyParams` 基础字段：
+   - `chunkOrigin`、`chunkSize` 与对应显示 `ChunkManager` 网格一致（非 NC 默认
+     `{0,0,0}` / 10.0；NC 用其 `stockAabb.min` / `job.chunkSize=20.0`，ZMap 2.5D）；
+   - `layoutBounds` 为显示网格对应的毛坯包围盒（ZMap `model.bounds()`；TriDexel
+     `triDexelModelAabb(model)` / NC 的 `stockAabb`）；
+   - `twoPointFiveAxis`：ZMap 路径 true；TriDexel 路径 false；
+   - `dexelStepMm = effectiveSamplingStepMm(model)`（NC 用 `r.effectiveDexelStep`）。
+   - **NC 布局来源**：在 `NcMillingSummary` 增加 `Vec3 exportChunkOrigin`、`double exportChunkSize`、
+     `Aabb exportLayoutBounds`、`bool exportTwoPointFiveAxis`，由 `runNcMillingJob` 在创建
+     ChunkManager/最终模型的位置直接填入实际显示网格参数（ZMap 分支与 TriDexel 分支各自
+     填写），控制器只读取 summary，不自行推导 origin；允许修改
+     `src/Sim/Demo/nc_milling_demo.*`。
+2. **后台任务**：复用现有 `m_exportThread`/`m_exportCancel` 生命周期（改名或扩展为
+   `m_chunkJobThread` 均可）；`simplifyChunksLocal(...)`；generation 校验、reset/新仿真取消并 join。
+3. **显示更新**：成功回 GUI 后缓存 `m_simplifiedChunks`、`m_simplifyReport`、`m_exportMesh`；
+   用与 `buildPageBatch` 相同的分组（`pageOfChunk` + `mergeChunkList`）从 `m_simplifiedChunks`
+   构造整页集合（replaceAll=true, fit=false），经视口 `simulationSetPages(m_stockBoundsGui, pages, false)`
+   替换最终显示。
+   - "最终帧"判定：时间轴最后一个帧（Chunks 模式对应 `segmentStep == m_totalSteps` 的最后一帧；
+     Pages 模式 NC 最后一个 `PageScrubFrame`），即仿真结束用户看到的那一帧。
+   - 简化完成时若当前显示的就是最终帧（无论实时帧还是 `m_seeking` 状态 seek/播放到最终帧），
+     立即替换视口为简化页并记录"最终帧已应用简化"；若当前在其他帧则不打断，只缓存。
+   - 之后用户 seek/播放到最终帧时（`applyScrubFrame`、`applyPageScrubFrame`、
+     `applyTimelineFrame` 的最终帧分支）使用 `m_simplifiedChunks` 而非原始块；
+     若最终帧已应用简化但 `seek()` 因 `target == m_scrubAppliedStep` 早退，不得跳过简化页；
+     中间帧仍用原网格。
+   - 重置/新仿真清空缓存与"已应用"标志。
+4. **导出**：`exportStockStl` 直接 `writeBinaryStl(*m_exportMesh)`（同一份简化分块合并网格，
+   无全局简化）；失败原因透传真实错误（输入网格不闭合等）；简化中挂起待写路径保持不变。
+5. **状态/提示**：简化完成状态含块数/前后三角形数，例如
+   `"网格简化完成（块内 K 块）：N→M 三角形"`；成功气泡“网格已简化（导出用）…”；
+   失败/取消按现状（背景失败不冒充导出失败；用户点导出时展示真实原因）。
+6. `CAMX_WITH_CGAL=OFF`：任务失败返回“CGAL 未启用”，显示保持现有最终页（不替换），导出报错。
+
+## 7. 已知限制与风险
+
+- **整模型开放边**：ZMap 球头刀类场景（球头竖直下孔 96、3轴双刀 16、3轴综合 112 条开放边）
+  的整模型重建本身不闭合，阶段 A 预检会拒绝整个块内简化任务：显示保持现有网格，
+  导出返回“输入网格不闭合：N 条开放边”。平底刀类 ZMap（FlatCircle/SquareRing/TriangleRing/
+  NC 直槽）与 Tri-Dexel 全模型（已测球头下孔闭合）可正常走块内简化。
+- **最终帧来源变化**：未切削区域最终帧不再用毛坯直显 2-三角形 tile，而走统一整模型
+  切块+简化；边界固定会保留每块边界一圈顶点，平面块面数高于直显 tile，但远低于原始网格。
+  中间动画帧不受影响。
+- **开放块上的 CGAL 行为**：GH policy / PolyhedralEnvelope / ConstrainedPlacement 对开放
+  三角网格的兼容性需在 Task 首步用小块单测验证；若不支持按 §5 C.4 替换等价策略。
+- **性能**：每块独立建包络与 QEM；块数多时并行降低总时延，但需基准记录 1.0/0.5 mm 步长
+  下块数、简化前后三角形数、耗时；后台线程运行，不阻塞 GUI。
+- **块边界较密**：所有块边界顶点固定会保留块边界处原始网格密度（例如 10 mm chunk 在
+  0.5 mm 步长下边界约 20 点/边）；这是无裂缝的代价，后续如需更稀边界需相邻块共享
+  polyline 简化协议（不在本次范围）。
+
+## 8. 测试与验收
+
+单元测试（`tests/sim/test_chunk_simplify.cpp` 或扩展现有测试，轻量断言）：
+
+1. **切分与边界一致性**：规则平面网格按 chunkSize 切分 → 每块边界顶点坐标与相邻块一致；
+   整模型合并回原网格拓扑（三角形总数=输入，边界顶点匹配）；ZMap 2.5D 键 z=0 与 TriDexel 3D 键。
+2. **块内简化平面**：构造含单个 Chunk 的平面细分网格（如 20×20 网格、边界固定）→
+   `outputTriangles < inputTriangles`（显著下降）、输出边界顶点集合与输入完全一致、
+   无退化/非流形、平面零偏差/体积/面积保持不变（面积误差 ≤1e-9）。
+3. **块内简化曲面**：单块曲面网格（球面/圆柱小块）→ 三角形数下降、边界顶点不变、
+   双程偏差 ≤ ε+slack。
+4. **多块水密**：FlatCircle 最终真值表面（平底刀 ZMap，多块）→ 每块边界固定校验通过；
+   合并 `exportMesh` 经 `weldExportMesh` 检查水密（open=0、nm=0）；显示块合并三角形集合
+   与 `exportMesh` 完全一致；`outputTriangles < inputTriangles`。
+5. **Tri-Dexel 整模型**：球头下孔 Tri-Dexel 最终模型 → 块内简化成功、边界固定、合并水密。
+6. **失败回退与取消**：注入一个拓扑异常块（或取消标志）→ 异常块保留原始块且
+   `fallbackChunks==1`；cancel 时 `cancelled=true, ok=false` 且无输出。
+7. **基础不闭合拒绝**：ZMap 3AxisTwoLines / BallHole 真值网格 → `ok=false`，error 含
+   “不闭合”与开放边数量，输出为空（显示不变契约）。
+8. **CGAL OFF**：stub 返回明确错误；显示/导出不崩溃。
+9. **控制器/手动**：仿真完成后最终显示确实变为简化网格（线框可见面数减少/三角形数状态）；
+   导出 STL 与显示几何一致（同一份简化块合并）；中间帧 seek 不受影响；重置/新仿真丢弃旧任务；
+   简化进行中点导出挂起并完成后写出。
+
+验收标准：上述单测通过；全量既有 ctest 60/60 通过（旧全局 API 测试若保留需继续通过）；
+CGAL ON/OFF 构建通过；手动验证 FlatCircle 最终帧显示简化且导出成功（STL 水密可导入），
+状态/气泡显示块数/前后面数。
+
+## 9. 留给实现者的空间
+
+- `chunk_simplify_*` 内部文件拆分（common/cgal）与与旧 `mesh_simplify_cgal.cpp` 的 helper
+  复用方式（可提取非公开 helper 头放到 `Sim/Export/detail/`）。
+- 并行实现用 `TaskPool` 或局部 `std::thread` 池（需保证错误收集/取消/确定性）。
+- 开放网格上 GH policies 不兼容时的等价 QEM 代价策略选择（记录在报告/实现注释）。
+- 最终帧显示更新的视口调用细节（直接 `simulationSetPages` 与 scrub 最终步分支）与页面缓存
+  失效策略；QML 状态/气泡文案细节。
+- 性能基准参数（chunk 数、线程数）与是否复用 `exportToleranceMm` 控制容限。
+
+## 10. 2026-12-21 后续需求变更（当前实现）
+
+用户进一步明确：只简化密集区域，已最简区域（如毛坯直显的两个三角形正方形）保持原样；
+需要块内局部判定；显示是最终帧自动计算并显示，显示与导出解耦（导出后续可继续优化）。
+
+当前实现（取代 §3–§6 的整模型统一切块路径用于显示/导出的 GUI 路径）：
+- 新增 `simplifyDisplayChunksLocal(displayChunks, params, cancel)`：以仿真结束时现有显示
+  `map<ChunkCoord, ChunkMesh>` 为基础（不重建整模型），逐三角形判定密集：
+  最长边 `< denseEdgeThresholdMm`（默认 `0.25 * chunkSize`，可配置）判为密集；
+- 同一 Chunk 内局部处理：只允许折叠两侧面均为密集三角形的内部边；稀疏三角形边、密集/稀疏
+  交界边、Chunk 边界边、特征棱全部 constrained；稀疏三角形与边界校验保持（输出稀疏三角形集合
+  必须保留）；无密集三角形的 Chunk 原样返回（`unchangedChunks`）；
+- 密集区域仍用 CGAL 块内 QEM（GH policies + ConstrainedPlacement + BoundedNormalChange +
+  PolyhedralEnvelope、ε 减半重试、失败回退原 Chunk），并行处理；
+- 控制器 worker 在成功出口把最终 `visible` Chunk 网格（非 NC；NC 经
+  `NcMillingSummary::displayChunks`）移交给后台任务；完成后替换最终帧显示页；导出复用同一份
+  合并结果（`exportMesh = mergeExportChunks(chunks)`），后续导出水密/接缝优化独立进行。
+- 测试：`displayMixed`（同块稀疏 2 三角形 + 密集网格 130→32、稀疏原样保留）、
+  `displayGuiFlatCircle`（GUI 分块快照 7684→2534，16 密集块简化、44 稀疏块原样、fallback 0）。

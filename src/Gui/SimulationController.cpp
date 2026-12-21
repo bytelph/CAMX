@@ -808,21 +808,25 @@ void SimulationController::setExportToleranceMm(qreal mm)
 }
 
 void SimulationController::postChunkSimplify(
-    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> baseMesh,
+    std::uint64_t generation,
+    std::shared_ptr<const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>>
+        chunks,
     camx::sim::ChunkSimplifyParams params)
 {
-    if (!baseMesh || baseMesh->triangles.empty()) return;
+    if (!chunks || chunks->empty()) return;
     QMetaObject::invokeMethod(
         this,
-        [this, generation, baseMesh = std::move(baseMesh), params] {
+        [this, generation, chunks = std::move(chunks), params] {
             if (generation != m_generation.load()) return;
-            startChunkJob(generation, baseMesh, params);
+            startChunkJob(generation, chunks, params);
         },
         Qt::QueuedConnection);
 }
 
 void SimulationController::startChunkJob(
-    std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> baseMesh,
+    std::uint64_t generation,
+    std::shared_ptr<const std::map<camx::sim::ChunkCoord, camx::sim::ChunkMesh>>
+        chunks,
     camx::sim::ChunkSimplifyParams params)
 {
     cancelChunkJob();
@@ -834,10 +838,10 @@ void SimulationController::startChunkJob(
 
     params.toleranceMm = m_exportToleranceMm;
     m_exportCancel.store(false);
-    m_exportThread = std::thread([this, generation, baseMesh = std::move(baseMesh),
+    m_exportThread = std::thread([this, generation, chunks = std::move(chunks),
                                   params]() {
-        camx::sim::ChunkSimplifyResult res =
-            camx::sim::simplifyChunksLocal(*baseMesh, params, &m_exportCancel);
+        camx::sim::ChunkSimplifyResult res = camx::sim::simplifyDisplayChunksLocal(
+            *chunks, params, &m_exportCancel);
         QMetaObject::invokeMethod(
             this,
             [this, generation, res = std::move(res)]() mutable {
@@ -1755,7 +1759,8 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             postProgress(generation, kSegments, kSegments);
             postChunkSimplify(
                 generation,
-                std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
+                std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                    std::move(visible)),
                 makeChunkParamsForModel(effectiveSamplingStepMm(model),
                                         triDexelModelAabb(model), false));
             postFinished(generation, true,
@@ -1866,7 +1871,8 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model),
                                     triDexelModelAabb(model), false));
         postFinished(generation, true,
@@ -2029,7 +2035,8 @@ void SimulationController::runWorkerTriDexelDemo(std::uint64_t generation,
         }
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model),
                                     triDexelModelAabb(model), false));
         postFinished(generation, true,
@@ -2249,7 +2256,8 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
                                     true));
         postFinished(generation, true,
@@ -2421,7 +2429,8 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
                                     true));
         postFinished(generation, true,
@@ -2598,7 +2607,8 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
                                     true));
         postFinished(generation, true,
@@ -2783,7 +2793,8 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
                                     true));
         postFinished(generation, true,
@@ -2967,7 +2978,8 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
                                     true));
         postFinished(generation, true,
@@ -3214,7 +3226,8 @@ void SimulationController::runWorkerCombined(std::uint64_t generation, double de
 
         postChunkSimplify(
             generation,
-            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
             makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
                                     true));
         postFinished(generation, true,
@@ -3270,7 +3283,8 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         job.dataModel = modelKind;
         job.retainStock = false;
         job.retainFinalMesh = false;
-        job.buildExportMesh = true;
+        job.buildExportMesh = false;
+        job.buildDisplayChunks = true;
 
         auto lastProgress = std::chrono::steady_clock::now();
         // NC 预览：刀具位姿只随预览帧一起提交；首次收到模板+起始位姿时单独原子提交，
@@ -3409,7 +3423,9 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
                 r.effectiveDexelStep > 0.0 ? r.effectiveDexelStep : dexelStep;
             postChunkSimplify(
                 generation,
-                std::make_shared<const TriMesh>(std::move(r.exportMesh)), cp);
+                std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                    std::move(r.displayChunks)),
+                cp);
         }
         postFinished(generation, true, summary, false);
     } catch (const std::exception& e) {

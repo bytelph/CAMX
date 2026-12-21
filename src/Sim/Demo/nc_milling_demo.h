@@ -66,6 +66,8 @@ struct NcMillingJob {
     bool retainFinalMesh = true;
     // 导出用：由最终真值模型整模型重建水密表面网格写入 summary.exportMesh。
     bool buildExportMesh = false;
+    // 显示用：保留最终显示 Chunk 网格供最终帧局部密集区域简化。
+    bool buildDisplayChunks = false;
 };
 
 struct NcMillingProgress {
@@ -115,6 +117,7 @@ struct NcMillingSummary {
     TriMesh toolMesh;
     TriMesh finalMesh;
     TriMesh exportMesh;          // buildExportMesh=true 时由真值整模型重建
+    std::map<ChunkCoord, ChunkMesh> displayChunks; // buildDisplayChunks=true 时有效
     ZMapModel stock;             // ZMap 模式且 retainStock=true 时有效
     TriDexelModel triDexelStock; // TriDexel 模式且 retainStock=true 时有效
 };

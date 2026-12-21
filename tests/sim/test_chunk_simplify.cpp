@@ -11,14 +11,18 @@
 #include "Sim/Common/task_pool.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Pipeline/batch_sweep_processor.h"
+#include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "Sim/ZMap/zmap_sweep.h"
 #include "test_runner.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -70,6 +74,79 @@ TriMesh makeOpenCubeSoup() {
     m.triangles.pop_back();
     m.vertices.resize(m.vertices.size() - 3u);
     return m;
+}
+
+void addFlatChunkTri(ChunkMesh& m, const Vec3& a, const Vec3& b, const Vec3& c) {
+    const Vec3 n = (b - a).cross(c - a).normalized();
+    const std::uint32_t base = static_cast<std::uint32_t>(m.vertices.size());
+    m.vertices.push_back({static_cast<float>(a.x), static_cast<float>(a.y),
+                          static_cast<float>(a.z), static_cast<float>(n.x),
+                          static_cast<float>(n.y), static_cast<float>(n.z)});
+    m.vertices.push_back({static_cast<float>(b.x), static_cast<float>(b.y),
+                          static_cast<float>(b.z), static_cast<float>(n.x),
+                          static_cast<float>(n.y), static_cast<float>(n.z)});
+    m.vertices.push_back({static_cast<float>(c.x), static_cast<float>(c.y),
+                          static_cast<float>(c.z), static_cast<float>(n.x),
+                          static_cast<float>(n.y), static_cast<float>(n.z)});
+    m.indices.push_back(base);
+    m.indices.push_back(base + 1u);
+    m.indices.push_back(base + 2u);
+}
+
+// 已最简的 2 三角形正方形（边长 size，z=0 平面）。
+ChunkMesh makeSparseSquareChunk(double size) {
+    ChunkMesh m;
+    const Vec3 a{0, 0, 0}, b{size, 0, 0}, c{size, size, 0}, d{0, size, 0};
+    addFlatChunkTri(m, a, b, c);
+    addFlatChunkTri(m, a, c, d);
+    m.bounds = Aabb{{0, 0, 0}, {size, size, 0}};
+    return m;
+}
+
+// 起点 (x0,y0)、n×n 单元、单元边长 cell 的密集平面网格（z=0）。
+ChunkMesh makeDenseGridChunk(double x0, double y0, int n, double cell) {
+    ChunkMesh m;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const double ax = x0 + i * cell, ay = y0 + j * cell;
+            const double bx = ax + cell, by = ay + cell;
+            addFlatChunkTri(m, Vec3{ax, ay, 0}, Vec3{bx, ay, 0}, Vec3{bx, by, 0});
+            addFlatChunkTri(m, Vec3{ax, ay, 0}, Vec3{bx, by, 0}, Vec3{ax, by, 0});
+        }
+    }
+    return m;
+}
+
+void appendChunkMesh(ChunkMesh& dst, const ChunkMesh& src) {
+    const std::uint32_t base = static_cast<std::uint32_t>(dst.vertices.size());
+    dst.vertices.insert(dst.vertices.end(), src.vertices.begin(), src.vertices.end());
+    for (std::uint32_t idx : src.indices) dst.indices.push_back(base + idx);
+}
+
+using QKey = std::array<long long, 3>;
+bool chunkHasTriangle(const ChunkMesh& m, const Vec3& a, const Vec3& b,
+                      const Vec3& c) {
+    auto key = [](const Vec3& p) {
+        return QKey{std::llround(p.x * 1e5), std::llround(p.y * 1e5),
+                    std::llround(p.z * 1e5)};
+    };
+    std::array<QKey, 3> want{key(a), key(b), key(c)};
+    std::sort(want.begin(), want.end());
+    const std::size_t vCount = m.vertices.size();
+    for (std::size_t k = 0; k + 2 < m.indices.size(); k += 3) {
+        if (m.indices[k] >= vCount || m.indices[k + 1] >= vCount ||
+            m.indices[k + 2] >= vCount)
+            continue;
+        std::array<QKey, 3> got;
+        for (int i = 0; i < 3; ++i) {
+            const MeshVertex& v = m.vertices[m.indices[k + i]];
+            got[i] = QKey{std::llround(v.px * 1e5), std::llround(v.py * 1e5),
+                          std::llround(v.pz * 1e5)};
+        }
+        std::sort(got.begin(), got.end());
+        if (got == want) return true;
+    }
+    return false;
 }
 
 // 闭合外向经纬球面（共享顶点，两极单顶点三角扇）。
@@ -488,6 +565,153 @@ int main() {
             CHECK(r.chunks.empty());
             CHECK(r.exportMesh.triangles.empty());
         }
+    }
+#endif
+
+    // ---- 12. 显示局部密集判定：稀疏 2 三角形块原样保留 ----
+    {
+        std::map<ChunkCoord, ChunkMesh> chunks;
+        chunks[ChunkCoord{0, 0, 0}] = makeSparseSquareChunk(10.0);
+        const ChunkSimplifyResult r =
+            simplifyDisplayChunksLocal(chunks, ChunkSimplifyParams{});
+#ifdef CAMX_HAS_CGAL
+        CHECK(r.report.ok);
+        CHECK(r.report.unchangedChunks == 1u);
+        CHECK(r.report.simplifiedChunks == 0u);
+        CHECK(r.report.inputTriangles == 2u);
+        CHECK(r.report.outputTriangles == 2u);
+        CHECK(chunkHasTriangle(r.chunks.at(ChunkCoord{0, 0, 0}), {0, 0, 0}, {10, 0, 0},
+                               {10, 10, 0}));
+        CHECK(chunkHasTriangle(r.chunks.at(ChunkCoord{0, 0, 0}), {0, 0, 0}, {10, 10, 0},
+                               {0, 10, 0}));
+#else
+        CHECK(!r.report.ok);
+        CHECK(r.report.error == "CGAL 未启用（CAMX_WITH_CGAL=OFF）");
+#endif
+    }
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 13. 同一 Chunk 内稀疏+密集局部判定：只简化密集区域，稀疏三角形保留 ----
+    {
+        ChunkMesh mixed = makeSparseSquareChunk(10.0);
+        appendChunkMesh(mixed, makeDenseGridChunk(12.0, 0.0, 8, 1.0)); // 128 三角形
+        std::map<ChunkCoord, ChunkMesh> chunks;
+        chunks[ChunkCoord{0, 0, 0}] = mixed;
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.toleranceMm = 0.01;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(chunks, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("displayMixed error: %s\n", r.report.error.c_str());
+        CHECK(r.report.unchangedChunks == 0u);
+        CHECK(r.report.simplifiedChunks == 1u);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.inputTriangles == 130u);
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.01 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.01 + 1e-5);
+        const ChunkMesh& out = r.chunks.at(ChunkCoord{0, 0, 0});
+        CHECK(chunkHasTriangle(out, {0, 0, 0}, {10, 0, 0}, {10, 10, 0}));
+        CHECK(chunkHasTriangle(out, {0, 0, 0}, {10, 10, 0}, {0, 10, 0}));
+        std::printf("displayMixed: %zu -> %zu tris (sparse 2 preserved)\n",
+                    r.report.inputTriangles, r.report.outputTriangles);
+
+        // 阈值调到 0.1mm：没有密集三角形 → 整块原样保留。
+        ChunkSimplifyParams pTiny = p;
+        pTiny.denseEdgeThresholdMm = 0.1;
+        const ChunkSimplifyResult rt = simplifyDisplayChunksLocal(chunks, pTiny);
+        CHECK(rt.report.ok);
+        CHECK(rt.report.unchangedChunks == 1u);
+        CHECK(rt.report.simplifiedChunks == 0u);
+        CHECK(rt.report.outputTriangles == 130u);
+    }
+
+    // ---- 14. 多 Chunk 混合：稀疏块保持不动，密集块简化，导出=合并结果 ----
+    {
+        std::map<ChunkCoord, ChunkMesh> chunks;
+        chunks[ChunkCoord{0, 0, 0}] = makeSparseSquareChunk(10.0);
+        chunks[ChunkCoord{1, 0, 0}] = makeDenseGridChunk(0.0, 0.0, 8, 1.0);
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.toleranceMm = 0.01;
+        p.workerThreads = 2;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(chunks, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.chunkCount == 2u);
+        CHECK(r.report.unchangedChunks == 1u);
+        CHECK(r.report.simplifiedChunks == 1u);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.chunks.size() == 2u);
+        CHECK(r.chunks.at(ChunkCoord{0, 0, 0}).indices.size() == 6u);
+        CHECK(r.chunks.at(ChunkCoord{1, 0, 0}).indices.size() / 3u < 128u);
+        const TriMesh merged = mergeExportChunks(r.chunks);
+        CHECK(merged.triangles.size() == r.exportMesh.triangles.size());
+        CHECK(r.report.outputTriangles == merged.triangles.size());
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+    }
+#endif
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 15. GUI 分块显示快照：稀疏毛坯直显块保留、密集切削块局部简化 ----
+    {
+        FlatCircleDemo demo = buildFlatCircleDemo(1.0, 24);
+        const Aabb stockAabb = demo.stock.bounds();
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockTileMeshes(
+            makeBoxStockMesh(stockAabb), stockAabb, 10.0);
+        ChunkManager chunks(ChunkManagerConfig{stockAabb.min, 10.0, 1},
+                            GeometryTolerance{});
+        ZMapSweepProcessor proc;
+        std::uint64_t sid = 0;
+        bool applied = true;
+        for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+            const ZMapSweepResult sr =
+                proc.process(demo.stock, demo.op.profile, demo.op.poses[i],
+                             demo.op.poses[i + 1], ++sid, &chunks);
+            if (sr.status != ZMapSweepStatus::Applied) applied = false;
+        }
+        CHECK(applied);
+        for (const ChunkRebuildRequest& req : chunks.consumeDirtyChunks()) {
+            const ChunkSnapshot snap = chunks.createSnapshot(demo.stock, req.coord);
+            ChunkMesh cm = chunks.rebuild(snap);
+            visible[req.coord] = std::move(cm);
+        }
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.dexelStepMm = 1.0;
+        p.workerThreads = 0;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(visible, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("displayGuiFlatCircle error: %s\n", r.report.error.c_str());
+        CHECK(r.report.chunkCount == visible.size());
+        CHECK(r.chunks.size() == visible.size());
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        CHECK(r.report.simplifiedChunks > 0u);
+        // 原始稀疏块（三角形数 <= 4 且所有边都大于阈值）必须原样保留。
+        std::size_t sparseChecked = 0;
+        for (const auto& kv : visible) {
+            const std::size_t tris = kv.second.indices.size() / 3u;
+            if (tris > 4u) continue;
+            ++sparseChecked;
+            const ChunkMesh& outMesh = r.chunks.at(kv.first);
+            CHECK(outMesh.indices.size() == kv.second.indices.size());
+            CHECK(outMesh.vertices.size() == kv.second.vertices.size());
+            if (!outMesh.vertices.empty() && !kv.second.vertices.empty()) {
+                CHECK_NEAR(outMesh.vertices[0].px, kv.second.vertices[0].px, 1e-6);
+                CHECK_NEAR(outMesh.vertices[0].py, kv.second.vertices[0].py, 1e-6);
+                CHECK_NEAR(outMesh.vertices[0].pz, kv.second.vertices[0].pz, 1e-6);
+            }
+        }
+        CHECK(sparseChecked > 0u);
+        CHECK(r.report.unchangedChunks >= sparseChecked);
+        const TriMesh merged = mergeExportChunks(r.chunks);
+        CHECK(merged.triangles.size() == r.exportMesh.triangles.size());
+        std::printf("displayGuiFlatCircle: %zu -> %zu tris, chunks=%zu simplified=%zu unchanged=%zu fallback=%zu\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.chunkCount, r.report.simplifiedChunks,
+                    r.report.unchangedChunks, r.report.fallbackChunks);
     }
 #endif
 

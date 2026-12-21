@@ -31,4 +31,29 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
     return result;
 }
 
+ChunkSimplifyResult simplifyDisplayChunksLocal(
+    const std::map<ChunkCoord, ChunkMesh>& displayChunks,
+    const ChunkSimplifyParams& params, const std::atomic<bool>* cancel) {
+    (void)params;
+    ChunkSimplifyResult result;
+    ChunkSimplifyReport& rep = result.report;
+    if (cancel && cancel->load()) {
+        rep.cancelled = true;
+        rep.error = "已取消";
+        return result;
+    }
+    if (displayChunks.empty()) {
+        rep.ok = false;
+        rep.error = "没有可导出的网格";
+        return result;
+    }
+    std::size_t tris = 0;
+    for (const auto& kv : displayChunks) tris += kv.second.indices.size() / 3u;
+    rep.inputTriangles = tris;
+    rep.chunkCount = displayChunks.size();
+    rep.ok = false;
+    rep.error = "CGAL 未启用（CAMX_WITH_CGAL=OFF）";
+    return result;
+}
+
 } // namespace camx::sim

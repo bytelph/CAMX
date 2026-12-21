@@ -35,6 +35,7 @@
 #include <exception>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -267,6 +268,40 @@ struct ChunkDeviation {
     double inToOut = 0.0;
 };
 
+using TriKey = std::array<Key3, 3>;
+TriKey triangleKey(const Point3& a, const Point3& b, const Point3& c) {
+    TriKey k{pointKey(a), pointKey(b), pointKey(c)};
+    std::sort(k.begin(), k.end());
+    return k;
+}
+
+double maxEdgeLength(const Point3& a, const Point3& b, const Point3& c) {
+    const double ab2 = CGAL::to_double((b - a).squared_length());
+    const double bc2 = CGAL::to_double((c - b).squared_length());
+    const double ca2 = CGAL::to_double((a - c).squared_length());
+    const double m2 = std::max({ab2, bc2, ca2});
+    return m2 > 0.0 ? std::sqrt(m2) : 0.0;
+}
+
+bool sparseTrianglesPreserved(const SurfaceMesh& sm,
+                              const std::vector<TriKey>& sparseKeys) {
+    if (sparseKeys.empty()) return true;
+    std::map<TriKey, int> outCounts;
+    for (auto f : sm.faces()) {
+        const auto h = sm.halfedge(f);
+        const Point3& a = sm.point(sm.target(h));
+        const Point3& b = sm.point(sm.target(sm.next(h)));
+        const Point3& c = sm.point(sm.target(sm.next(sm.next(h))));
+        ++outCounts[triangleKey(a, b, c)];
+    }
+    for (const TriKey& k : sparseKeys) {
+        const auto it = outCounts.find(k);
+        if (it == outCounts.end() || it->second <= 0) return false;
+        --it->second;
+    }
+    return true;
+}
+
 ChunkDeviation measureChunkDeviation(const std::vector<Tri3>& baseTris,
                                      const std::vector<Tri3>& outTris) {
     ChunkDeviation d;
@@ -296,15 +331,31 @@ struct ChunkStopPredicate {
 };
 
 // 单块简化尝试：构造 ecm、折叠并校验；成功时输出 work 与偏差。
+// denseOnly=true 时只折叠两侧均为"密集"（最长边 < denseThreshold）三角形的内部边，
+// 其余边（稀疏三角形边、密集/稀疏交界边、边界、特征棱）全部约束固定。
 bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                         const SurfaceMesh& baseSmesh, const BoundarySig& baseSig,
                         const std::vector<Tri3>& baseTris, double eps,
                         double featureAngleDeg, const std::atomic<bool>* cancel,
-                        SurfaceMesh& workOut, ChunkDeviation& devOut,
-                        std::string& why, bool& cancelled) {
+                        bool denseOnly, double denseThreshold,
+                        const std::vector<TriKey>& sparseKeys, SurfaceMesh& workOut,
+                        ChunkDeviation& devOut, std::string& why, bool& cancelled) {
+    (void)base;
     cancelled = false;
     SurfaceMesh work = baseSmesh;
     try {
+        auto densePair = work.add_property_map<FaceDesc, bool>("f:chunk_dense", true);
+        auto denseMap = densePair.first;
+        if (denseOnly) {
+            for (auto f : work.faces()) {
+                const auto h = work.halfedge(f);
+                const Point3& a = work.point(work.target(h));
+                const Point3& b = work.point(work.target(work.next(h)));
+                const Point3& c = work.point(work.target(work.next(work.next(h))));
+                const double len = maxEdgeLength(a, b, c);
+                denseMap[f] = len > 1e-12 && len < denseThreshold;
+            }
+        }
         auto ecmPair =
             work.add_property_map<EdgeDesc, bool>("e:chunk_constrained", false);
         auto ecm = ecmPair.first;
@@ -314,6 +365,8 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
             const FaceDesc f2 = work.face(work.opposite(h));
             bool constrained = false;
             if (f1 == SurfaceMesh::null_face() || f2 == SurfaceMesh::null_face()) {
+                constrained = true;
+            } else if (denseOnly && !(denseMap[f1] && denseMap[f2])) {
                 constrained = true;
             } else {
                 const Kernel::Vector_3 n1 = faceNormal(work, f1);
@@ -361,6 +414,10 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
     const BoundarySig outSig = boundarySignature(work);
     if (!(outSig == baseSig)) {
         why = "块边界顶点/边发生变化";
+        return false;
+    }
+    if (denseOnly && !sparseTrianglesPreserved(work, sparseKeys)) {
+        why = "已最简区域三角形被修改";
         return false;
     }
     const std::vector<Tri3> outTris = surfaceTriangles(work);
@@ -485,9 +542,9 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
             ChunkDeviation dev;
             std::string attemptWhy;
             bool cancelled = false;
-            const bool ok = simplifyOneAttempt(base, baseSmesh, baseSig, baseTris, eps,
-                                               params.featureAngleDeg, cancel, work, dev,
-                                               attemptWhy, cancelled);
+            const bool ok = simplifyOneAttempt(
+                base, baseSmesh, baseSig, baseTris, eps, params.featureAngleDeg,
+                cancel, false, 0.0, {}, work, dev, attemptWhy, cancelled);
             if (cancelled) {
                 out.cancelled = true;
                 return out;
@@ -591,6 +648,246 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
         }
     }
 
+    result.exportMesh = mergeExportChunks(result.chunks);
+    rep.elapsedMs = msSince(tStart);
+    rep.ok = true;
+    return result;
+}
+
+ChunkSimplifyResult simplifyDisplayChunksLocal(
+    const std::map<ChunkCoord, ChunkMesh>& displayChunks,
+    const ChunkSimplifyParams& params, const std::atomic<bool>* cancel) {
+    ChunkSimplifyResult result;
+    ChunkSimplifyReport& rep = result.report;
+    const Clock::time_point tStart = Clock::now();
+    if (cancel && cancel->load()) {
+        rep.cancelled = true;
+        rep.error = "已取消";
+        return result;
+    }
+    if (displayChunks.empty()) {
+        rep.ok = false;
+        rep.error = "没有可导出的网格";
+        return result;
+    }
+    const double tol =
+        params.toleranceMm > 0.0
+            ? params.toleranceMm
+            : std::clamp(params.autoToleranceRatio * params.dexelStepMm, 0.001, 0.02);
+    rep.toleranceUsedMm = tol;
+    const double chunkSize = params.chunkSize > 0.0 ? params.chunkSize : 10.0;
+    const double denseThreshold = params.denseEdgeThresholdMm > 0.0
+                                      ? params.denseEdgeThresholdMm
+                                      : 0.25 * chunkSize;
+    double maxAbsCoord = 0.0;
+    std::size_t inputTris = 0;
+    for (const auto& kv : displayChunks) {
+        inputTris += kv.second.indices.size() / 3u;
+        for (const MeshVertex& v : kv.second.vertices) {
+            if (!std::isfinite(v.px) || !std::isfinite(v.py) || !std::isfinite(v.pz))
+                continue;
+            maxAbsCoord = std::max({maxAbsCoord, std::fabs(static_cast<double>(v.px)),
+                                    std::fabs(static_cast<double>(v.py)),
+                                    std::fabs(static_cast<double>(v.pz))});
+        }
+    }
+    rep.inputTriangles = inputTris;
+    rep.chunkCount = displayChunks.size();
+    const double slack =
+        std::max(1e-5, 8.0 * std::numeric_limits<float>::epsilon() * maxAbsCoord);
+
+    struct DisplayOutcome {
+        ChunkCoord coord;
+        ChunkMesh mesh;
+        std::size_t triangles = 0;
+        bool simplified = false;
+        bool fallback = false;
+        bool unchanged = false;
+        bool retried = false;
+        bool cancelled = false;
+        double devOut = 0.0;
+        double devIn = 0.0;
+        std::string warning;
+    };
+    std::vector<ChunkCoord> keys;
+    std::vector<const ChunkMesh*> inputs;
+    keys.reserve(displayChunks.size());
+    inputs.reserve(displayChunks.size());
+    for (const auto& kv : displayChunks) {
+        keys.push_back(kv.first);
+        inputs.push_back(&kv.second);
+    }
+    const std::size_t n = keys.size();
+
+    auto processChunk = [&](std::size_t idx) -> DisplayOutcome {
+        DisplayOutcome out;
+        out.coord = keys[idx];
+        const ChunkMesh& orig = *inputs[idx];
+        const std::size_t origTris = orig.indices.size() / 3u;
+        auto keepOriginal = [&]() {
+            out.mesh = orig;
+            out.triangles = origTris;
+        };
+        auto fallback = [&](const std::string& reason) {
+            out.fallback = true;
+            out.warning = "块(" + std::to_string(out.coord.x) + "," +
+                          std::to_string(out.coord.y) + "," +
+                          std::to_string(out.coord.z) + ")回退: " + reason;
+            keepOriginal();
+        };
+        if (cancel && cancel->load()) {
+            out.cancelled = true;
+            return out;
+        }
+        chunk_detail::PartitionedChunk base =
+            chunk_detail::weldChunkMesh(orig, params.weldEpsilonMm);
+        if (base.triangles.empty()) {
+            out.unchanged = true;
+            keepOriginal();
+            return out;
+        }
+        bool hasDense = false;
+        std::vector<TriKey> sparseKeys;
+        for (const auto& t : base.triangles) {
+            const Vec3& a = base.positions[t[0]];
+            const Vec3& b = base.positions[t[1]];
+            const Vec3& c = base.positions[t[2]];
+            const Point3 pa{a.x, a.y, a.z};
+            const Point3 pb{b.x, b.y, b.z};
+            const Point3 pc{c.x, c.y, c.z};
+            const double len = maxEdgeLength(pa, pb, pc);
+            if (len > 1e-12 && len < denseThreshold) {
+                hasDense = true;
+            } else {
+                sparseKeys.push_back(triangleKey(pa, pb, pc));
+            }
+        }
+        if (!hasDense) {
+            out.unchanged = true;
+            keepOriginal();
+            return out;
+        }
+        std::sort(sparseKeys.begin(), sparseKeys.end());
+
+        SurfaceMesh baseSmesh;
+        std::string why;
+        if (!buildOpenSurfaceMesh(base, baseSmesh, &why)) {
+            fallback(why);
+            return out;
+        }
+        const BoundarySig baseSig = boundarySignature(baseSmesh);
+        const std::vector<Tri3> baseTris = baseTriangles(base);
+        bool accepted = false;
+        SurfaceMesh acceptedMesh;
+        ChunkDeviation acceptedDev;
+        bool chunkRetried = false;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (cancel && cancel->load()) {
+                out.cancelled = true;
+                return out;
+            }
+            const double eps = tol / static_cast<double>(1 << attempt);
+            SurfaceMesh work;
+            ChunkDeviation dev;
+            std::string attemptWhy;
+            bool cancelled = false;
+            const bool ok = simplifyOneAttempt(
+                base, baseSmesh, baseSig, baseTris, eps, params.featureAngleDeg,
+                cancel, true, denseThreshold, sparseKeys, work, dev, attemptWhy,
+                cancelled);
+            if (cancelled) {
+                out.cancelled = true;
+                return out;
+            }
+            if (ok && dev.outToIn <= tol + slack && dev.inToOut <= tol + slack) {
+                if (attempt > 0) chunkRetried = true;
+                accepted = true;
+                acceptedMesh = std::move(work);
+                acceptedDev = dev;
+                break;
+            }
+            why = ok ? "偏差超过容限" : attemptWhy;
+        }
+        if (!accepted) {
+            fallback(why);
+            return out;
+        }
+        std::vector<Vec3> outPos;
+        std::vector<std::array<std::uint32_t, 3>> outTris;
+        surfaceToGeometry(acceptedMesh, outPos, outTris);
+        ChunkMesh mesh = chunk_detail::makeFlatChunkMesh(outPos, outTris);
+        if (mesh.indices.empty()) {
+            fallback("简化后无有效三角形");
+            return out;
+        }
+        out.mesh = std::move(mesh);
+        out.triangles = out.mesh.indices.size() / 3u;
+        out.simplified = true;
+        out.retried = chunkRetried;
+        out.devOut = acceptedDev.outToIn;
+        out.devIn = acceptedDev.inToOut;
+        return out;
+    };
+
+    std::size_t nThreads = params.workerThreads;
+    if (nThreads == 0) {
+        const unsigned hc = std::thread::hardware_concurrency();
+        nThreads = static_cast<std::size_t>(
+            std::clamp<unsigned>(hc > 1 ? hc - 1 : 1u, 1u, 8u));
+    }
+    nThreads = std::clamp<std::size_t>(nThreads, 1u, n);
+    std::vector<DisplayOutcome> outcomes(n);
+    if (nThreads <= 1) {
+        for (std::size_t i = 0; i < n; ++i) outcomes[i] = processChunk(i);
+    } else {
+        std::atomic<std::size_t> next{0};
+        std::vector<std::thread> threads;
+        threads.reserve(nThreads);
+        for (std::size_t t = 0; t < nThreads; ++t) {
+            threads.emplace_back([&]() {
+                for (;;) {
+                    const std::size_t i = next.fetch_add(1);
+                    if (i >= n) break;
+                    outcomes[i] = processChunk(i);
+                }
+            });
+        }
+        for (std::thread& th : threads) th.join();
+    }
+    if (cancel && cancel->load()) {
+        rep.cancelled = true;
+        rep.error = "已取消";
+        rep.ok = false;
+        rep.elapsedMs = msSince(tStart);
+        return result;
+    }
+    for (const DisplayOutcome& out : outcomes) {
+        if (out.cancelled) {
+            rep.cancelled = true;
+            rep.error = "已取消";
+            rep.ok = false;
+            rep.elapsedMs = msSince(tStart);
+            return result;
+        }
+    }
+    for (DisplayOutcome& out : outcomes) {
+        result.chunks[out.coord] = std::move(out.mesh);
+        rep.outputTriangles += out.triangles;
+        if (out.unchanged) {
+            ++rep.unchangedChunks;
+        } else if (out.fallback) {
+            ++rep.fallbackChunks;
+            if (!rep.warning.empty()) rep.warning += "；";
+            rep.warning += out.warning;
+        } else if (out.simplified) {
+            ++rep.simplifiedChunks;
+            if (out.retried) ++rep.retriedChunks;
+            rep.maxDeviationOutToInMm =
+                std::max(rep.maxDeviationOutToInMm, out.devOut);
+            rep.maxDeviationInToOutMm =
+                std::max(rep.maxDeviationInToOutMm, out.devIn);
+        }
+    }
     result.exportMesh = mergeExportChunks(result.chunks);
     rep.elapsedMs = msSince(tStart);
     rep.ok = true;

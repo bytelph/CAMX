@@ -28,6 +28,9 @@ struct ChunkSimplifyParams {
     double featureAngleDeg = 30.0;
     // 焊接容限(mm)。0 = 自动（与全局导出阶段 1 相同公式）。
     double weldEpsilonMm = 0.0;
+    // 局部密集判定阈值(mm)：三角形最长边 < 该值判为密集；0 = 自动（0.25 * chunkSize）。
+    // 用于 simplifyDisplayChunksLocal；simplifyChunksLocal 忽略该字段（整块简化）。
+    double denseEdgeThresholdMm = 0.0;
     // 与显示 Chunk 网格一致的切分布局。
     Vec3 chunkOrigin{0.0, 0.0, 0.0};
     double chunkSize = 10.0;
@@ -47,6 +50,7 @@ struct ChunkSimplifyReport {
     std::size_t simplifiedChunks = 0;
     std::size_t fallbackChunks = 0;
     std::size_t retriedChunks = 0;
+    std::size_t unchangedChunks = 0; // 没有密集三角形而原样保留的 Chunk 数
     std::size_t inputTriangles = 0;
     std::size_t outputTriangles = 0;
     double toleranceUsedMm = 0.0;
@@ -68,5 +72,16 @@ struct ChunkSimplifyResult {
 ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
                                         const ChunkSimplifyParams& params,
                                         const std::atomic<bool>* cancel = nullptr);
+
+// 对最终显示 Chunk 网格做「局部密集区域」块内简化（不重建整模型、不改稀疏区域）：
+//   - 逐三角形判定密集：最长边 < denseEdgeThreshold（默认 0.25*chunkSize）；
+//   - 只折叠两侧面均为密集三角形的内部边；已最简三角形（含其边/顶点）、密集/稀疏
+//     交界边、Chunk 边界边、特征棱全部固定，稀疏三角形原样保留；
+//   - 没有密集三角形的 Chunk 原样返回（unchangedChunks++）；
+//   - chunks 输出与输入 Chunk 键集合一致；exportMesh = 合并 chunks（显示/导出一致）。
+ChunkSimplifyResult simplifyDisplayChunksLocal(
+    const std::map<ChunkCoord, ChunkMesh>& displayChunks,
+    const ChunkSimplifyParams& params,
+    const std::atomic<bool>* cancel = nullptr);
 
 } // namespace camx::sim
