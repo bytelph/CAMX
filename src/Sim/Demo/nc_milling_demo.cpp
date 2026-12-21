@@ -252,6 +252,10 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                 summary.message = "毛坯包围盒为空";
                 return summary;
             }
+            summary.exportChunkOrigin = stockAabb.min;
+            summary.exportChunkSize = job.chunkSize;
+            summary.exportLayoutBounds = stockAabb;
+            summary.exportTwoPointFiveAxis = false;
             ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1},
                                 GeometryTolerance{});
             std::map<ChunkCoord, ChunkMesh> visible =
@@ -474,6 +478,10 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             summary.message = "毛坯包围盒为空";
             return summary;
         }
+        summary.exportChunkOrigin = stockAabb.min;
+        summary.exportChunkSize = job.chunkSize;
+        summary.exportLayoutBounds = stockAabb;
+        summary.exportTwoPointFiveAxis = true;
         ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1},
                             GeometryTolerance{});
         // 未切削区域直接用毛坯 STL 直显（2.5D XY tile 键）。

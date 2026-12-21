@@ -165,6 +165,18 @@ int main() {
         CHECK(!r.finalMesh.triangles.empty());
         CHECK(r.finalMesh.triangles.size() > 0u); // 毛坯直显 + 切削网格
         CHECK_NEAR(r.effectiveDexelStep, 0.6, 1e-12);
+        CHECK_NEAR(r.exportChunkOrigin.x, 0.0, 1e-12);
+        CHECK_NEAR(r.exportChunkOrigin.y, 0.0, 1e-12);
+        CHECK_NEAR(r.exportChunkOrigin.z, 0.0, 1e-12);
+        CHECK_NEAR(r.exportChunkSize, 20.0, 1e-12);
+        CHECK(r.exportTwoPointFiveAxis);
+        const Aabb layout = r.stock.bounds();
+        CHECK_NEAR(r.exportLayoutBounds.min.x, layout.min.x, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.min.y, layout.min.y, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.min.z, layout.min.z, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.max.x, layout.max.x, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.max.y, layout.max.y, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.max.z, layout.max.z, 1e-9);
         {
             // NC 最终可见网格混合了毛坯 STL 直显 tile 与 ZMap 重建 tile，tile 边界存在
             // T 型接点（开放边）；按 spec 红线不猜补面，预检必须明确拒绝并给出数量。
@@ -283,6 +295,13 @@ int main() {
         CHECK(r.ok);
         CHECK(!r.cancelled);
         CHECK(pages >= 2); // 初始 + 最终
+        CHECK(!r.exportTwoPointFiveAxis);
+        CHECK_NEAR(r.exportChunkSize, 20.0, 1e-12);
+        const Aabb tLayout = triDexelModelAabb(r.triDexelStock);
+        CHECK_NEAR(r.exportLayoutBounds.min.x, tLayout.min.x, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.max.x, tLayout.max.x, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.max.y, tLayout.max.y, 1e-9);
+        CHECK_NEAR(r.exportLayoutBounds.max.z, tLayout.max.z, 1e-9);
         CHECK(r.processedBlocks == 4u);
         CHECK(r.appliedMoves == 3u);
         CHECK_NEAR(triTopZ(r.triDexelStock.zGrid, 50.0, 30.0), 18.0, 0.1);

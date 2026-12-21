@@ -92,6 +92,11 @@ struct NcMillingSummary {
     // 实际生效的采样步长（job.dexelStep 经 adaptGridToSmallTool 自适应后的值），
     // 供导出简化自动容限使用。
     double effectiveDexelStep = 0.0;
+    // 实际显示 Chunk 网格布局（导出块内简化按同一网格切块）。
+    Vec3 exportChunkOrigin{0.0, 0.0, 0.0};
+    double exportChunkSize = 20.0;
+    Aabb exportLayoutBounds{};
+    bool exportTwoPointFiveAxis = false;
     double stockBuildSeconds = 0.0;
     double simulationSeconds = 0.0;
     double rebuildSeconds = 0.0;
