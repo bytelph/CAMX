@@ -22,7 +22,6 @@
 #include <CGAL/Polygon_mesh_processing/manifoldness.h>
 #include <CGAL/Polygon_mesh_processing/polygon_soup_to_polygon_mesh.h>
 #include <CGAL/Polygon_mesh_processing/repair_polygon_soup.h>
-#include <CGAL/Polyhedral_envelope.h>
 
 #include <boost/graph/graph_traits.hpp>
 
@@ -37,7 +36,6 @@
 #include <iterator>
 #include <limits>
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -374,68 +372,6 @@ private:
     BaseCost base_;
 };
 
-using ChunkEnvelope = CGAL::Polyhedral_envelope<Kernel>;
-
-// 基于简化前的块网格建立固定体积包络；边界预简化与主简化都使用同一包络，
-// 避免在已变化/变薄的网格上重新构造包络。
-std::shared_ptr<ChunkEnvelope> buildChunkEnvelope(const SurfaceMesh& sm,
-                                                  double eps) {
-    using Vector3i = typename ChunkEnvelope::Vector3i;
-    const auto vim = get(boost::vertex_index, sm);
-    std::size_t maxVertexIndex = 0;
-    for (auto v : sm.vertices()) {
-        maxVertexIndex =
-            std::max(maxVertexIndex, static_cast<std::size_t>(get(vim, v)) + 1u);
-    }
-    std::vector<Point3> points(maxVertexIndex);
-    for (auto v : sm.vertices()) {
-        points[static_cast<std::size_t>(get(vim, v))] = sm.point(v);
-    }
-    std::vector<Vector3i> faces;
-    faces.reserve(sm.number_of_faces());
-    for (auto f : sm.faces()) {
-        const auto h = sm.halfedge(f);
-        faces.push_back(Vector3i{
-            static_cast<int>(get(vim, sm.source(h))),
-            static_cast<int>(get(vim, sm.target(h))),
-            static_cast<int>(get(vim, sm.target(sm.next(h))))});
-    }
-    return std::make_shared<ChunkEnvelope>(points, faces, eps);
-}
-
-template <typename GeomTraits, typename BaseFilter>
-class FixedEnvelopeFilter {
-public:
-    FixedEnvelopeFilter(std::shared_ptr<CGAL::Polyhedral_envelope<GeomTraits>> env,
-                        const BaseFilter& base)
-        : env_(std::move(env)), base_(base) {}
-
-    template <typename Profile>
-    std::optional<typename Profile::Point> operator()(
-        const Profile& profile,
-        std::optional<typename Profile::Point> op) const {
-        using Point = typename Profile::Point;
-        op = base_(profile, op);
-        if (!op) return op;
-        const auto& env = *env_;
-        if (!env(*op)) return std::nullopt;
-        const auto& link = profile.link();
-        auto v = link.back();
-        Point pv = get(profile.vertex_point_map(), v);
-        for (std::size_t i = 0; i < link.size(); ++i) {
-            auto w = link[i];
-            Point pw = get(profile.vertex_point_map(), w);
-            if (!env(*op, pv, pw)) return std::nullopt;
-            pv = pw;
-        }
-        return op;
-    }
-
-private:
-    std::shared_ptr<CGAL::Polyhedral_envelope<GeomTraits>> env_;
-    BaseFilter base_;
-};
-
 bool buildOpenSurfaceMesh(const chunk_detail::PartitionedChunk& base,
                           SurfaceMesh& sm, std::string* why) {
     std::vector<Point3> points;
@@ -732,8 +668,6 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
         ChunkStopPredicate stop;
         stop.cancel = cancel;
         if (denseOnly) {
-            const std::shared_ptr<ChunkEnvelope> fixedEnv =
-                buildChunkEnvelope(baseSmesh, eps);
             const std::set<Key3> protectedSet(protectedBoundaryKeys.begin(),
                                               protectedBoundaryKeys.end());
             // 第一遍：在内部仍是密集网格时先把边界直边共线点收缩掉。
@@ -745,14 +679,12 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                                        decltype(ecm)>
                     boundaryPlacement(ecm, basePlacement, protectedSet);
                 BoundaryOnlyCost<GH> boundaryCost(gh);
-                FixedEnvelopeFilter<Kernel, BaseFilter> filter(fixedEnv,
-                                                               BaseFilter());
                 SMS::edge_collapse(work, stop,
                                    CGAL::parameters::geom_traits(Kernel())
                                        .edge_is_constrained_map(ecm)
                                        .get_cost(boundaryCost)
                                        .get_placement(boundaryPlacement)
-                                       .filter(filter));
+                                       .filter(BaseFilter()));
             }
             {
                 std::string prepassWhy;
@@ -777,14 +709,12 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 GH gh(work);
                 SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
                     ecm, gh.get_placement());
-                FixedEnvelopeFilter<Kernel, BaseFilter> filter(fixedEnv,
-                                                               BaseFilter());
                 SMS::edge_collapse(work, stop,
                                    CGAL::parameters::geom_traits(Kernel())
                                        .edge_is_constrained_map(ecm)
                                        .get_cost(gh.get_cost())
                                        .get_placement(basePlacement)
-                                       .filter(filter));
+                                       .filter(BaseFilter()));
             }
         } else {
             GH gh(work);

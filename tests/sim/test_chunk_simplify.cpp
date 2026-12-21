@@ -840,10 +840,11 @@ int main() {
         CHECK(r.report.outputTriangles < 1600u); // 固定边界时约 2534
         const TriMesh merged = mergeExportChunks(r.chunks);
         CHECK(merged.triangles.size() == r.exportMesh.triangles.size());
-        std::printf("displayGuiFlatCircle: %zu -> %zu tris, chunks=%zu simplified=%zu unchanged=%zu fallback=%zu\n",
+        std::printf("displayGuiFlatCircle: %zu -> %zu tris, chunks=%zu simplified=%zu unchanged=%zu fallback=%zu ms=%.0f\n",
                     r.report.inputTriangles, r.report.outputTriangles,
                     r.report.chunkCount, r.report.simplifiedChunks,
-                    r.report.unchangedChunks, r.report.fallbackChunks);
+                    r.report.unchangedChunks, r.report.fallbackChunks,
+                    r.report.elapsedMs);
     }
 #endif
 
@@ -897,12 +898,12 @@ int main() {
             const ChunkMesh& outMesh = r.chunks.at(cornerChunks[k]);
             CHECK(outMesh.indices.size() / 3u < cornerInputTris[k]);
         }
-        std::printf("triDexelTriangle05: %zu -> %zu tris chunks=%zu simplified=%zu unchanged=%zu fallback=%zu retried=%zu dev=%.4g/%.4g\n",
+        std::printf("triDexelTriangle05: %zu -> %zu tris chunks=%zu simplified=%zu unchanged=%zu fallback=%zu retried=%zu dev=%.4g/%.4g ms=%.0f\n",
                     r.report.inputTriangles, r.report.outputTriangles,
                     r.report.chunkCount, r.report.simplifiedChunks,
                     r.report.unchangedChunks, r.report.fallbackChunks,
                     r.report.retriedChunks, r.report.maxDeviationOutToInMm,
-                    r.report.maxDeviationInToOutMm);
+                    r.report.maxDeviationInToOutMm, r.report.elapsedMs);
         if (!r.report.warning.empty())
             std::printf("triDexelTriangle05 warning: %s\n", r.report.warning.c_str());
     }
