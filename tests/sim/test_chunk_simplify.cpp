@@ -963,6 +963,45 @@ int main() {
                     r.report.elapsedMs);
     }
 
+    // ---- 15d. 非网格对齐大件：平顶面块简化诊断 ----
+    {
+        const Aabb box{{0.0, 0.0, 0.0}, {81.3, 81.3, 20.0}};
+        ZMapModel zm = makeBoxZMapStock(box, 1.0);
+        for (double& h : zm.height) h = 10.0;
+        ChunkManager chunks(ChunkManagerConfig{box.min, 20.0, 1}, GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> vis;
+        std::map<ChunkCoord, std::size_t> inT;
+        for (int x = 0; x <= 4; ++x) {
+            for (int y = 0; y <= 4; ++y) {
+                const ChunkCoord c{x, y, 0};
+                const ChunkSnapshot snap = chunks.createSnapshot(zm, c);
+                ChunkMesh cm = chunks.rebuild(snap);
+                inT[c] = cm.indices.size() / 3u;
+                vis[c] = std::move(cm);
+            }
+        }
+        ChunkSimplifyParams p;
+        p.chunkSize = 20.0;
+        p.dexelStepMm = 1.0;
+        p.layoutBounds = zm.bounds();
+        p.twoPointFiveAxis = true;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(vis, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.fallbackChunks == 0u);
+        // 网格与 Chunk 边界不对齐时也必须逐块裁剪为正方形：内部纯平面块仅剩
+        // 顶/底各 2 三角形（旧质心归属产生锯齿边界，234~304 三角形/块）。
+        for (int x : {1, 2, 3}) {
+            const ChunkCoord c{x, 2, 0};
+            CHECK(inT.at(c) > 1000u);
+            CHECK(r.chunks.at(c).indices.size() / 3u <= 8u);
+        }
+        CHECK(r.report.outputTriangles <= 300u); // 旧实现 2616
+        std::printf("unalignedFlat: %zu -> %zu fallback=%zu ms=%.0f\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.fallbackChunks, r.report.elapsedMs);
+    }
+
     // ---- 16. 纯平面密集块：直边共线边界点可移除，最简为 2 三角形 ----
     {
         std::map<ChunkCoord, ChunkMesh> chunks;
