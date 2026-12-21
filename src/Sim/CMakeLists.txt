@@ -4,6 +4,7 @@
 #          (GPU 后端在后续阶段以独立 .cpp 接入,内核本身仍 Qt-free)。
 add_library(camx_sim STATIC
     Common/sim_types.h
+    Common/simulation_mode.h
     Common/geometry_tolerance.h
     Common/dexel_axis.h
     Common/mat4.h
@@ -113,6 +114,17 @@ add_library(camx_sim STATIC
     Demo/three_axis_demo.cpp
     Demo/nc_milling_demo.h
     Demo/nc_milling_demo.cpp
+    ZMap/zmap_model.h
+    ZMap/zmap_model.cpp
+    ZMap/zmap_tool_envelope.h
+    ZMap/zmap_tool_envelope.cpp
+    ZMap/zmap_sweep.h
+    ZMap/zmap_sweep.cpp
+    ZMap/zmap_surface.h
+    ZMap/zmap_surface.cpp
+    Export/mesh_simplify.h
+    Export/mesh_simplify_common.cpp
+    Export/mesh_simplify_stub.cpp
 )
 
 # 遵循 src/ 根目录 include 约定:src/ 内部 #include "Sim/xxx.h"

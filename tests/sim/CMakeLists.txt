@@ -125,6 +125,14 @@ add_executable(test_sim_mesh_lod
 )
 target_link_libraries(test_sim_mesh_lod PRIVATE camx_sim)
 
+add_executable(test_sim_mesh_simplify
+    test_mesh_simplify.cpp
+)
+target_link_libraries(test_sim_mesh_simplify PRIVATE camx_sim)
+if(DEFINED CAMX_CGAL_ENABLED AND CAMX_CGAL_ENABLED)
+    target_compile_definitions(test_sim_mesh_simplify PRIVATE CAMX_HAS_CGAL=1)
+endif()
+
 add_executable(test_sim_view_camera
     test_view_camera.cpp
 )
@@ -225,6 +233,11 @@ add_executable(test_sim_sweep_batch
 )
 target_link_libraries(test_sim_sweep_batch PRIVATE camx_sim)
 
+add_executable(test_sim_zmap
+    test_zmap.cpp
+)
+target_link_libraries(test_sim_zmap PRIVATE camx_sim)
+
 add_executable(test_sim_three_axis_demo
     test_three_axis_demo.cpp
 )
@@ -249,6 +262,11 @@ add_executable(test_sim_triangle_ring_demo
     test_triangle_ring_demo.cpp
 )
 target_link_libraries(test_sim_triangle_ring_demo PRIVATE camx_sim)
+
+add_executable(test_sim_three_axis_combined_demo
+    test_three_axis_combined_demo.cpp
+)
+target_link_libraries(test_sim_three_axis_combined_demo PRIVATE camx_sim)
 
 add_executable(test_sim_nc_parser
     test_nc_parser.cpp
@@ -322,6 +340,7 @@ if(MSVC)
         test_sim_chunk_manager
         test_sim_chunk_renderer
         test_sim_mesh_lod
+        test_sim_mesh_simplify
         test_sim_view_camera
         test_sim_fbo_pool
         test_sim_sweep_async
@@ -341,11 +360,13 @@ if(MSVC)
         test_sim_swept_mesh_depth_sampler
         test_sim_swept_mesh_depth_sampler_parallel
         test_sim_sweep_batch
+        test_sim_zmap
         test_sim_three_axis_demo
         test_sim_ball_hole_demo
         test_sim_flat_circle_demo
         test_sim_square_ring_demo
         test_sim_triangle_ring_demo
+        test_sim_three_axis_combined_demo
         test_sim_nc_parser
         test_sim_stl_reader
         test_sim_mesh_stock
@@ -385,6 +406,7 @@ add_test(NAME sim.unified_boundary_reconstruction
 add_test(NAME sim.chunk_manager COMMAND test_sim_chunk_manager)
 add_test(NAME sim.chunk_renderer COMMAND test_sim_chunk_renderer)
 add_test(NAME sim.mesh_lod COMMAND test_sim_mesh_lod)
+add_test(NAME sim.mesh_simplify COMMAND test_sim_mesh_simplify)
 add_test(NAME sim.view_camera COMMAND test_sim_view_camera)
 add_test(NAME sim.chunk_page COMMAND test_sim_chunk_page)
 add_test(NAME sim.fbo_pool COMMAND test_sim_fbo_pool)
@@ -408,11 +430,13 @@ add_test(NAME sim.swept_mesh_depth_sampler COMMAND test_sim_swept_mesh_depth_sam
 add_test(NAME sim.swept_mesh_depth_sampler_parallel
          COMMAND test_sim_swept_mesh_depth_sampler_parallel)
 add_test(NAME sim.sweep_batch COMMAND test_sim_sweep_batch)
+add_test(NAME sim.zmap COMMAND test_sim_zmap)
 add_test(NAME sim.three_axis_demo COMMAND test_sim_three_axis_demo)
 add_test(NAME sim.ball_hole_demo COMMAND test_sim_ball_hole_demo)
 add_test(NAME sim.flat_circle_demo COMMAND test_sim_flat_circle_demo)
 add_test(NAME sim.square_ring_demo COMMAND test_sim_square_ring_demo)
 add_test(NAME sim.triangle_ring_demo COMMAND test_sim_triangle_ring_demo)
+add_test(NAME sim.three_axis_combined_demo COMMAND test_sim_three_axis_combined_demo)
 add_test(NAME sim.nc_parser COMMAND test_sim_nc_parser)
 add_test(NAME sim.stl_reader COMMAND test_sim_stl_reader)
 add_test(NAME sim.mesh_stock COMMAND test_sim_mesh_stock)
