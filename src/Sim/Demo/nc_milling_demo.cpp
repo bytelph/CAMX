@@ -6,6 +6,7 @@
 #include "Sim/Chunk/chunk_snapshot.h"
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Common/task_pool.h"
+#include "Sim/Export/export_mesh_capture.h"
 #include "Sim/NC/nc_program.h"
 #include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
@@ -453,6 +454,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             summary.finalChunks = visible.size();
             summary.processedBlocks = processed;
             if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
+            if (job.buildExportMesh) summary.exportMesh = reconstructTriDexelExportMesh(model);
             if (job.retainStock) summary.triDexelStock = std::move(model);
             summary.ok = true;
             return summary;
@@ -662,6 +664,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
 
         emitPreview({processed, totalBlocks, 100}, false);
         if (job.retainFinalMesh) summary.finalMesh = mergeVisible(visible);
+        if (job.buildExportMesh) summary.exportMesh = reconstructZMapExportMesh(model);
         if (job.retainStock) summary.stock = std::move(model);
 
         summary.simulationSeconds = simSeconds;

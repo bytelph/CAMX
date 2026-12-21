@@ -16,6 +16,14 @@ namespace camx::sim {
 
 TriMesh mergeExportChunks(const std::map<ChunkCoord, ChunkMesh>& visible);
 
+// 由最终仿真真值模型重建完整导出网格（不经过 Chunk 显示拼接）：
+//   - ZMap：整模型高度场表面（含水密外边界）；
+//   - TriDexel：全模型三向统一边界重建。
+// Chunk 分块显示网格（直显毛坯 tile + 重建 tile）在块边界存在 T 型接点，不能直接作为
+// 水密导出输入，因此导出路径必须从真值整模型重建。
+TriMesh reconstructZMapExportMesh(const ZMapModel& model);
+TriMesh reconstructTriDexelExportMesh(const TriDexelModel& model);
+
 double effectiveSamplingStepMm(const TriDexelModel& model);
 
 double effectiveSamplingStepMm(const ZMapModel& model);

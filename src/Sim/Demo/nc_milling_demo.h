@@ -64,6 +64,8 @@ struct NcMillingJob {
     // 测试/调试用:保留最终模型 / 最终网格。GUI 均设为 false 以省内存。
     bool retainStock = false;
     bool retainFinalMesh = true;
+    // 导出用：由最终真值模型整模型重建水密表面网格写入 summary.exportMesh。
+    bool buildExportMesh = false;
 };
 
 struct NcMillingProgress {
@@ -107,6 +109,7 @@ struct NcMillingSummary {
 
     TriMesh toolMesh;
     TriMesh finalMesh;
+    TriMesh exportMesh;          // buildExportMesh=true 时由真值整模型重建
     ZMapModel stock;             // ZMap 模式且 retainStock=true 时有效
     TriDexelModel triDexelStock; // TriDexel 模式且 retainStock=true 时有效
 };

@@ -417,6 +417,7 @@ private:
     bool m_exportJobRunning = false;
     bool m_exportResultReady = false;
     QString m_exportStatus;
+    QString m_exportFailureReason;
     double m_exportToleranceMm = 0.0;
     QString m_pendingExportPath;
     std::shared_ptr<const camx::sim::TriMesh> m_simplifiedMesh;

@@ -835,6 +835,7 @@ void SimulationController::onSimplifyFinished(std::uint64_t generation,
         // "网格简化失败"前缀（不触发导出失败气泡）。
         const bool userRequestedExport = !m_pendingExportPath.isEmpty();
         m_pendingExportPath.clear();
+        m_exportFailureReason = reason;
         m_exportStatus = (userRequestedExport ? QStringLiteral("导出失败：")
                                               : QStringLiteral("网格简化失败：")) +
                          reason;
@@ -842,6 +843,7 @@ void SimulationController::onSimplifyFinished(std::uint64_t generation,
         emit exportStatusChanged();
         return;
     }
+    m_exportFailureReason.clear();
     m_simplifiedMesh =
         std::make_shared<const camx::sim::TriMesh>(std::move(result.mesh));
     m_simplifyReport = result.report;
@@ -876,6 +878,7 @@ void SimulationController::clearExportResult()
     m_exportResultReady = false;
     m_exportJobRunning = false;
     m_pendingExportPath.clear();
+    m_exportFailureReason.clear();
     m_exportStatus.clear();
     emit exportReadyChanged();
     emit exportBusyChanged();
@@ -918,6 +921,11 @@ void SimulationController::exportStockStl(const QUrl& url)
         emit exportStatusChanged();
         return;
     }
+    if (m_running) {
+        m_exportStatus = QStringLiteral("导出失败：仿真尚未完成");
+        emit exportStatusChanged();
+        return;
+    }
     if (m_exportJobRunning) {
         m_pendingExportPath = local;
         m_exportStatus = QStringLiteral("正在简化网格…");
@@ -925,7 +933,9 @@ void SimulationController::exportStockStl(const QUrl& url)
         return;
     }
     if (!m_exportResultReady || !m_simplifiedMesh) {
-        m_exportStatus = QStringLiteral("导出失败：当前没有可导出的仿真结果");
+        m_exportStatus = m_exportFailureReason.isEmpty()
+                             ? QStringLiteral("导出失败：当前没有可导出的仿真结果")
+                             : QStringLiteral("导出失败：") + m_exportFailureReason;
         emit exportStatusChanged();
         return;
     }
@@ -1666,7 +1676,7 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
             postProgress(generation, kSegments, kSegments);
             postExportMesh(
                 generation,
-                std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+                std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
                 effectiveSamplingStepMm(model));
             postFinished(generation, true,
                          QStringLiteral("S 件仿真完成（批量）：%1 段，最终版本 v%2")
@@ -1775,7 +1785,8 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("S 件仿真完成：%1 段，最终版本 v%2")
@@ -1936,7 +1947,8 @@ void SimulationController::runWorkerTriDexelDemo(std::uint64_t generation,
                 postSweptVolume(generation, cfg.sweptMesh, cfg.sweptSteps);
         }
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructTriDexelExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("%1完成：%2 段，最终版本 v%3")
@@ -2154,7 +2166,8 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("3 轴双刀仿真完成：平底刀/球头刀各 1 条直线槽，"
@@ -2324,7 +2337,8 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("球头刀竖直下刀完成：x=20、y=20 固定，刀尖 z 18→14，"
@@ -2499,7 +2513,8 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("三轴铣圆完成：Φ6 平底刀，圆心 (50,30)、半径 15、"
@@ -2682,7 +2697,8 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("三轴铣方完成：Φ6 平底刀，正方形边长 30、"
@@ -2864,7 +2880,8 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("三轴铣三角完成：Φ6 平底刀，等边三角形边长 30、"
@@ -3109,7 +3126,8 @@ void SimulationController::runWorkerCombined(std::uint64_t generation, double de
         }
 
         postExportMesh(
-            generation, std::make_shared<const TriMesh>(mergeExportChunks(visible)),
+            generation,
+            std::make_shared<const TriMesh>(reconstructZMapExportMesh(model)),
             effectiveSamplingStepMm(model));
         postFinished(generation, true,
                      QStringLiteral("三轴综合测试完成：同一毛坯上两层圆环/方环/三角环/"
@@ -3163,7 +3181,8 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         job.batchPerPreview = true;
         job.dataModel = modelKind;
         job.retainStock = false;
-        job.retainFinalMesh = true;
+        job.retainFinalMesh = false;
+        job.buildExportMesh = true;
 
         auto lastProgress = std::chrono::steady_clock::now();
         // NC 预览：刀具位姿只随预览帧一起提交；首次收到模板+起始位姿时单独原子提交，
@@ -3294,7 +3313,7 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
             summary += QStringLiteral("；") + QString::fromStdString(r.message);
         postExportMesh(
             generation,
-            std::make_shared<const TriMesh>(std::move(r.finalMesh)),
+            std::make_shared<const TriMesh>(std::move(r.exportMesh)),
             r.effectiveDexelStep > 0.0 ? r.effectiveDexelStep : dexelStep);
         postFinished(generation, true, summary, false);
     } catch (const std::exception& e) {

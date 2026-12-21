@@ -839,16 +839,11 @@ int main() {
     }
 
 #ifdef CAMX_HAS_CGAL
-    // ---- 25. Tri-Dexel 快照路径端到端（毛坯直显 Chunk + 脏 Chunk 重建） ----
+    // ---- 25. Tri-Dexel 导出路径：由最终真值模型整模型重建（不经 Chunk 分块） ----
     {
         using namespace camx::sim;
         TriDexelModel model =
             makeSolidStock(RectangularStockSpec{40.0, 40.0, 20.0}, 1.0);
-        const Aabb stockAabb = triDexelModelAabb(model);
-        std::map<ChunkCoord, ChunkMesh> visible = buildStockChunkMeshes(
-            makeBoxStockMesh(stockAabb), Vec3{0.0, 0.0, 0.0}, 10.0);
-        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, 10.0, 1},
-                            GeometryTolerance{});
         BallHoleDemo demo = buildBallHoleDemo(1.0, 12);
         BatchOperation op;
         op.profile = demo.op.profile;
@@ -860,29 +855,130 @@ int main() {
         bo.useGpu = false;
         TaskPool pool(2, 16);
         BatchSweepProcessor batch(GeometryTolerance{}, bo);
-        const BatchSweepResult br = batch.apply(model, {op}, pool, &chunks);
+        const BatchSweepResult br = batch.apply(model, {op}, pool, nullptr);
         CHECK(br.ok);
-        for (const ChunkRebuildRequest& req : chunks.consumeDirtyChunks()) {
-            const ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
-            ChunkMesh cm = chunks.rebuild(snap);
-            visible[req.coord] = std::move(cm);
-        }
-        const TriMesh raw = mergeExportChunks(visible);
+        const TriMesh raw = reconstructTriDexelExportMesh(model);
         const MeshWeldResult w = weldExportMesh(raw, MeshSimplifyParams{});
-        std::printf("sceneTriDexelBallHole: raw tris=%zu weld ok=%d open=%zu nm=%zu err=%s\n",
+        std::printf("exportTriDexelBallHole: raw tris=%zu weld ok=%d open=%zu nm=%zu err=%s\n",
                     raw.triangles.size(), static_cast<int>(w.ok), w.openEdges,
                     w.nonManifoldEdges, w.error.c_str());
-        // Tri-Dexel 显示网格同样存在块边界/直显毛坯衔接的开放边；按 spec 红线不猜补面，
-        // 预检必须明确拒绝（已知限制，见 ledger Ruling）。
-        CHECK(!w.ok);
-        CHECK(w.openEdges > 0u);
-        CHECK(w.error.find("不闭合") != std::string::npos);
+        CHECK(w.ok);
+        CHECK(w.openEdges == 0u);
         MeshSimplifyParams p;
         p.dexelStepMm = 1.0;
         const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
-        CHECK(!r.report.ok);
-        CHECK(r.report.inputOpenEdges > 0u);
-        CHECK(r.report.error.find("不闭合") != std::string::npos);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("exportTriDexelBallHole simplify error: %s\n",
+                        r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.simplifiedTriangles < r.report.inputTriangles);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.02 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.02 + 1e-5);
+    }
+#endif
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 26. ZMap 导出路径：GUI 分块显示网格不水密 → 必须由真值整模型重建 ----
+    {
+        FlatCircleDemo demo = buildFlatCircleDemo(1.0, 24);
+        const Aabb stockAabb = demo.stock.bounds();
+        std::map<ChunkCoord, ChunkMesh> visible = buildStockTileMeshes(
+            makeBoxStockMesh(stockAabb), stockAabb, 10.0);
+        ChunkManager chunks(ChunkManagerConfig{stockAabb.min, 10.0, 1},
+                            GeometryTolerance{});
+        ZMapSweepProcessor proc;
+        std::uint64_t sid = 0;
+        bool applied = true;
+        for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+            const ZMapSweepResult sr =
+                proc.process(demo.stock, demo.op.profile, demo.op.poses[i],
+                             demo.op.poses[i + 1], ++sid, &chunks);
+            if (sr.status != ZMapSweepStatus::Applied) applied = false;
+        }
+        CHECK(applied);
+        for (const ChunkRebuildRequest& req : chunks.consumeDirtyChunks()) {
+            const ChunkSnapshot snap = chunks.createSnapshot(demo.stock, req.coord);
+            ChunkMesh cm = chunks.rebuild(snap);
+            visible[req.coord] = std::move(cm);
+        }
+        // 显示分块拼接存在 T 型接点（开放边），不能直接导出。
+        const TriMesh chunked = mergeExportChunks(visible);
+        const MeshWeldResult wc = weldExportMesh(chunked, MeshSimplifyParams{});
+        CHECK(!wc.ok);
+        CHECK(wc.openEdges > 0u);
+        // 导出必须从最终 ZMap 真值整模型重建，闭合且可简化。
+        const TriMesh raw = reconstructZMapExportMesh(demo.stock);
+        const MeshWeldResult w = weldExportMesh(raw, MeshSimplifyParams{});
+        std::printf("exportZMapFlatCircle: raw tris=%zu weld ok=%d open=%zu err=%s\n",
+                    raw.triangles.size(), static_cast<int>(w.ok), w.openEdges,
+                    w.error.c_str());
+        CHECK(w.ok);
+        MeshSimplifyParams p;
+        p.dexelStepMm = 1.0;
+        const MeshSimplifyResult r = simplifyMeshForExport(raw, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("exportZMapFlatCircle simplify error: %s\n",
+                        r.report.error.c_str());
+        CHECK(r.report.closed && r.report.manifold && r.report.outward);
+        CHECK(r.report.simplifiedTriangles * 2u <= r.report.inputTriangles);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.02 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.02 + 1e-5);
+    }
+#endif
+
+#ifdef CAMX_HAS_CGAL
+    // ---- 27. 其余 ZMap 演示的整模型导出网格闭合性诊断 ----
+    {
+        auto sweep = [](ZMapModel& stock, ZMapSweepProcessor& proc,
+                        const DemoOperation& op, std::uint64_t& sid) {
+            for (std::size_t i = 0; i + 1 < op.poses.size(); ++i)
+                proc.process(stock, op.profile, op.poses[i], op.poses[i + 1], ++sid);
+        };
+        auto report = [](const char* name, const ZMapModel& stock, bool expectClosed) {
+            const TriMesh raw = reconstructZMapExportMesh(stock);
+            const MeshWeldResult w = weldExportMesh(raw, MeshSimplifyParams{});
+            std::printf("%s: tris=%zu weld ok=%d open=%zu nm=%zu err=%s\n", name,
+                        raw.triangles.size(), static_cast<int>(w.ok), w.openEdges,
+                        w.nonManifoldEdges, w.error.c_str());
+            CHECK(w.ok == expectClosed);
+            if (!expectClosed) CHECK(w.openEdges > 0u);
+        };
+        {
+            ThreeAxisTwoLineDemo d = buildThreeAxisTwoLineDemo(1.0, 10);
+            ZMapSweepProcessor p;
+            std::uint64_t sid = 0;
+            sweep(d.stock, p, d.flatOp, sid);
+            sweep(d.stock, p, d.ballOp, sid);
+            report("zmap3AxisTwoLines", d.stock, false);
+        }
+        {
+            SquareRingDemo d = buildSquareRingDemo(1.0, 12);
+            ZMapSweepProcessor p;
+            std::uint64_t sid = 0;
+            sweep(d.stock, p, d.op, sid);
+            report("zmapSquareRing", d.stock, true);
+        }
+        {
+            TriangleRingDemo d = buildTriangleRingDemo(1.0, 12);
+            ZMapSweepProcessor p;
+            std::uint64_t sid = 0;
+            sweep(d.stock, p, d.op, sid);
+            report("zmapTriangleRing", d.stock, true);
+        }
+        {
+            ThreeAxisCombinedDemo d = buildThreeAxisCombinedDemo(1.0);
+            ZMapSweepProcessor p;
+            std::uint64_t sid = 0;
+            sweep(d.stock, p, d.circleOp, sid);
+            sweep(d.stock, p, d.squareOp, sid);
+            sweep(d.stock, p, d.triangleOp, sid);
+            sweep(d.stock, p, d.flatLineOp, sid);
+            sweep(d.stock, p, d.ballLineOp, sid);
+            sweep(d.stock, p, d.ballHoleOp, sid);
+            report("zmapCombined", d.stock, false);
+        }
     }
 #endif
 

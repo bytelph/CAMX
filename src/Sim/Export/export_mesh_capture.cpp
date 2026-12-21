@@ -1,5 +1,8 @@
 #include "Sim/Export/export_mesh_capture.h"
 
+#include "Sim/Surface/dexel_surface_reconstructor.h"
+#include "Sim/ZMap/zmap_surface.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +33,19 @@ TriMesh mergeExportChunks(const std::map<ChunkCoord, ChunkMesh>& visible) {
                                      base + cm.indices[k + 2]});
         }
     }
+    return out;
+}
+
+TriMesh reconstructZMapExportMesh(const ZMapModel& model) {
+    return buildZMapSurfaceMesh(model);
+}
+
+TriMesh reconstructTriDexelExportMesh(const TriDexelModel& model) {
+    DexelSurfaceReconstructor rec(GeometryTolerance{}, SurfaceReconstructionConfig{});
+    const ReconstructionResult r = rec.reconstruct(model);
+    TriMesh out;
+    out.vertices = r.mesh.positions;
+    out.triangles = r.mesh.triangles;
     return out;
 }
 

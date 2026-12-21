@@ -428,6 +428,12 @@ ApplicationWindow {
                 toastLayer.push("error", "导出失败", s.replace("导出失败：", ""))
             else if (s.indexOf("已导出：") === 0)
                 toastLayer.push("success", "导出成功", s.replace("已导出：", ""))
+            else if (s.indexOf("网格简化完成：") === 0)
+                toastLayer.push("success", "网格已简化（导出用）",
+                                s.replace("网格简化完成：", ""))
+            else if (s.indexOf("网格简化失败：") === 0)
+                toastLayer.push("error", "网格简化失败",
+                                s.replace("网格简化失败：", ""))
         }
     }
 

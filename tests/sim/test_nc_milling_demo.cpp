@@ -109,6 +109,7 @@ int main() {
     // ---- 1. 正常运行：4 个运动块、1 个毛坯上方快速跳过、3 次切削调用 ----
     {
         NcMillingJob job = smallJob(ncPath, stlPath);
+        job.buildExportMesh = true;
 
         int toolMeshCount = 0;
         double toolMaxRadius = 0.0;
@@ -173,6 +174,32 @@ int main() {
             CHECK(!sr.report.ok);
             CHECK(sr.report.inputOpenEdges > 0u);
             CHECK(sr.report.error.find("不闭合") != std::string::npos);
+        }
+        {
+            // 导出路径：由最终真值 ZMap 整模型重建，应为闭合可简化网格。
+            CHECK(!r.exportMesh.triangles.empty());
+            const MeshWeldResult we =
+                weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+            CHECK(we.ok);
+            if (!we.ok)
+                std::printf("nc export mesh weld error: %s (open=%zu nm=%zu)\n",
+                            we.error.c_str(), we.openEdges, we.nonManifoldEdges);
+            MeshSimplifyParams sp;
+            sp.dexelStepMm = r.effectiveDexelStep;
+            const MeshSimplifyResult se = simplifyMeshForExport(r.exportMesh, sp);
+#ifdef CAMX_HAS_CGAL
+            CHECK(se.report.ok);
+            if (!se.report.ok)
+                std::printf("nc export mesh simplify error: %s\n",
+                            se.report.error.c_str());
+            CHECK(se.report.closed && se.report.manifold && se.report.outward);
+            CHECK(se.report.simplifiedTriangles < se.report.inputTriangles);
+            CHECK(se.report.maxDeviationOutToInMm <= 0.012 + 1e-5);
+            CHECK(se.report.maxDeviationInToOutMm <= 0.012 + 1e-5);
+#else
+            CHECK(!se.report.ok);
+            CHECK(se.report.error == "CGAL 未启用（CAMX_WITH_CGAL=OFF）");
+#endif
         }
 
         CHECK(toolMeshCount == 1);
