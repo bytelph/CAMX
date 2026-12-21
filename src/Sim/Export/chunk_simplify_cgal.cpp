@@ -37,6 +37,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -161,7 +162,8 @@ bool buildOpenSurfaceMesh(const chunk_detail::PartitionedChunk& base,
              static_cast<std::size_t>(t[2])});
     }
     try {
-        PMP::repair_polygon_soup(points, polygons);
+        // 注意：不要调用 repair_polygon_soup —— 它会按位置合并重复点，把切分阶段为
+        // 拆开捏合非流形顶点而故意复制的顶点重新焊回去。
         if (!PMP::is_polygon_soup_a_polygon_mesh(polygons)) {
             if (why) *why = "块网格非流形";
             return false;
@@ -415,33 +417,51 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
     }
     rep.chunkCount = partitioned.size();
 
-    // 阶段 C：逐块简化。
-    for (const auto& kv : partitioned) {
-        if (cancel && cancel->load()) {
-            rep.cancelled = true;
-            rep.error = "已取消";
-            rep.ok = false;
-            result.chunks.clear();
-            result.exportMesh.triangles.clear();
-            return result;
-        }
-        const chunk_detail::PartitionedChunk& base = kv.second;
-        auto fallback = [&](const std::string& reason) {
-            ++rep.fallbackChunks;
-            if (!rep.warning.empty()) rep.warning += "；";
-            rep.warning += "块(" + std::to_string(kv.first.x) + "," +
-                           std::to_string(kv.first.y) + "," +
-                           std::to_string(kv.first.z) + ")回退: " + reason;
-            result.chunks[kv.first] =
-                chunk_detail::makeFlatChunkMesh(base.positions, base.triangles);
-            rep.outputTriangles += result.chunks[kv.first].indices.size() / 3u;
-        };
+    // 阶段 C：逐块简化（块间可并行，结果按 ChunkCoord 顺序汇总保证确定性）。
+    struct ChunkOutcome {
+        ChunkCoord coord;
+        ChunkMesh mesh;
+        std::size_t triangles = 0;
+        bool fallback = false;
+        bool retried = false;
+        bool cancelled = false;
+        double devOut = 0.0;
+        double devIn = 0.0;
+        std::string warning;
+    };
 
+    std::vector<ChunkCoord> keys;
+    std::vector<const chunk_detail::PartitionedChunk*> bases;
+    keys.reserve(partitioned.size());
+    bases.reserve(partitioned.size());
+    for (const auto& kv : partitioned) {
+        keys.push_back(kv.first);
+        bases.push_back(&kv.second);
+    }
+    const std::size_t n = keys.size();
+
+    auto processChunk = [&](std::size_t idx) -> ChunkOutcome {
+        ChunkOutcome out;
+        out.coord = keys[idx];
+        const chunk_detail::PartitionedChunk& base = *bases[idx];
+        auto fallback = [&](const std::string& reason) {
+            out.fallback = true;
+            out.warning = "块(" + std::to_string(out.coord.x) + "," +
+                          std::to_string(out.coord.y) + "," +
+                          std::to_string(out.coord.z) + ")回退: " + reason;
+            out.mesh =
+                chunk_detail::makeFlatChunkMesh(base.positions, base.triangles);
+            out.triangles = out.mesh.indices.size() / 3u;
+        };
+        if (cancel && cancel->load()) {
+            out.cancelled = true;
+            return out;
+        }
         SurfaceMesh baseSmesh;
         std::string why;
         if (!buildOpenSurfaceMesh(base, baseSmesh, &why)) {
             fallback(why);
-            continue;
+            return out;
         }
         const BoundarySig baseSig = boundarySignature(baseSmesh);
         const std::vector<Tri3> baseTris = baseTriangles(base);
@@ -451,6 +471,10 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
         ChunkDeviation acceptedDev;
         bool chunkRetried = false;
         for (int attempt = 0; attempt < 3; ++attempt) {
+            if (cancel && cancel->load()) {
+                out.cancelled = true;
+                return out;
+            }
             const double eps = tol / static_cast<double>(1 << attempt);
             SurfaceMesh work;
             ChunkDeviation dev;
@@ -460,12 +484,8 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
                                                params.featureAngleDeg, cancel, work, dev,
                                                attemptWhy, cancelled);
             if (cancelled) {
-                rep.cancelled = true;
-                rep.error = "已取消";
-                rep.ok = false;
-                result.chunks.clear();
-                result.exportMesh.triangles.clear();
-                return result;
+                out.cancelled = true;
+                return out;
             }
             if (ok && dev.outToIn <= tol + slack && dev.inToOut <= tol + slack) {
                 if (attempt > 0) chunkRetried = true;
@@ -475,34 +495,79 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
                 break;
             }
             why = ok ? "偏差超过容限" : attemptWhy;
-            if (attempt < 2) chunkRetried = true;
         }
         if (!accepted) {
             fallback(why);
-            continue;
+            return out;
         }
-        if (chunkRetried) ++rep.retriedChunks;
         std::vector<Vec3> outPos;
         std::vector<std::array<std::uint32_t, 3>> outTris;
         surfaceToGeometry(acceptedMesh, outPos, outTris);
-        result.chunks[kv.first] = chunk_detail::makeFlatChunkMesh(outPos, outTris);
-        rep.outputTriangles += result.chunks[kv.first].indices.size() / 3u;
-        rep.maxDeviationOutToInMm =
-            std::max(rep.maxDeviationOutToInMm, acceptedDev.outToIn);
-        rep.maxDeviationInToOutMm =
-            std::max(rep.maxDeviationInToOutMm, acceptedDev.inToOut);
-        if (result.chunks[kv.first].indices.empty()) {
-            // makeFlatChunkMesh 跳过退化三角形导致空块：回退。
-            result.chunks.erase(kv.first);
-            --rep.outputTriangles;
-            // 重新按基础块回退（覆盖上面计数）。
-            ++rep.fallbackChunks;
-            result.chunks[kv.first] =
-                chunk_detail::makeFlatChunkMesh(base.positions, base.triangles);
-            rep.outputTriangles += result.chunks[kv.first].indices.size() / 3u;
-            continue;
+        ChunkMesh mesh = chunk_detail::makeFlatChunkMesh(outPos, outTris);
+        if (mesh.indices.empty()) {
+            fallback("简化后无有效三角形");
+            return out;
         }
-        ++rep.simplifiedChunks;
+        out.mesh = std::move(mesh);
+        out.triangles = out.mesh.indices.size() / 3u;
+        out.retried = chunkRetried;
+        out.devOut = acceptedDev.outToIn;
+        out.devIn = acceptedDev.inToOut;
+        return out;
+    };
+
+    std::size_t nThreads = params.workerThreads;
+    if (nThreads == 0) {
+        const unsigned hc = std::thread::hardware_concurrency();
+        nThreads = static_cast<std::size_t>(std::clamp<unsigned>(
+            hc > 1 ? hc - 1 : 1u, 1u, 8u));
+    }
+    nThreads = std::clamp<std::size_t>(nThreads, 1u, n);
+    std::vector<ChunkOutcome> outcomes(n);
+    if (nThreads <= 1) {
+        for (std::size_t i = 0; i < n; ++i) outcomes[i] = processChunk(i);
+    } else {
+        std::atomic<std::size_t> next{0};
+        std::vector<std::thread> threads;
+        threads.reserve(nThreads);
+        for (std::size_t t = 0; t < nThreads; ++t) {
+            threads.emplace_back([&]() {
+                for (;;) {
+                    const std::size_t i = next.fetch_add(1);
+                    if (i >= n) break;
+                    outcomes[i] = processChunk(i);
+                }
+            });
+        }
+        for (std::thread& th : threads) th.join();
+    }
+
+    for (const ChunkOutcome& out : outcomes) {
+        if (out.cancelled) {
+            rep.cancelled = true;
+            rep.error = "已取消";
+            rep.ok = false;
+            rep.elapsedMs = msSince(tStart);
+            result.chunks.clear();
+            result.exportMesh.triangles.clear();
+            return result;
+        }
+    }
+    for (ChunkOutcome& out : outcomes) {
+        result.chunks[out.coord] = std::move(out.mesh);
+        rep.outputTriangles += out.triangles;
+        if (out.fallback) {
+            ++rep.fallbackChunks;
+            if (!rep.warning.empty()) rep.warning += "；";
+            rep.warning += out.warning;
+        } else {
+            ++rep.simplifiedChunks;
+            if (out.retried) ++rep.retriedChunks;
+            rep.maxDeviationOutToInMm =
+                std::max(rep.maxDeviationOutToInMm, out.devOut);
+            rep.maxDeviationInToOutMm =
+                std::max(rep.maxDeviationInToOutMm, out.devIn);
+        }
     }
 
     result.exportMesh = mergeExportChunks(result.chunks);

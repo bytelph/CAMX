@@ -4,8 +4,13 @@
 #include "Sim/Export/chunk_simplify.h"
 #include "Sim/Export/export_mesh_capture.h"
 #include "Sim/Export/mesh_simplify.h"
+#include "Sim/Chunk/chunk_manager.h"
+#include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Common/sim_types.h"
+#include "Sim/Common/task_pool.h"
 #include "Sim/Demo/three_axis_demo.h"
+#include "Sim/Pipeline/batch_sweep_processor.h"
+#include "Sim/Tool/tool_mesh.h"
 #include "Sim/ZMap/zmap_sweep.h"
 #include "test_runner.h"
 
@@ -63,6 +68,46 @@ TriMesh makeOpenCubeSoup() {
     TriMesh m = makeGridBoxSoup(1, 2.0);
     m.triangles.pop_back();
     m.vertices.resize(m.vertices.size() - 3u);
+    return m;
+}
+
+// 闭合外向经纬球面（共享顶点，两极单顶点三角扇）。
+TriMesh makeSphereMesh(double radius, int lat, int lon) {
+    TriMesh m;
+    constexpr double kPi = 3.14159265358979323846;
+    const std::uint32_t north = 0;
+    m.vertices.push_back(Vec3{0.0, 0.0, radius});
+    const int ringCount = lat - 1;
+    for (int k = 1; k < lat; ++k) {
+        const double theta = kPi * static_cast<double>(k) / static_cast<double>(lat);
+        const double rr = radius * std::sin(theta);
+        const double z = radius * std::cos(theta);
+        for (int j = 0; j < lon; ++j) {
+            const double phi = 2.0 * kPi * static_cast<double>(j) / static_cast<double>(lon);
+            m.vertices.push_back(Vec3{rr * std::cos(phi), rr * std::sin(phi), z});
+        }
+    }
+    const std::uint32_t south = static_cast<std::uint32_t>(m.vertices.size());
+    m.vertices.push_back(Vec3{0.0, 0.0, -radius});
+    auto ring = [&](int k, int j) -> std::uint32_t {
+        const int jj = ((j % lon) + lon) % lon;
+        return static_cast<std::uint32_t>(1 + k * lon + jj);
+    };
+    for (int j = 0; j < lon; ++j)
+        m.triangles.push_back({north, ring(0, j), ring(0, j + 1)});
+    for (int k = 0; k + 1 < ringCount; ++k) {
+        for (int j = 0; j < lon; ++j) {
+            const std::uint32_t a = ring(k, j);
+            const std::uint32_t b = ring(k, j + 1);
+            const std::uint32_t c = ring(k + 1, j + 1);
+            const std::uint32_t d = ring(k + 1, j);
+            m.triangles.push_back({a, d, c});
+            m.triangles.push_back({a, c, b});
+        }
+    }
+    const int last = ringCount - 1;
+    for (int j = 0; j < lon; ++j)
+        m.triangles.push_back({south, ring(last, j + 1), ring(last, j)});
     return m;
 }
 
@@ -196,7 +241,7 @@ int main() {
         p.layoutBounds = demo.stock.bounds();
         p.twoPointFiveAxis = true;
         p.dexelStepMm = 1.0;
-        p.workerThreads = 2;
+        p.workerThreads = 0;
         const ChunkSimplifyResult r = simplifyChunksLocal(full, p);
         CHECK(r.report.ok);
         if (!r.report.ok)
@@ -227,7 +272,142 @@ int main() {
                     r.report.retriedChunks, r.report.maxDeviationOutToInMm,
                     r.report.maxDeviationInToOutMm, r.report.elapsedMs);
     }
+    // ---- 7. 曲面块内简化：球面切块、边界固定、误差门限 ----
+    {
+        const TriMesh raw = makeSphereMesh(5.0, 32, 64);
+        ChunkSimplifyParams p;
+        p.chunkOrigin = Vec3{-5.0, -5.0, -5.0};
+        p.chunkSize = 4.0;
+        p.layoutBounds = Aabb{{-5.0, -5.0, -5.0}, {5.0, 5.0, 5.0}};
+        p.toleranceMm = 0.05;
+        p.workerThreads = 2;
+        const ChunkSimplifyResult r = simplifyChunksLocal(raw, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("chunkCurvedSphere error: %s\n", r.report.error.c_str());
+        CHECK(r.report.chunkCount > 1u);
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+        CHECK(w.ok);
+        CHECK(w.openEdges == 0u);
+        CHECK(w.nonManifoldEdges == 0u);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.05 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.05 + 1e-5);
+        CHECK(r.report.elapsedMs > 0.0);
+        std::printf("chunkCurvedSphere: %zu -> %zu tris, chunks=%zu fallback=%zu retried=%zu dev=%.4g/%.4g ms=%.0f\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.chunkCount, r.report.fallbackChunks,
+                    r.report.retriedChunks, r.report.maxDeviationOutToInMm,
+                    r.report.maxDeviationInToOutMm, r.report.elapsedMs);
+        if (r.report.fallbackChunks > 0)
+            std::printf("chunkCurvedSphere warnings: %s\n", r.report.warning.c_str());
+    }
+
+    // ---- 8. Tri-Dexel 全模型切块简化（球头下孔真值模型） ----
+    {
+        TriDexelModel model =
+            makeSolidStock(RectangularStockSpec{40.0, 40.0, 20.0}, 1.0);
+        BallHoleDemo demo = buildBallHoleDemo(1.0, 12);
+        BatchOperation op;
+        op.profile = demo.op.profile;
+        op.tool = revolveProfileWithTolerance(op.profile, 0.005);
+        op.poses = demo.op.poses;
+        BatchSweepOptions bo;
+        bo.tryWholePath = false;
+        bo.continuous = true;
+        bo.useGpu = false;
+        TaskPool pool(2, 16);
+        BatchSweepProcessor batch(GeometryTolerance{}, bo);
+        const BatchSweepResult br = batch.apply(model, {op}, pool, nullptr);
+        CHECK(br.ok);
+        const TriMesh full = reconstructTriDexelExportMesh(model);
+        ChunkSimplifyParams p;
+        p.chunkOrigin = Vec3{0.0, 0.0, 0.0};
+        p.chunkSize = 10.0;
+        p.layoutBounds = triDexelModelAabb(model);
+        p.twoPointFiveAxis = false;
+        p.dexelStepMm = 1.0;
+        p.workerThreads = 0;
+        const ChunkSimplifyResult r = simplifyChunksLocal(full, p);
+        CHECK(r.report.ok);
+        if (!r.report.ok)
+            std::printf("chunkTriDexelBallHole error: %s\n", r.report.error.c_str());
+        CHECK(r.report.outputTriangles < r.report.inputTriangles);
+        const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+        CHECK(w.ok);
+        CHECK(w.openEdges == 0u);
+        CHECK(w.nonManifoldEdges == 0u);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.02 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.02 + 1e-5);
+        std::printf("chunkTriDexelBallHole: %zu -> %zu tris, chunks=%zu fallback=%zu retried=%zu dev=%.4g/%.4g ms=%.0f\n",
+                    r.report.inputTriangles, r.report.outputTriangles,
+                    r.report.chunkCount, r.report.fallbackChunks,
+                    r.report.retriedChunks, r.report.maxDeviationOutToInMm,
+                    r.report.maxDeviationInToOutMm, r.report.elapsedMs);
+    }
+
+    // ---- 9. 开放基础表面拒绝（真实 ZMap 球头下孔 + 开放立方体计数） ----
+    {
+        BallHoleDemo demo = buildBallHoleDemo(1.0, 12);
+        ZMapSweepProcessor proc;
+        std::uint64_t sid = 0;
+        for (std::size_t i = 0; i + 1 < demo.op.poses.size(); ++i) {
+            proc.process(demo.stock, demo.op.profile, demo.op.poses[i],
+                         demo.op.poses[i + 1], ++sid);
+        }
+        const TriMesh full = reconstructZMapExportMesh(demo.stock);
+        ChunkSimplifyParams p;
+        p.twoPointFiveAxis = true;
+        p.layoutBounds = demo.stock.bounds();
+        p.chunkOrigin = Vec3{0.0, 0.0, 0.0};
+        p.chunkSize = 10.0;
+        const ChunkSimplifyResult r = simplifyChunksLocal(full, p);
+        CHECK(!r.report.ok);
+        CHECK(r.report.error.find("不闭合") != std::string::npos);
+        CHECK(r.chunks.empty());
+        CHECK(r.exportMesh.triangles.empty());
+        std::printf("chunkOpenBaseZMapBallHole: %s\n", r.report.error.c_str());
+
+        const ChunkSimplifyResult ro =
+            simplifyChunksLocal(makeOpenCubeSoup(), ChunkSimplifyParams{});
+        CHECK(!ro.report.ok);
+        CHECK(ro.report.error.find("3 条开放边") != std::string::npos);
+    }
+
+    // ---- 10. 重试/回退契约：成功则双程偏差受控且合并水密 ----
+    {
+        const TriMesh raw = makeSphereMesh(2.0, 16, 32);
+        ChunkSimplifyParams p;
+        p.chunkOrigin = Vec3{-2.0, -2.0, -2.0};
+        p.chunkSize = 2.0;
+        p.layoutBounds = Aabb{{-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}};
+        p.toleranceMm = 0.5;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyChunksLocal(raw, p);
+        if (r.report.ok) {
+            CHECK(r.report.maxDeviationOutToInMm <= 0.5 + 1e-5);
+            CHECK(r.report.maxDeviationInToOutMm <= 0.5 + 1e-5);
+            const MeshWeldResult w = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+            CHECK(w.ok);
+            CHECK(w.openEdges == 0u);
+        } else {
+            CHECK(r.report.fallbackChunks > 0u ||
+                  r.report.error.find("不闭合") != std::string::npos);
+        }
+    }
 #endif
+
+    // ---- 11. 任务入口取消（两构建） ----
+    {
+        std::atomic<bool> cancel{true};
+        const ChunkSimplifyResult r = simplifyChunksLocal(
+            makeGridBoxSoup(4, 20.0), ChunkSimplifyParams{}, &cancel);
+        CHECK(r.report.cancelled);
+        CHECK(!r.report.ok);
+        CHECK(r.report.error == "已取消");
+        CHECK(r.chunks.empty());
+        CHECK(r.exportMesh.triangles.empty());
+    }
 
     return camx::test::reportAndExit();
 }

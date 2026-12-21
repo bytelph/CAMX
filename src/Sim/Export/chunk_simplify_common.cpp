@@ -75,6 +75,101 @@ std::map<ChunkCoord, PartitionedChunk> partitionIntoChunks(
         }
         chunk.triangles.push_back(lt);
     }
+    // 按三角形质心切块可能把一个顶点的扇形拆成多个不相连的扇区（同一位置在本块
+    // 内属于多个扇区 → 捏合非流形顶点）。按"共享含该顶点的边"的连通分量拆分该顶点。
+    auto splitSingularVertices = [](PartitionedChunk& chunk) {
+        const std::size_t origV = chunk.positions.size();
+        const std::size_t triCount = chunk.triangles.size();
+        if (origV == 0 || triCount == 0) return;
+        const std::vector<std::array<std::uint32_t, 3>> origTriangles =
+            chunk.triangles;
+        std::map<std::pair<std::uint32_t, std::uint32_t>,
+                 std::vector<std::uint32_t>>
+            edgeTris;
+        for (std::uint32_t ti = 0; ti < static_cast<std::uint32_t>(triCount); ++ti) {
+            const auto& t = origTriangles[ti];
+            for (int e = 0; e < 3; ++e) {
+                std::uint32_t u = t[e];
+                std::uint32_t v = t[(e + 1) % 3];
+                if (u > v) std::swap(u, v);
+                edgeTris[{u, v}].push_back(ti);
+            }
+        }
+        std::vector<std::vector<std::uint32_t>> incident(origV);
+        for (std::uint32_t ti = 0; ti < static_cast<std::uint32_t>(triCount); ++ti) {
+            const auto& t = origTriangles[ti];
+            incident[t[0]].push_back(ti);
+            incident[t[1]].push_back(ti);
+            incident[t[2]].push_back(ti);
+        }
+        for (std::size_t v = 0; v < origV; ++v) {
+            const auto& tris = incident[v];
+            if (tris.size() <= 1) continue;
+            std::vector<int> parent(tris.size());
+            for (std::size_t k = 0; k < tris.size(); ++k) parent[k] = static_cast<int>(k);
+            auto findRoot = [&](int x) {
+                while (parent[static_cast<std::size_t>(x)] != x)
+                    x = parent[static_cast<std::size_t>(x)];
+                return x;
+            };
+            auto unite = [&](int a, int b) {
+                a = findRoot(a);
+                b = findRoot(b);
+                if (a != b) parent[static_cast<std::size_t>(b)] = a;
+            };
+            std::unordered_map<std::uint32_t, int> posOfTri;
+            posOfTri.reserve(tris.size());
+            for (std::size_t k = 0; k < tris.size(); ++k)
+                posOfTri[tris[k]] = static_cast<int>(k);
+            for (std::size_t k = 0; k < tris.size(); ++k) {
+                const auto& t = origTriangles[tris[k]];
+                const std::uint32_t vv = static_cast<std::uint32_t>(v);
+                std::uint32_t other[2];
+                int nOther = 0;
+                for (int c = 0; c < 3; ++c) {
+                    if (t[c] != vv) other[nOther++] = t[c];
+                }
+                if (nOther < 2) continue;
+                for (int oi = 0; oi < 2; ++oi) {
+                    std::uint32_t a = vv;
+                    std::uint32_t b = other[oi];
+                    if (a > b) std::swap(a, b);
+                    const auto it = edgeTris.find({a, b});
+                    if (it == edgeTris.end()) continue;
+                    for (std::uint32_t t2 : it->second) {
+                        if (t2 == tris[k]) continue;
+                        const auto pit = posOfTri.find(t2);
+                        if (pit != posOfTri.end()) unite(static_cast<int>(k), pit->second);
+                    }
+                }
+            }
+            std::map<int, std::uint32_t> compVertex;
+            bool anySplit = false;
+            for (std::size_t k = 0; k < tris.size(); ++k) {
+                const int root = findRoot(static_cast<int>(k));
+                auto it = compVertex.find(root);
+                if (it == compVertex.end()) {
+                    if (compVertex.empty()) {
+                        compVertex.emplace(root, static_cast<std::uint32_t>(v));
+                    } else {
+                        const std::uint32_t nv =
+                            static_cast<std::uint32_t>(chunk.positions.size());
+                        chunk.positions.push_back(chunk.positions[v]);
+                        compVertex.emplace(root, nv);
+                        anySplit = true;
+                    }
+                    it = compVertex.find(root);
+                }
+                if (it->second == static_cast<std::uint32_t>(v)) continue;
+                auto& t = chunk.triangles[tris[k]];
+                for (int c = 0; c < 3; ++c) {
+                    if (t[c] == static_cast<std::uint32_t>(v)) t[c] = it->second;
+                }
+            }
+            (void)anySplit;
+        }
+    };
+    for (auto& kv : out) splitSingularVertices(kv.second);
     return out;
 }
 
