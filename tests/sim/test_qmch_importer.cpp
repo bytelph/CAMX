@@ -1,15 +1,25 @@
 // 机床定义模型 / 极简 XML / STL 路径重载测试（Task 1）。
 
 #include "Sim/Machine/machine_definition.h"
+#include "Sim/Machine/qmch_importer.h"
 #include "Sim/Machine/xml_lite.h"
 #include "Sim/Stock/stl_reader.h"
 #include "test_runner.h"
 
 #include <filesystem>
+#include <fstream>
 
 static std::filesystem::path sourcePath(const char* rel) {
     return std::filesystem::path(std::filesystem::u8path(CAMX_SOURCE_DIR)) /
            std::filesystem::u8path(rel);
+}
+
+static std::filesystem::path writeTempFile(const std::string& name, const std::string& text) {
+    auto dir = std::filesystem::temp_directory_path() / "camx_machine_test";
+    std::filesystem::create_directories(dir);
+    auto p = dir / name;
+    std::ofstream(p, std::ios::binary) << text;
+    return p;
 }
 
 int main() {
@@ -65,6 +75,86 @@ int main() {
         StlReadResult r = readStlFile(sourcePath("library/machine/Composite_StarSR20/主轴.stl"));
         CHECK(r.ok);
         CHECK(!r.mesh.triangles.empty());
+    }
+    // 真实 Hermle42
+    {
+        auto r = importQmch(sourcePath("library/machine/Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch"));
+        CHECK(r.ok); CHECK(r.error.empty());
+        CHECK(r.definition.name == "Mill_5Axis_AC_Hermle42");
+        CHECK(r.definition.machineType == "Mill");
+        CHECK(r.definition.components.size() == 10);
+        CHECK(r.componentMeshes.size() == r.definition.components.size());
+        int ia = r.definition.findByRegister(AxisRegister::A);
+        int ic = r.definition.findByRegister(AxisRegister::C);
+        CHECK(ia >= 0 && ic >= 0);
+        CHECK(r.definition.components[ia].link.axisDir.x == 1.0);
+        CHECK(r.definition.components[ia].link.axisLetter == 'X');
+        CHECK(r.definition.components[ia].link.finiteLimits());
+        CHECK(r.definition.components[ia].link.minValue == -90.0);
+        CHECK(r.definition.components[ia].link.maxValue == 90.0);
+        CHECK(r.definition.components[ic].parent == ia);
+        CHECK(r.definition.components[ic].link.axisDir.z == 1.0);
+        int iatt = r.definition.findWorkpieceAttach();
+        CHECK(r.definition.components[iatt].type == MachineComponentType::Attach);
+        CHECK(r.definition.components[iatt].parent == ic);
+        int ibase = 0;
+        CHECK(!r.componentMeshes[ibase].triangles.empty());
+        // 基座含 base + a_cover 两个 STL：三角形数 2540 + 3926
+        CHECK(r.componentMeshes[ibase].triangles.size() == 2540u + 3926u);
+    }
+    // 真实 DMU80P（B 旋转 45° 与 Spindle -45°、门归类）
+    {
+        auto r = importQmch(sourcePath("library/machine/Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch"));
+        CHECK(r.ok);
+        CHECK(r.definition.components.size() == 14);
+        bool sawEnclosure = false;
+        int doorN = 0;
+        for (auto& c : r.definition.components) {
+            if (c.type == MachineComponentType::Enclosure) sawEnclosure = true;
+            if (c.type == MachineComponentType::Door) ++doorN;
+            if (c.name == "B") { CHECK_NEAR(c.rotationDeg.x, 45.0, 1e-9); CHECK(c.link.reg == AxisRegister::B); }
+            if (c.name == "Spindle") { CHECK_NEAR(c.rotationDeg.x, -45.0, 1e-9); }
+        }
+        CHECK(sawEnclosure); CHECK(doorN == 3); // Tool Changer Door / Side Door / Front Door
+    }
+    // Mikron 三轴
+    {
+        auto r = importQmch(sourcePath("library/machine/Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch"));
+        CHECK(r.ok);
+        CHECK(r.definition.findByRegister(AxisRegister::X) >= 0);
+        CHECK(r.definition.findByRegister(AxisRegister::Y) >= 0);
+        CHECK(r.definition.findByRegister(AxisRegister::Z) >= 0);
+    }
+    // 车床：中文 STL、-Z/-Y 有符号轴、重复 Register 仅 warning
+    {
+        auto r = importQmch(sourcePath("library/machine/Composite_StarSR20/Composite_StarSR20.qmch"));
+        CHECK(r.ok);
+        CHECK(!r.warnings.empty());
+        bool sawNegZ = false;
+        for (auto& c : r.definition.components)
+            if (c.link.reg == AxisRegister::Z && c.link.axisSign == -1) sawNegZ = true;
+        CHECK(sawNegZ);
+        bool hasChineseMesh = false;
+        for (auto& m : r.componentMeshes) hasChineseMesh |= !m.triangles.empty();
+        CHECK(hasChineseMesh);
+    }
+    // 错误路径
+    {
+        CHECK(!importQmch(sourcePath("library/machine/no_such.qmch")).ok);
+        CHECK(!importQmch(writeTempFile("bad.qmch", "<QJMachine><Component"))
+                   .ok);
+        auto cyc = writeTempFile("cycle.qmch",
+            "<QJMachine Name=\"c\" MachineType=\"Mill\">"
+            "<Component Name=\"A\" Type=\"base\"><Attach>B</Attach></Component>"
+            "<Component Name=\"B\" Type=\"base\"><Attach>A</Attach></Component>"
+            "</QJMachine>");
+        CHECK(!importQmch(cyc).ok);
+        // 单个缺失 STL（且全部 STL 缺失）→ 失败
+        auto miss = writeTempFile("miss.qmch",
+            "<QJMachine Name=\"m\" MachineType=\"Mill\">"
+            "<Component Name=\"Base\" Type=\"base\"><Attach/>"
+            "<STL><File>missing.stl</File></STL></Component></QJMachine>");
+        CHECK(!importQmch(miss).ok);
     }
     return camx::test::reportAndExit();
 }

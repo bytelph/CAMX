@@ -29,6 +29,8 @@ add_library(camx_sim STATIC
     Machine/machine_definition.cpp
     Machine/xml_lite.h
     Machine/xml_lite.cpp
+    Machine/qmch_importer.h
+    Machine/qmch_importer.cpp
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h
