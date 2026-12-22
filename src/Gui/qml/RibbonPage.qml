@@ -45,6 +45,7 @@ Item {
                 title: modelData.name
                 actions: modelData.actions ? modelData.actions : []
                 widget: modelData.widget ? modelData.widget : ""
+                columns: modelData.columns ? modelData.columns : 1
                 viewport: page.viewport
                 host: page.host
                 showDivider: index > 0

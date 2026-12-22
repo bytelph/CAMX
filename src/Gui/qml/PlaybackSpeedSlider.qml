@@ -40,7 +40,7 @@ Item {
 
             Item {
                 id: slider
-                width: 128
+                width: 112
                 height: 20
                 anchors.verticalCenter: parent.verticalCenter
 

@@ -17,7 +17,7 @@ Item {
 
     Column {
         id: col
-        spacing: 6
+        spacing: 2
 
         Text {
             text: "扫掠体"
@@ -70,14 +70,6 @@ Item {
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
             }
-        }
-
-        Text {
-            visible: root.running && !root.showSwept
-            text: "下次运行生效"
-            color: "#b45309"
-            font.pixelSize: 9
-            font.family: Theme.fontFamily
         }
     }
 }

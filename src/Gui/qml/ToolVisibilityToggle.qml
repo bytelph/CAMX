@@ -13,7 +13,7 @@ Item {
 
     Column {
         id: col
-        spacing: 6
+        spacing: 2
 
         Text {
             text: "刀具"

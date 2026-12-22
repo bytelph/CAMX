@@ -43,20 +43,16 @@ Rectangle {
         ]},
         { title: "仿真", groups: [
             { name: "模式", widget: "simMode" },
-            { name: "机床", widget: "simMachine", showWhen: "machine" },
-            { name: "三轴切削", actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆", "平底刀铣方", "平底刀铣三角"] },
+            { name: "机床", widget: "simMachine" },
+            { name: "三轴切削", widget: "actionGrid", columns: 3,
+              actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆",
+                        "平底刀铣方", "平底刀铣三角", "球头竖直下刀"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
             { name: "实测案例", actions: ["NC 文件仿真…", "机床仿真…"] },
-            { name: "下刀", actions: ["球头竖直下刀"] },
-            { name: "模型", widget: "simModel", showWhen: "normal" },
-            { name: "精度", widget: "simResolution", showWhen: "normal" },
-            { name: "结果", widget: "simResultMode", showWhen: "normal" },
-            { name: "毛坯", widget: "simSmoothShading", showWhen: "normal" },
-            { name: "扫掠", widget: "simSweptVolume", showWhen: "normal" },
-            { name: "刀具", widget: "simTool" },
-            { name: "控制", actions: ["暂停", "重置"] },
-            { name: "导出", actions: ["导出毛坯 STL…"], showWhen: "normal" },
-            { name: "速度", widget: "simPlaybackSpeed" }
+            { name: "模型 / 精度", widget: "simModelPrecision" },
+            { name: "显示", widget: "simDisplay" },
+            { name: "控制 / 速度", widget: "simControl", actions: ["暂停", "重置"] },
+            { name: "导出", actions: ["导出毛坯 STL…"] }
         ]},
         { title: "配置", groups: [
             { name: "系统", actions: ["单位", "语言", "路径"] },
@@ -293,6 +289,17 @@ Rectangle {
                 var presets = [0.1, 0.2, 0.5, 1.0, 2.0]
                 for (var r = 0; r < presets.length; r++)
                     list.push({ type: "action", text: "精度 · " + presets[r].toFixed(1) + " mm" })
+            } else if (group.widget === "simModelPrecision") {
+                list.push({ type: "action", text: "模型 · 2.5D Z-MAP" })
+                list.push({ type: "action", text: "模型 · Tri-Dexel" })
+                var simPresets = [0.1, 0.2, 0.5, 1.0, 2.0]
+                for (var sr = 0; sr < simPresets.length; sr++)
+                    list.push({ type: "action", text: "精度 · " + simPresets[sr].toFixed(1) + " mm" })
+            } else if (group.widget === "simDisplay") {
+                list.push({ type: "toggle", key: "finalOnly", text: "只显示最终结果" })
+                list.push({ type: "toggle", key: "smoothWorkpiece", text: "毛坯光滑着色" })
+                list.push({ type: "toggle", key: "sweptVolume", text: "显示扫掠体" })
+                list.push({ type: "toggle", key: "toolVisible", text: "显示刀具" })
             } else if (group.widget === "simResultMode") {
                 list.push({ type: "toggle", key: "finalOnly", text: "只显示最终结果" })
             } else if (group.widget === "simSweptVolume") {

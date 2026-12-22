@@ -20,6 +20,7 @@ Item {
     property var actions: []
     property bool showDivider: false
     property string widget: ""      // 见上方注释
+    property int columns: 1         // actionGrid 每行列数
     property var viewport: null     // 显示模式/拾取控件的目标视口（Viewport）
     property var host: null         // 所属 Ribbon（提供图标映射与动作分发）
 
@@ -54,6 +55,10 @@ Item {
             case "simSmoothShading": return smoothShadingToggle.width
             case "simMode": return machineModeSelector.width
             case "simMachine": return machineSelector.width
+            case "actionGrid": return actionsGrid.width
+            case "simModelPrecision": return modelPrecisionPanel.width
+            case "simDisplay": return displayPanel.width
+            case "simControl": return controlPanel.width
             default: return buttonsRow.width
             }
         }
@@ -61,6 +66,63 @@ Item {
         anchors.leftMargin: group.showDivider ? 12 : 0
         anchors.top: parent.top
         anchors.bottom: parent.bottom
+
+        // 两行动作网格（如三轴切削 3 列 × 2 行）
+        Grid {
+            id: actionsGrid
+            anchors.top: parent.top
+            anchors.topMargin: 4
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "actionGrid"
+            columns: Math.max(1, group.columns)
+            spacing: 2
+            Repeater {
+                model: group.actions
+                RibbonButton {
+                    text: modelData
+                    icon: group.host ? group.host.iconForAction(modelData) : ""
+                    onClicked: if (group.host) group.host.triggerAction(modelData)
+                }
+            }
+        }
+
+        // 模型 + 精度上下两行
+        SimModelPrecisionPanel {
+            id: modelPrecisionPanel
+            anchors.top: parent.top
+            anchors.topMargin: 12
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simModelPrecision"
+            target: group.host ? group.host.target : null
+            modelKind: (group.host && group.host.target)
+                       ? group.host.target.simulationThreeAxisModel : 0
+            resolution: (group.host && group.host.target)
+                        ? group.host.target.simulationResolution : 1.0
+            running: (group.host && group.host.target)
+                     ? group.host.target.simulationRunning : false
+        }
+
+        // 结果 / 毛坯 / 扫掠 / 刀具 2x2 两行
+        SimDisplayPanel {
+            id: displayPanel
+            anchors.top: parent.top
+            anchors.topMargin: 6
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simDisplay"
+            target: group.host ? group.host.target : null
+        }
+
+        // 控制按钮 + 播放速度上下两行
+        SimControlPanel {
+            id: controlPanel
+            anchors.top: parent.top
+            anchors.topMargin: 4
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simControl"
+            host: group.host
+            target: group.host ? group.host.target : null
+            actions: group.actions
+        }
 
         // 仿真模式切换（普通仿真 / 机床仿真）
         MachineModeSelector {
