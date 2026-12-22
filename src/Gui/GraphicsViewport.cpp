@@ -680,6 +680,15 @@ private:
     }
 
     // 把单个显示对象加入场景并登记（供显示模式切换 / 清除）。
+    // 加入非交互显示对象（机床部件/仿真毛坯/刀具等）：不激活任何选择模式，
+    // 鼠标悬停与点击不会触发 MeshVS 三角面片高亮。
+    void addNonSelectableObject(const Mayo::GraphicsObjectPtr& object)
+    {
+        if (object.IsNull()) return;
+        m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+        m_scene->deactivateObjectSelection(object);
+    }
+
     void addDisplayObject(const Mayo::GraphicsObjectPtr& object)
     {
         if (object.IsNull())
@@ -707,7 +716,7 @@ private:
                                    Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
             applySimulationToolTransform();
             if (m_simToolVisible)
-                m_scene->addObject(m_simTool);
+                addNonSelectableObject(m_simTool);
         }
         m_view->Invalidate();
     }
@@ -719,7 +728,7 @@ private:
         m_simToolVisible = on;
         if (!m_simTool.IsNull()) {
             if (on)
-                m_scene->addObject(m_simTool);
+                addNonSelectableObject(m_simTool);
             else
                 m_scene->eraseObject(m_simTool);
         }
@@ -741,7 +750,7 @@ private:
         ais->SetDisplayMode(AIS_Shaded);
         ais->SetZLayer(Graphic3d_ZLayerId_Topmost);
         m_simSwept = ais;
-        m_scene->addObject(m_simSwept);
+        addNonSelectableObject(m_simSwept);
         m_view->Invalidate();
     }
 
@@ -795,7 +804,7 @@ private:
             }
         }
         if (!object.IsNull())
-            m_scene->addObject(object);
+            addNonSelectableObject(object);
         return object;
     }
 
@@ -936,7 +945,7 @@ private:
             for (const Mayo::GraphicsObjectPtr& obj : {page.stock, page.cut}) {
                 if (obj.IsNull()) continue;
                 if (on)
-                    m_scene->addObject(obj);
+                    addNonSelectableObject(obj);
                 else
                     m_scene->eraseObject(obj);
             }
@@ -944,7 +953,7 @@ private:
         for (const Mayo::GraphicsObjectPtr& obj : {m_simWorkpiece, m_simWorkpieceCut}) {
             if (obj.IsNull()) continue;
             if (on)
-                m_scene->addObject(obj);
+                addNonSelectableObject(obj);
             else
                 m_scene->eraseObject(obj);
         }
@@ -1138,7 +1147,7 @@ private:
                                                part.shininess, true);
                     }
                     if (!entry.object.IsNull() && entry.visible)
-                        m_scene->addObject(entry.object);
+                        addNonSelectableObject(entry.object);
                 }
             }
             m_machineParts.push_back(std::move(entry));
@@ -1212,7 +1221,7 @@ private:
             if (entry.object.IsNull())
                 continue;
             if (v)
-                m_scene->addObject(entry.object);
+                addNonSelectableObject(entry.object);
             else
                 m_scene->eraseObject(entry.object);
         }
@@ -1240,7 +1249,7 @@ private:
             configureMachineObject(m_machineTool,
                                    Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
             if (m_machineToolVisible)
-                m_scene->addObject(m_machineTool);
+                addNonSelectableObject(m_machineTool);
         }
         m_view->Invalidate();
     }
@@ -1280,7 +1289,7 @@ private:
             configureMachineObject(m_machineStock,
                                    Quantity_Color(0.04f, 0.68f, 0.93f, Quantity_TOC_RGB), 0.25);
             if (m_machineStockVisible)
-                m_scene->addObject(m_machineStock);
+                addNonSelectableObject(m_machineStock);
         }
         m_view->Invalidate();
     }
@@ -1300,7 +1309,7 @@ private:
         m_machineStockVisible = on;
         if (!m_machineStock.IsNull()) {
             if (on)
-                m_scene->addObject(m_machineStock);
+                addNonSelectableObject(m_machineStock);
             else
                 m_scene->eraseObject(m_machineStock);
         }
@@ -1322,7 +1331,7 @@ private:
         m_machineToolVisible = on;
         if (!m_machineTool.IsNull()) {
             if (on)
-                m_scene->addObject(m_machineTool);
+                addNonSelectableObject(m_machineTool);
             else
                 m_scene->eraseObject(m_machineTool);
         }
