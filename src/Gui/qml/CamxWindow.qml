@@ -63,26 +63,39 @@ ApplicationWindow {
         toolLibraryDialog.open()
     }
 
+    // 启动非机床仿真前退出机床模式，避免播放条仍绑定到机床仿真控制器。
+    function leaveMachineMode() {
+        if (!machineMode) return
+        machineSim.pause()
+        machineMode = false
+    }
     // —— 「仿真」页动作：转发给本窗口的 SimulationController ——
     function runSDemo() {
+        leaveMachineMode()
         simulation.runS()
     }
     function run3AxisDemo() {
+        leaveMachineMode()
         simulation.run3AxisDemo()
     }
     function runCombinedDemo() {
+        leaveMachineMode()
         simulation.runCombinedDemo()
     }
     function runBallHoleDemo() {
+        leaveMachineMode()
         simulation.runBallHoleDemo()
     }
     function runFlatCircleDemo() {
+        leaveMachineMode()
         simulation.runFlatCircleDemo()
     }
     function runSquareRingDemo() {
+        leaveMachineMode()
         simulation.runSquareRingDemo()
     }
     function runTriangleRingDemo() {
+        leaveMachineMode()
         simulation.runTriangleRingDemo()
     }
     // 「仿真 → 实测案例 → NC 文件仿真…」：先让用户选择 NC 与毛坯，再启动仿真。
@@ -120,6 +133,7 @@ ApplicationWindow {
     function runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                               toolCornerRadius, tool2Diameter, tool2Length,
                               tool2CornerRadius) {
+        leaveMachineMode()
         simulation.runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                                     toolCornerRadius, tool2Diameter, tool2Length,
                                     tool2CornerRadius)
