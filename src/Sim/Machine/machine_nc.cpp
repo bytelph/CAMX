@@ -31,6 +31,7 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
     int modalMotion = -1; // 0=G0, 1=G1, 2=G2, 3=G3; -1=未定
     MachinePlane plane = MachinePlane::XY;
     bool incremental = false;
+    bool inch = false; // G20/G21 模态单位(mm/inch)
     bool rtcp = false;
     int workOffset = 0;
     int pendingTool = 1;
@@ -49,7 +50,6 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
         if (words.empty()) continue;
 
         bool machineCoords = false;
-        bool lineInch = false; // G20/G21 单位(当前块)
         int lineTool = -1;
         bool lineM06 = false;
 
@@ -63,9 +63,9 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
                 } else if (isIntegral(g) && std::lround(g) == 91) {
                     incremental = true;
                 } else if (isIntegral(g) && std::lround(g) == 20) {
-                    lineInch = true;
+                    inch = true;
                 } else if (isIntegral(g) && std::lround(g) == 21) {
-                    lineInch = false;
+                    inch = false;
                 } else if (isIntegral(g) && std::lround(g) == 17) {
                     plane = MachinePlane::XY;
                 } else if (isIntegral(g) && std::lround(g) == 18) {
@@ -133,7 +133,7 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
             }
         }
 
-        const double scale = lineInch ? 25.4 : 1.0;
+        const double scale = inch ? 25.4 : 1.0;
         MachineNcBlock block;
         block.kind = kind;
         block.plane = plane;

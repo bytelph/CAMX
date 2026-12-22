@@ -36,6 +36,7 @@ int main() {
             "G90 G21 G1 X1\n"
             "G91 Z-2\n"
             "G20 G1 X1\n"
+            "G21\n"
             "G53 G0 X0 Y0 Z500\n"
             "G54 G1 X10\n"
             "G2 X10 Y0 I-5 J0\n"
@@ -61,6 +62,16 @@ int main() {
         auto p = parseMachineNcText("G1\nA90\n");
         CHECK(p.blocks.size() == 1 && p.blocks[0].hasWord[3] && !p.blocks[0].hasWord[0]);
         CHECK(p.blocks[0].word[3] == 90.0);
+    }
+    // G20/G21 模态单位
+    {
+        auto p = parseMachineNcText("G20 G1 X1\nG1 X2\nG21\nG1 X3\n");
+        CHECK(p.blocks.size() == 3);
+        if (p.blocks.size() == 3) {
+            CHECK(p.blocks[0].word[0] == 25.4);
+            CHECK(p.blocks[1].word[0] == 50.8);
+            CHECK(p.blocks[2].word[0] == 3.0);
+        }
     }
     // 文件错误
     {
