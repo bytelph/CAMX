@@ -205,8 +205,7 @@ private:
     // 门开合动画
     struct DoorSwing {
         int componentIndex = -1;
-        camx::sim::Vec3 hinge{0, 0, 0};
-        double angleSign = 1.0; // 左门 -1，右门 +1
+        camx::sim::Vec3 translation{0, 0, 0}; // 完全打开时的平移量（沿 X 左右滑开）
     };
     std::vector<DoorSwing> m_doorSwings;
     bool m_doorOpen = false;

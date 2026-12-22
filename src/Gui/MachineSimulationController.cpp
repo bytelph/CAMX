@@ -661,14 +661,7 @@ camx::sim::Mat4 MachineSimulationController::doorTransformForComponent(
         for (const DoorSwing& swing : m_doorSwings) {
             if (swing.componentIndex != cur) continue;
             const double t = m_doorProgress * m_doorProgress * (3.0 - 2.0 * m_doorProgress);
-            const double angle =
-                swing.angleSign * (80.0 * camx::sim::kPi / 180.0) * t;
-            const camx::sim::Mat4 open =
-                camx::sim::Mat4::translation(swing.hinge) *
-                camx::sim::Mat4::rotation(
-                    camx::sim::Quat::fromAxisAngle({0.0, 0.0, 1.0}, angle)) *
-                camx::sim::Mat4::translation(swing.hinge * -1.0);
-            return open;
+            return camx::sim::Mat4::translation(swing.translation * t);
         }
         cur = comps[static_cast<std::size_t>(cur)].parent;
     }
@@ -818,7 +811,7 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
     m_staticStockActive = false;
     m_hasLastAxes = false;
 
-    // 计算可开启的主门铰链（Hermle 双开门左铰在左外侧、右铰在右外侧，绕竖轴外开）。
+    // 计算可开启的主门（Hermle 双开门为左右平移门：左门左移、右门右移）。
     m_doorSwings.clear();
     if (m_doorTimer) m_doorTimer->stop();
     m_doorProgress = 0.0;
@@ -841,16 +834,12 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
             if (mesh.vertices.empty() || mesh.triangles.empty()) continue;
             const camx::sim::Aabb b = mesh.boundingBox();
             if (b.empty()) continue;
-            std::vector<double> ys;
-            ys.reserve(mesh.vertices.size());
-            for (const camx::sim::Vec3& v : mesh.vertices) ys.push_back(v.y);
-            const std::size_t mid = ys.size() / 2;
-            std::nth_element(ys.begin(), ys.begin() + static_cast<std::ptrdiff_t>(mid), ys.end());
+            const double width = b.max.x - b.min.x;
             DoorSwing swing;
             swing.componentIndex = i;
-            swing.hinge = camx::sim::Vec3{left ? b.min.x : b.max.x, ys[mid],
-                                          0.5 * (b.min.z + b.max.z)};
-            swing.angleSign = left ? -1.0 : 1.0;
+            // 平移门：左门向 -X、右门向 +X 滑开约 90% 门宽。
+            swing.translation = camx::sim::Vec3{
+                (left ? -1.0 : 1.0) * width * 0.9, 0.0, 0.0};
             m_doorSwings.push_back(swing);
         }
     }
