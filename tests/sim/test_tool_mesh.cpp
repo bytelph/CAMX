@@ -104,9 +104,9 @@ int main() {
                 shankTopAtAutoLen = true;
         }
         CHECK(shankTopAtAutoLen);
-        // 默认刀柄直径 85mm(半径42.5)、长度 100mm
-        CHECK_NEAR(maxR, 42.5, 1e-6);
-        CHECK_NEAR(b.max.z, cutting.bounds.max.z + 20.0 + 100.0, 1e-9);
+        // 默认刀柄直径 50mm(半径25)、长度 80mm
+        CHECK_NEAR(maxR, 25.0, 1e-6);
+        CHECK_NEAR(b.max.z, cutting.bounds.max.z + 20.0 + 80.0, 1e-9);
         // 显式 0 刀杆、指定刀柄长度/半径
         const TriMesh noShank = buildToolDisplayMesh(cutting.mesh, 0.0, 10.0, 5.0);
         const Aabb b2 = noShank.boundingBox();

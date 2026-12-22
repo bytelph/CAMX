@@ -205,8 +205,8 @@ void builtinDemoStockBox(int kind, double& xMax, double& yMax, double& zMax)
     }
 }
 
-constexpr double kHolderLength = 100.0; // 刀柄长度(mm)
-constexpr double kHolderRadius = 42.5;  // 刀柄直径 85mm
+constexpr double kHolderLength = 80.0; // 刀柄长度(mm)
+constexpr double kHolderRadius = 25.0; // 刀柄直径 50mm
 
 QString builtinDemoLabel(int kind)
 {
@@ -572,7 +572,7 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         return;
     }
 
-    // 主轴到刀尖总长 = 刀柄长度(100) + 输入的刀具伸出长度(切削+刀杆)。
+    // 主轴到刀尖总长 = 刀柄长度(80) + 输入的刀具伸出长度(切削+刀杆)。
     const double effectiveToolLength = toolLength + kHolderLength;
 
     // 毛坯:内置示例使用与既有案例一致的毛坯盒;NC 模式可选加载毛坯 STL。
@@ -701,8 +701,8 @@ void MachineSimulationController::onTrajectoryFinished(
     emit scrubEnabledChanged();
 
     if (m_viewport) {
-        // 主轴基准系:刀柄顶端位于主轴坐标 z=0,向下延伸 100mm(D85);
-        // 刀柄下方为同径刀杆(非切削)与切削部分,总伸长为 toolLength-100。
+        // 主轴基准系:刀柄顶端位于主轴坐标 z=0,向下延伸 80mm(D50);
+        // 刀柄下方为同径刀杆(非切削)与切削部分,总伸长为 toolLength-80。
         const double protrudeLen = std::max(0.1, toolLength - kHolderLength);
         const double cuttingLen =
             std::clamp(2.0 * toolDiameter, 4.0, 0.4 * protrudeLen);
