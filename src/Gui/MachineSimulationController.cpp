@@ -284,25 +284,25 @@ MachinePaint machinePaintFor(const camx::sim::MachineDefinition& def,
     if (isHermleMachine(def)) {
         paint.transparency = 0.0;
         if (name == "base") {
-            paint = {0.22f, 0.27f, 0.34f, 0.0, 0.18f, 0.78f, 0.55f, 0.42f};
+            paint = {0.40f, 0.49f, 0.59f, 0.0, 0.24f, 0.80f, 0.55f, 0.42f};
         } else if (name == "y") {
-            paint = {0.52f, 0.62f, 0.73f, 0.0, 0.22f, 0.80f, 0.72f, 0.58f};
+            paint = {0.62f, 0.70f, 0.79f, 0.0, 0.26f, 0.80f, 0.72f, 0.58f};
         } else if (name == "x") {
-            paint = {0.30f, 0.47f, 0.64f, 0.0, 0.19f, 0.78f, 0.68f, 0.55f};
+            paint = {0.32f, 0.54f, 0.74f, 0.0f, 0.24f, 0.80f, 0.68f, 0.55f};
         } else if (name == "z") {
-            paint = {0.58f, 0.67f, 0.77f, 0.0, 0.22f, 0.80f, 0.80f, 0.68f};
+            paint = {0.52f, 0.68f, 0.78f, 0.0f, 0.26f, 0.80f, 0.80f, 0.68f};
         } else if (containsLower(name, "spindle")) {
-            paint = {0.18f, 0.22f, 0.28f, 0.0, 0.16f, 0.70f, 0.86f, 0.82f};
+            paint = {0.38f, 0.44f, 0.52f, 0.0f, 0.22f, 0.76f, 0.86f, 0.82f};
         } else if (name == "a") {
-            paint = {0.28f, 0.35f, 0.44f, 0.0, 0.19f, 0.78f, 0.65f, 0.55f};
+            paint = {0.36f, 0.56f, 0.66f, 0.0f, 0.24f, 0.80f, 0.72f, 0.60f};
         } else if (name == "c") {
-            paint = {0.68f, 0.76f, 0.84f, 0.0, 0.24f, 0.82f, 0.92f, 0.82f};
+            paint = {0.70f, 0.78f, 0.86f, 0.0f, 0.28f, 0.84f, 0.92f, 0.82f};
         } else if (name == "attachment" || name == "tool") {
-            paint = {0.85f, 0.20f, 0.16f, 0.0, 0.22f, 0.80f, 0.55f, 0.55f};
+            paint = {0.24f, 0.58f, 0.76f, 0.0f, 0.24f, 0.80f, 0.62f, 0.58f};
         } else if (containsLower(name, "turret")) {
-            paint = {0.30f, 0.37f, 0.45f, 0.0, 0.18f, 0.78f, 0.62f, 0.52f};
+            paint = {0.46f, 0.56f, 0.66f, 0.0f, 0.24f, 0.80f, 0.66f, 0.56f};
         } else {
-            paint = {0.30f, 0.39f, 0.50f, 0.0, 0.18f, 0.78f, 0.58f, 0.48f};
+            paint = {0.44f, 0.55f, 0.66f, 0.0f, 0.24f, 0.80f, 0.62f, 0.52f};
         }
         return paint;
     }
@@ -314,9 +314,9 @@ MachinePaint machinePaintFor(const camx::sim::MachineDefinition& def,
     const float sat = mx > 1e-6f ? (mx - mn) / mx : 0.0f;
     if (lum > 0.62f && sat < 0.20f) {
         // 近白/浅灰：改为冷调工业蓝灰，避免与视口浅灰背景混在一起。
-        r = 0.30f; g = 0.40f; b = 0.52f;
+        r = 0.45f; g = 0.56f; b = 0.67f;
     } else if (lum > 0.78f) {
-        r *= 0.72f; g *= 0.72f; b *= 0.72f;
+        r *= 0.85f; g *= 0.85f; b *= 0.85f;
     }
     paint.r = r; paint.g = g; paint.b = b;
     const bool outer = comp.type == MachineComponentType::Enclosure ||
