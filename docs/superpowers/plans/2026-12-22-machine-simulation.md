@@ -1363,7 +1363,8 @@ signals:
 行为细化：
 - 状态成员：`std::shared_ptr<const QmchImportResult>`（或值缓存 `definition`、`componentMeshes`、`partComponentIndex`、`partVisibleBase`）；`std::vector<MachineTrajectorySample> m_samples`；`MachineTopology m_topology`；`double m_toolLength=0, m_toolDiameter=12`；`Vec3 m_workpieceOffset`；`int m_displayStep=0`；`bool m_timelinePlaying=false`；`qreal m_playbackSpeed=1.0`；`bool m_showEnclosure=true`（默认显示完整外壳；隐藏后可见内部）、`m_showTool=true`；`bool m_busy=false`；`std::thread m_thread`；`std::atomic<bool> m_cancel{false}; std::atomic<std::uint64_t> m_generation{0};`；`QTimer* m_timer`（16 ms）。
 - `discoverMachineFiles()`：环境变量 `CAMX_MACHINE_LIBRARY` 若指向含 `.qmch` 的目录则扫描其 `*/*.qmch` 与直接 `*.qmch`；否则从 `QCoreApplication::applicationDirPath()` 与 `QDir::currentPath()` 向上最多 6 级查找 `library/machine`，用 `QDir::entryInfoList({"*/*.qmch"}, QDir::Files)` 或遍历子目录收集；返回去重排序的绝对本地路径（QDir::toNativeSeparators 可选；QML 显示用）。
-- `loadMachine(QUrl)`：`url.toLocalFile()` 为空或 `m_busy` → emit errorOccurred/status；`gen=++m_generation`；join 旧 worker（若 joinable）；启动 `std::thread` 调用 `importQmch(std::filesystem::u8path(path.toStdString()))`（Windows 用 `std::filesystem::path(path.toStdWString())` 或 u8path 均可），完成后 `QMetaObject::invokeMethod(this, [this, gen, res](){...}, Qt::QueuedConnection)`；在 GUI 线程：若 `gen != m_generation.load()` 丢弃；失败 → status/errorOccurred + busy=false；成功 → 保存定义与网格；建立 `MachinePartMesh` 列表（对每个组件 i 且 `componentMeshes[i]` 非空：`id=i`, color=appearance, `transparency = (draw==Translucent ? 0.65 : 0.0)`, `visible = false` 初值（由 `applyVisibilityToViewport` 统一设置））；`viewport->machineClear()`；`viewport->machineSetParts(parts)`；调用 `applyEnclosureVisibility()`；`viewport->machineFitAll()`；保存 `partComponentIndex`；`machineName` = definition.name；`machineInfo` = `QString("%1 · %2 · %3 部件").arg(topologyStr).arg(machineType).arg(components.size())` 加上 warnings 数（如有）；清空旧轨迹（stop timer、totalSteps=0、displayStep=0、samples.clear()）；`m_busy=false`；status="机床已加载：<name>"；emit machineLoaded。
+- 路径参数助手：`localPathFromUrl(const QUrl& url)`——`url.isLocalFile()` 时返回 `url.toLocalFile()`，否则若 `url.toString()` 是绝对路径（含 Windows 盘符，如 QML 直接传 `"E:/..."` 字符串被转成 QUrl）则按原字符串/`QDir::fromNativeSeparators` 处理；`loadMachine`、`startNc` 都用它，避免 QML 传裸路径时解析失败。
+- `loadMachine(QUrl)`：本地路径为空或 `m_busy` → emit errorOccurred/status；`gen=++m_generation`；join 旧 worker（若 joinable）；启动 `std::thread` 调用 `importQmch(std::filesystem::path(path.toStdWString()))`（Unicode 安全），完成后 `QMetaObject::invokeMethod(this, [this, gen, res](){...}, Qt::QueuedConnection)`；在 GUI 线程：若 `gen != m_generation.load()` 丢弃；失败 → status/errorOccurred + busy=false；成功 → 保存定义与网格；建立 `MachinePartMesh` 列表（对每个组件 i 且 `componentMeshes[i]` 非空：`id=i`, color=appearance, `transparency = (draw==Translucent ? 0.65 : 0.0)`, `visible = false` 初值（由 `applyVisibilityToViewport` 统一设置））；`viewport->machineClear()`；`viewport->machineSetParts(parts)`；调用 `applyEnclosureVisibility()`；`viewport->machineFitAll()`；保存 `partComponentIndex`；`machineName` = definition.name；`machineInfo` = `QString("%1 · %2 · %3 部件").arg(topologyStr).arg(machineType).arg(components.size())` 加上 warnings 数（如有）；清空旧轨迹（stop timer、totalSteps=0、displayStep=0、samples.clear()）；`m_busy=false`；status="机床已加载：<name>"；emit machineLoaded。
 - `startNc(...)`：要求已加载机床（否则 errorOccurred "请先加载机床"）；验证 toolLength>0、toolDiameter>0、offset 有限；`gen=++m_generation`；`m_busy=true`; 停止 timer、清轨迹；`viewport->simulationClear()`（清材料去除显示）；启动 worker：先用 `QFile` 以字节读取 NC 文件为 `std::string` 文本再 `parseMachineNcText(text)`（避免 Windows 中文路径下 `std::ifstream(std::string)` 失败）→ `buildTrajectoryFromNc(def, nc, opts)`（`opts.toolLength`, `workpieceOffset`, 默认步长，`checkLimits=true`）；`loadMachine` 传给 worker 的 `.qmch` 路径用 `std::filesystem::path(qmchUrl.toLocalFile().toStdWString())`（Unicode 安全）；回 GUI 线程同模式应用：失败 → status="机床仿真失败：..."; emit errorOccurred, busy=false；成功 → 存 samples、`m_topology`、toolLength/diameter/offset；`totalSteps=samples.size()`；`displayStep=0`；创建简化圆柱刀具网格（主轴基准系：z 从 `-L` 到 `0`，半径 `D/2`，24 段侧壁 + 上下端面三角）并 `viewport->machineSetToolMesh(mesh)`、`viewport->machineSetToolVisible(m_showTool)`；`applySample(0)`；status 摘要（拓扑、步数、warnings 数/首条 warning）；`emit trajectoryReady()`；`m_busy=false`；自动开始 `play()`。
 - `startDemoPoses(...)`：同 `startNc` 但 worker 调 `buildTrajectoryFromPoses(def, makeDemoToolpathPoses(60), opts)`；不读 NC 文件。
 - `applySample(int i)`：`KinematicsState st = evaluateKinematics(def, m_samples[i].axes, {m_toolLength, m_workpieceOffset})`；按 `m_partComponentIndex` 顺序取 `st.componentWorld[ci]` 组成 `worlds`；`viewport->machineSetPartTransforms(worlds)`；`viewport->machineSetToolPose(st.toolFrame)`。
@@ -1421,12 +1422,18 @@ QML 实现细节：
   - 供对话框绑定显示的状态镜像：`property string machineLoadText: machineSim.status`、`property string machineInfoText: machineSim.machineInfo`、`property string machineNameText: machineSim.machineName`
   - 转发函数（供对话框/Ribbon 调用）：
     ```qml
+    function localFileUrl(p) {
+        if (!p) return ""
+        var s = p.toString()
+        if (s.indexOf("file:") === 0) return s
+        return "file:///" + s.replace(/\\/g, "/").replace(/^\/+/, "")
+    }
     function openMachineSimulationDialog() { machineSimulationDialog.open() }
     function machineFiles() { return machineSim.discoverMachineFiles() }
-    function loadMachineFile(path) { machineSim.loadMachine(path) }
+    function loadMachineFile(path) { machineSim.loadMachine(localFileUrl(path)) }
     function startMachineNc(ncUrl, toolLength, toolDiameter, ox, oy, oz) {
         machineMode = true
-        machineSim.startNc(ncUrl, toolLength, toolDiameter, ox, oy, oz)
+        machineSim.startNc(localFileUrl(ncUrl), toolLength, toolDiameter, ox, oy, oz)
     }
     function startMachineDemo(toolLength, toolDiameter, ox, oy, oz) {
         machineMode = true
