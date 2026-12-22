@@ -1,0 +1,147 @@
+#pragma once
+
+// 机床仿真控制器(设计 docs/superpowers/specs/2026-12-22-machine-simulation-design.md §6.8)。
+//
+// 负责:
+//   - 扫描/加载 .qmch 机床定义(worker 线程导入 STL 与 XML,回 GUI 线程上传部件网格);
+//   - NC / 内置位姿流轨迹构建(worker 线程解析 + 轨迹采样,回 GUI 线程保存样本);
+//   - GUI 线程 16 ms 定时器播放/seek,按样本轴值调用 evaluateKinematics 并更新
+//     视口部件世界矩阵与刀具位姿;
+//   - 外壳/门与刀具显示开关。
+//
+// 线程模型沿用 SimulationController: generation + cancel 标记,worker 不访问 Qt 对象,
+// 结果经 QMetaObject::invokeMethod(this, lambda, Qt::QueuedConnection) 回到 GUI 线程。
+
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QUrl>
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include "Sim/Machine/kinematics.h"
+#include "Sim/Machine/machine_definition.h"
+#include "Sim/Machine/machine_trajectory.h"
+#include "Sim/Machine/qmch_importer.h"
+
+class GraphicsViewport;
+class QTimer;
+
+class MachineSimulationController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(GraphicsViewport* viewport READ viewport WRITE setViewport NOTIFY viewportChanged)
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(QString machineName READ machineName NOTIFY machineNameChanged)
+    Q_PROPERTY(QString machineInfo READ machineInfo NOTIFY machineInfoChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(int displayStep READ displayStep NOTIFY displayStepChanged)
+    Q_PROPERTY(int totalSteps READ totalSteps NOTIFY totalStepsChanged)
+    Q_PROPERTY(bool scrubEnabled READ scrubEnabled NOTIFY scrubEnabledChanged)
+    Q_PROPERTY(bool timelinePlaying READ timelinePlaying NOTIFY timelinePlayingChanged)
+    Q_PROPERTY(qreal playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed
+                   NOTIFY playbackSpeedChanged)
+    Q_PROPERTY(bool showEnclosure READ showEnclosure WRITE setShowEnclosure
+                   NOTIFY showEnclosureChanged)
+    Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
+
+public:
+    explicit MachineSimulationController(QObject* parent = nullptr);
+    ~MachineSimulationController() override;
+
+    GraphicsViewport* viewport() const { return m_viewport; }
+    void setViewport(GraphicsViewport* viewport);
+
+    QString status() const { return m_status; }
+    QString machineName() const { return m_machineName; }
+    QString machineInfo() const { return m_machineInfo; }
+    bool busy() const { return m_busy; }
+    int displayStep() const { return m_displayStep; }
+    int totalSteps() const { return m_totalSteps; }
+    bool scrubEnabled() const { return m_samples.size() > 1; }
+    bool timelinePlaying() const { return m_timelinePlaying; }
+    qreal playbackSpeed() const { return m_playbackSpeed; }
+    void setPlaybackSpeed(qreal speed);
+    bool showEnclosure() const { return m_showEnclosure; }
+    void setShowEnclosure(bool show);
+    bool showTool() const { return m_showTool; }
+    void setShowTool(bool show);
+
+    Q_INVOKABLE QStringList discoverMachineFiles() const;
+    Q_INVOKABLE void loadMachine(const QUrl& qmchUrl);
+    Q_INVOKABLE void startNc(const QUrl& ncUrl, double toolLength, double toolDiameter,
+                             double offsetX, double offsetY, double offsetZ);
+    Q_INVOKABLE void startDemoPoses(double toolLength, double toolDiameter,
+                                    double offsetX, double offsetY, double offsetZ);
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void togglePlayback();
+    Q_INVOKABLE void seek(int step);
+    Q_INVOKABLE void reset();
+    Q_INVOKABLE void fitView();
+
+signals:
+    void viewportChanged();
+    void statusChanged();
+    void machineNameChanged();
+    void machineInfoChanged();
+    void busyChanged();
+    void displayStepChanged();
+    void totalStepsChanged();
+    void scrubEnabledChanged();
+    void timelinePlayingChanged();
+    void playbackSpeedChanged();
+    void showEnclosureChanged();
+    void showToolChanged();
+    void machineLoaded();
+    void trajectoryReady();
+    void errorOccurred(const QString& message);
+
+private:
+    void applyEnclosureVisibility();
+    void applySample(int index);
+    void startTrajectory(bool demoPoses, const QString& ncPath, double toolLength,
+                         double toolDiameter, const camx::sim::Vec3& offset);
+    void onMachineImported(std::uint64_t generation, camx::sim::QmchImportResult result);
+    void onTrajectoryFinished(std::uint64_t generation, camx::sim::MachineTrajectory trajectory,
+                              double toolLength, double toolDiameter,
+                              const camx::sim::Vec3& offset);
+    void onPlaybackTick();
+    void setStatus(const QString& text);
+    void setMachineName(const QString& text);
+    void setMachineInfo(const QString& text);
+    void setBusy(bool on);
+    void setTimelinePlaying(bool on);
+    void clearTrajectory();
+    void reportError(const QString& message);
+
+    GraphicsViewport* m_viewport = nullptr;
+    std::shared_ptr<const camx::sim::QmchImportResult> m_import;
+    // 视口部件顺序对应的组件下标(仅含非空网格组件),用于按序生成世界矩阵/可见性向量。
+    std::vector<int> m_partComponentIndex;
+
+    std::vector<camx::sim::MachineTrajectorySample> m_samples;
+    camx::sim::MachineTopology m_topology = camx::sim::MachineTopology::Unsupported;
+    double m_toolLength = 0.0;
+    double m_toolDiameter = 12.0;
+    camx::sim::Vec3 m_workpieceOffset{0, 0, 0};
+
+    QString m_status;
+    QString m_machineName;
+    QString m_machineInfo;
+    bool m_busy = false;
+    int m_displayStep = 0;
+    int m_totalSteps = 0;
+    bool m_timelinePlaying = false;
+    qreal m_playbackSpeed = 1.0;
+    bool m_showEnclosure = true;
+    bool m_showTool = true;
+
+    QTimer* m_timer = nullptr;
+    std::thread m_thread;
+    std::atomic<bool> m_cancel{false};
+    std::atomic<std::uint64_t> m_generation{0};
+};

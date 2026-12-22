@@ -9,6 +9,7 @@
 
 #ifdef CAMX_HAS_OCCT
 #  include "Gui/GraphicsViewport.h"
+#  include "Gui/MachineSimulationController.h"
 #  include "Gui/SimulationController.h"
 #  include "Gui/qtopengl_utils.h"
 #endif
@@ -52,6 +53,9 @@ int main(int argc, char** argv) {
     qmlRegisterType<GraphicsViewport>("CAMX.Graphics", 1, 0, "GraphicsViewport");
     // 五轴 S 件加工仿真控制器（每窗口一个）
     qmlRegisterType<SimulationController>("CAMX.Simulation", 1, 0, "SimulationController");
+    // 机床仿真控制器（机床部件运动学 + NC/位姿流轨迹回放）
+    qmlRegisterType<MachineSimulationController>("CAMX.Simulation", 1, 0,
+                                                 "MachineSimulationController");
 #endif
 
     QQmlApplicationEngine engine;

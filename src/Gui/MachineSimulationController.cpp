@@ -1,0 +1,678 @@
+#include "Gui/MachineSimulationController.h"
+
+#include "Gui/GraphicsViewport.h"
+
+#include "Sim/Machine/machine_nc.h"
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <filesystem>
+#include <string>
+#include <utility>
+
+namespace {
+
+using camx::sim::kPi;
+
+// 从目录收集 .qmch:直接子文件 + 一级子目录(*/*.qmch)。
+QStringList scanMachineDir(const QString& dirPath)
+{
+    QStringList found;
+    QDir dir(dirPath);
+    if (!dir.exists()) return found;
+    const auto addFrom = [&found](const QDir& d) {
+        const QFileInfoList infos =
+            d.entryInfoList(QStringList{QStringLiteral("*.qmch")}, QDir::Files, QDir::Name);
+        for (const QFileInfo& fi : infos) found.append(fi.absoluteFilePath());
+    };
+    addFrom(dir);
+    const QFileInfoList subs =
+        dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo& sub : subs) addFrom(QDir(sub.absoluteFilePath()));
+    return found;
+}
+
+// QML 可能传 file:// URL,也可能把 "E:/..." 裸路径字符串隐式转成 QUrl(scheme="e")。
+QString localPathFromUrl(const QUrl& url)
+{
+    if (url.isLocalFile()) {
+        const QString local = url.toLocalFile();
+        if (!local.isEmpty()) return QDir::fromNativeSeparators(local);
+    }
+    QString s = url.toString(QUrl::FullyDecoded);
+    if (s.isEmpty()) return {};
+    s = QDir::fromNativeSeparators(s);
+    if (QDir::isAbsolutePath(s)) return s;
+    // 额外容忍 Windows 盘符绝对路径(防止平台差异导致 isAbsolutePath 判定变化)。
+    if (s.size() >= 3 && s.at(0).isLetter() && s.at(1) == QLatin1Char(':') &&
+        s.at(2) == QLatin1Char('/')) {
+        return s;
+    }
+    return {};
+}
+
+// 主轴基准系简化刀具圆柱:Z 轴,z ∈ [-length, 0],半径 diameter/2,两端封口。
+camx::sim::TriMesh makeToolCylinderMesh(double diameter, double length, int seg = 24)
+{
+    using namespace camx::sim;
+    const int n = std::max(3, seg);
+    const double radius = diameter * 0.5;
+    const double zBottom = -length;
+    const double zTop = 0.0;
+
+    TriMesh mesh;
+    mesh.vertices.reserve(static_cast<std::size_t>(2 * n + 2));
+    for (int i = 0; i < n; ++i) {
+        const double a = 2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
+        mesh.vertices.push_back({radius * std::cos(a), radius * std::sin(a), zBottom});
+    }
+    for (int i = 0; i < n; ++i) {
+        const double a = 2.0 * kPi * static_cast<double>(i) / static_cast<double>(n);
+        mesh.vertices.push_back({radius * std::cos(a), radius * std::sin(a), zTop});
+    }
+    const std::uint32_t centerBottom = static_cast<std::uint32_t>(mesh.vertices.size());
+    mesh.vertices.push_back({0.0, 0.0, zBottom});
+    const std::uint32_t centerTop = static_cast<std::uint32_t>(mesh.vertices.size());
+    mesh.vertices.push_back({0.0, 0.0, zTop});
+
+    mesh.triangles.reserve(static_cast<std::size_t>(4 * n));
+    for (int i = 0; i < n; ++i) {
+        const int i1 = (i + 1) % n;
+        const std::uint32_t b0 = static_cast<std::uint32_t>(i);
+        const std::uint32_t b1 = static_cast<std::uint32_t>(i1);
+        const std::uint32_t t0 = static_cast<std::uint32_t>(n + i);
+        const std::uint32_t t1 = static_cast<std::uint32_t>(n + i1);
+        // 侧壁(外法线径向向外)。
+        mesh.triangles.push_back({b0, b1, t1});
+        mesh.triangles.push_back({b0, t1, t0});
+        // 底盖(-Z)/顶盖(+Z)。
+        mesh.triangles.push_back({centerBottom, b1, b0});
+        mesh.triangles.push_back({centerTop, t0, t1});
+    }
+    return mesh;
+}
+
+} // namespace
+
+MachineSimulationController::MachineSimulationController(QObject* parent) : QObject(parent)
+{
+    m_timer = new QTimer(this);
+    m_timer->setInterval(16);
+    connect(m_timer, &QTimer::timeout, this, &MachineSimulationController::onPlaybackTick);
+}
+
+MachineSimulationController::~MachineSimulationController()
+{
+    m_cancel.store(true);
+    ++m_generation;
+    if (m_timer) m_timer->stop();
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void MachineSimulationController::setViewport(GraphicsViewport* viewport)
+{
+    if (m_viewport == viewport) return;
+    m_viewport = viewport;
+    if (m_viewport) m_viewport->machineSetToolVisible(m_showTool);
+    emit viewportChanged();
+}
+
+void MachineSimulationController::setStatus(const QString& text)
+{
+    if (m_status == text) return;
+    m_status = text;
+    emit statusChanged();
+}
+
+void MachineSimulationController::setMachineName(const QString& text)
+{
+    if (m_machineName == text) return;
+    m_machineName = text;
+    emit machineNameChanged();
+}
+
+void MachineSimulationController::setMachineInfo(const QString& text)
+{
+    if (m_machineInfo == text) return;
+    m_machineInfo = text;
+    emit machineInfoChanged();
+}
+
+void MachineSimulationController::setBusy(bool on)
+{
+    if (m_busy == on) return;
+    m_busy = on;
+    emit busyChanged();
+}
+
+void MachineSimulationController::setTimelinePlaying(bool on)
+{
+    if (m_timelinePlaying == on) return;
+    m_timelinePlaying = on;
+    emit timelinePlayingChanged();
+}
+
+void MachineSimulationController::reportError(const QString& message)
+{
+    setStatus(message);
+    emit errorOccurred(message);
+}
+
+void MachineSimulationController::setPlaybackSpeed(qreal speed)
+{
+    qreal v = speed;
+    if (!(v > 0.0)) v = 0.02; // NaN / <=0 → 最小速度
+    v = std::clamp(v, qreal(0.02), qreal(1.0));
+    if (qFuzzyCompare(m_playbackSpeed, v)) return;
+    m_playbackSpeed = v;
+    emit playbackSpeedChanged();
+}
+
+void MachineSimulationController::setShowEnclosure(bool show)
+{
+    if (m_showEnclosure == show) return;
+    m_showEnclosure = show;
+    emit showEnclosureChanged();
+    applyEnclosureVisibility();
+}
+
+void MachineSimulationController::setShowTool(bool show)
+{
+    if (m_showTool == show) return;
+    m_showTool = show;
+    if (m_viewport) m_viewport->machineSetToolVisible(show);
+    emit showToolChanged();
+}
+
+QStringList MachineSimulationController::discoverMachineFiles() const
+{
+    QStringList files;
+
+    const QString envPath = qEnvironmentVariable("CAMX_MACHINE_LIBRARY").trimmed();
+    if (!envPath.isEmpty()) files = scanMachineDir(envPath);
+
+    if (files.isEmpty()) {
+        const QStringList roots{QCoreApplication::applicationDirPath(), QDir::currentPath()};
+        for (const QString& root : roots) {
+            QDir dir(root);
+            for (int level = 0; level <= 6; ++level) {
+                const QString candidate = dir.absoluteFilePath(QStringLiteral("library/machine"));
+                if (QDir(candidate).exists()) {
+                    files.append(scanMachineDir(candidate));
+                    break;
+                }
+                if (!dir.cdUp()) break;
+            }
+        }
+    }
+
+    files.removeDuplicates();
+    files.sort();
+    return files;
+}
+
+void MachineSimulationController::loadMachine(const QUrl& qmchUrl)
+{
+    const QString path = localPathFromUrl(qmchUrl);
+    if (path.isEmpty()) {
+        reportError(QStringLiteral("无法获取机床文件路径"));
+        return;
+    }
+    if (m_busy) {
+        reportError(QStringLiteral("正在处理中，请稍候"));
+        return;
+    }
+
+    m_cancel.store(true);
+    if (m_thread.joinable()) m_thread.join();
+    m_cancel.store(false);
+
+    const std::uint64_t gen = ++m_generation;
+    setBusy(true);
+    setStatus(QStringLiteral("正在加载机床：%1 …").arg(QFileInfo(path).fileName()));
+
+    const std::wstring wpath = path.toStdWString();
+    m_thread = std::thread([this, gen, wpath]() {
+        camx::sim::QmchImportResult res =
+            camx::sim::importQmch(std::filesystem::path(wpath));
+        if (m_cancel.load()) return;
+        auto resPtr = std::make_shared<camx::sim::QmchImportResult>(std::move(res));
+        QMetaObject::invokeMethod(
+            this,
+            [this, gen, resPtr]() {
+                if (gen != m_generation.load()) return;
+                onMachineImported(gen, std::move(*resPtr));
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void MachineSimulationController::onMachineImported(std::uint64_t generation,
+                                                    camx::sim::QmchImportResult result)
+{
+    if (generation != m_generation.load()) return;
+    if (!result.ok) {
+        const QString message =
+            QStringLiteral("机床加载失败：%1")
+                .arg(result.error.empty() ? QStringLiteral("未知错误")
+                                          : QString::fromStdString(result.error));
+        reportError(message);
+        setBusy(false);
+        return;
+    }
+
+    auto imported = std::make_shared<camx::sim::QmchImportResult>(std::move(result));
+    const camx::sim::MachineDefinition& def = imported->definition;
+
+    std::vector<MachinePartMesh> parts;
+    std::vector<int> partIndices;
+    parts.reserve(def.components.size());
+    partIndices.reserve(def.components.size());
+    for (std::size_t i = 0; i < def.components.size(); ++i) {
+        if (i >= imported->componentMeshes.size()) continue;
+        const camx::sim::TriMesh& mesh = imported->componentMeshes[i];
+        if (mesh.vertices.empty() || mesh.triangles.empty()) continue;
+        const camx::sim::MachineComponent& comp = def.components[i];
+
+        MachinePartMesh part;
+        part.id = static_cast<int>(i);
+        part.mesh = mesh;
+        part.r = comp.appearance.r;
+        part.g = comp.appearance.g;
+        part.b = comp.appearance.b;
+        part.transparency =
+            comp.draw == camx::sim::DrawStyle::Translucent ? 0.65 : 0.0;
+        part.visible = false; // 由 applyEnclosureVisibility 统一设置
+        parts.push_back(std::move(part));
+        partIndices.push_back(static_cast<int>(i));
+    }
+    // 显示使用按 ModelMatrix 预变换合并后的 componentMeshes;定义内原始 STL
+    // 仅解析时用于诊断,清空以免与显示网格重复驻留内存。
+    for (camx::sim::MachineComponent& comp : imported->definition.components)
+        comp.meshes.clear();
+
+    m_import = imported;
+    m_partComponentIndex = std::move(partIndices);
+    m_topology = camx::sim::classifyTopology(def);
+
+    if (m_viewport) {
+        m_viewport->machineClear();
+        m_viewport->machineSetParts(std::move(parts));
+        applyEnclosureVisibility();
+        m_viewport->machineFitAll();
+    }
+
+    // 清空旧轨迹。
+    m_timer->stop();
+    setTimelinePlaying(false);
+    m_samples.clear();
+    m_displayStep = 0;
+    m_totalSteps = 0;
+    emit displayStepChanged();
+    emit totalStepsChanged();
+    emit scrubEnabledChanged();
+
+    setMachineName(QString::fromStdString(def.name));
+    QString info = QStringLiteral("%1 · %2 · %3 部件")
+                       .arg(QString::fromStdString(camx::sim::toString(m_topology)))
+                       .arg(QString::fromStdString(def.machineType))
+                       .arg(static_cast<int>(def.components.size()));
+    if (!imported->warnings.empty()) {
+        info += QStringLiteral(" · %1 条警告")
+                    .arg(static_cast<int>(imported->warnings.size()));
+    }
+    setMachineInfo(info);
+
+    setBusy(false);
+    setStatus(QStringLiteral("机床已加载：%1").arg(m_machineName));
+    emit machineLoaded();
+}
+
+void MachineSimulationController::startNc(const QUrl& ncUrl, double toolLength,
+                                          double toolDiameter, double offsetX, double offsetY,
+                                          double offsetZ)
+{
+    if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
+        reportError(QStringLiteral("请先加载机床"));
+        return;
+    }
+    if (m_busy) {
+        reportError(QStringLiteral("正在处理中，请稍候"));
+        return;
+    }
+    const QString path = localPathFromUrl(ncUrl);
+    if (path.isEmpty()) {
+        reportError(QStringLiteral("请选择 NC 程序文件"));
+        return;
+    }
+    startTrajectory(false, path, toolLength, toolDiameter,
+                    camx::sim::Vec3{offsetX, offsetY, offsetZ});
+}
+
+void MachineSimulationController::startDemoPoses(double toolLength, double toolDiameter,
+                                                 double offsetX, double offsetY, double offsetZ)
+{
+    if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
+        reportError(QStringLiteral("请先加载机床"));
+        return;
+    }
+    if (m_busy) {
+        reportError(QStringLiteral("正在处理中，请稍候"));
+        return;
+    }
+    startTrajectory(true, QString(), toolLength, toolDiameter,
+                    camx::sim::Vec3{offsetX, offsetY, offsetZ});
+}
+
+void MachineSimulationController::startTrajectory(bool demoPoses, const QString& ncPath,
+                                                  double toolLength, double toolDiameter,
+                                                  const camx::sim::Vec3& offset)
+{
+    if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
+        reportError(QStringLiteral("请先加载机床"));
+        return;
+    }
+    if (m_busy) {
+        reportError(QStringLiteral("正在处理中，请稍候"));
+        return;
+    }
+    if (!(toolLength > 0.0) || !std::isfinite(toolLength) || !(toolDiameter > 0.0) ||
+        !std::isfinite(toolDiameter) || !std::isfinite(offset.x) ||
+        !std::isfinite(offset.y) || !std::isfinite(offset.z)) {
+        reportError(QStringLiteral("刀具参数非法：需满足刀长 L>0、直径 D>0、偏置为有限数"));
+        return;
+    }
+    if (!demoPoses && ncPath.isEmpty()) {
+        reportError(QStringLiteral("请选择 NC 程序文件"));
+        return;
+    }
+
+    m_cancel.store(true);
+    if (m_thread.joinable()) m_thread.join();
+    m_cancel.store(false);
+
+    const std::uint64_t gen = ++m_generation;
+    setBusy(true);
+    clearTrajectory();
+    if (m_viewport) m_viewport->simulationClear();
+    setStatus(demoPoses
+                  ? QStringLiteral("正在准备内置五轴刀路示例…")
+                  : QStringLiteral("正在解析 NC 并构建轨迹：%1 …")
+                        .arg(QFileInfo(ncPath).fileName()));
+
+    std::shared_ptr<const camx::sim::MachineDefinition> def(
+        m_import, &m_import->definition);
+
+    m_thread = std::thread([this, gen, demoPoses, ncPath, def, toolLength, toolDiameter,
+                            offset]() {
+        camx::sim::MachineTrajectory traj;
+        try {
+            camx::sim::MachineTrajectoryOptions opts;
+            opts.toolLength = toolLength;
+            opts.workpieceOffset = offset;
+            opts.checkLimits = true;
+            if (demoPoses) {
+                if (!m_cancel.load()) {
+                    traj = camx::sim::buildTrajectoryFromPoses(
+                        *def, camx::sim::makeDemoToolpathPoses(60), opts);
+                }
+            } else {
+                QFile file(ncPath);
+                if (!file.open(QIODevice::ReadOnly)) {
+                    traj.ok = false;
+                    traj.error =
+                        QStringLiteral("无法打开 NC 文件：%1").arg(ncPath).toStdString();
+                } else {
+                    const QByteArray bytes = file.readAll();
+                    file.close();
+                    if (!m_cancel.load()) {
+                        const std::string text(bytes.constData(),
+                                               static_cast<std::size_t>(bytes.size()));
+                        camx::sim::MachineNcProgram program =
+                            camx::sim::parseMachineNcText(text);
+                        if (!program.ok) {
+                            traj.ok = false;
+                            traj.error = program.error.empty()
+                                             ? std::string("NC 解析失败")
+                                             : program.error;
+                        } else {
+                            traj = camx::sim::buildTrajectoryFromNc(*def, program, opts);
+                        }
+                    }
+                }
+            }
+        } catch (const std::exception& e) {
+            traj.ok = false;
+            traj.error = std::string("异常：") + e.what();
+        } catch (...) {
+            traj.ok = false;
+            traj.error = "异常：未知错误";
+        }
+        if (m_cancel.load()) return;
+        auto trajPtr = std::make_shared<camx::sim::MachineTrajectory>(std::move(traj));
+        QMetaObject::invokeMethod(
+            this,
+            [this, gen, trajPtr, toolLength, toolDiameter, offset]() {
+                if (gen != m_generation.load()) return;
+                onTrajectoryFinished(gen, std::move(*trajPtr), toolLength, toolDiameter,
+                                     offset);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void MachineSimulationController::onTrajectoryFinished(
+    std::uint64_t generation, camx::sim::MachineTrajectory trajectory, double toolLength,
+    double toolDiameter, const camx::sim::Vec3& offset)
+{
+    if (generation != m_generation.load()) return;
+
+    if (!trajectory.ok || trajectory.samples.empty()) {
+        const QString reason =
+            !trajectory.error.empty()
+                ? QString::fromStdString(trajectory.error)
+                : (trajectory.ok ? QStringLiteral("轨迹为空") : QStringLiteral("未知错误"));
+        const QString message = QStringLiteral("机床仿真失败：%1").arg(reason);
+        reportError(message);
+        setBusy(false);
+        return;
+    }
+
+    m_samples = std::move(trajectory.samples);
+    m_topology = trajectory.topology;
+    m_toolLength = toolLength;
+    m_toolDiameter = toolDiameter;
+    m_workpieceOffset = offset;
+    m_displayStep = 0;
+    m_totalSteps = static_cast<int>(m_samples.size());
+    emit displayStepChanged();
+    emit totalStepsChanged();
+    emit scrubEnabledChanged();
+
+    if (m_viewport) {
+        const camx::sim::TriMesh mesh = makeToolCylinderMesh(toolDiameter, toolLength, 24);
+        m_viewport->machineSetToolMesh(mesh);
+        m_viewport->machineSetToolVisible(m_showTool);
+    }
+    applySample(0);
+
+    QString summary = QStringLiteral("轨迹就绪：%1 · %2 步")
+                          .arg(QString::fromStdString(camx::sim::toString(m_topology)))
+                          .arg(m_totalSteps);
+    if (!trajectory.warnings.empty()) {
+        summary += QStringLiteral(" · %1 条警告（%2）")
+                       .arg(static_cast<int>(trajectory.warnings.size()))
+                       .arg(QString::fromStdString(trajectory.warnings.front()));
+    }
+    setStatus(summary);
+    emit trajectoryReady();
+    setBusy(false);
+    play();
+}
+
+void MachineSimulationController::applyEnclosureVisibility()
+{
+    if (!m_viewport || !m_import) return;
+    if (m_partComponentIndex.empty()) return;
+
+    const camx::sim::MachineDefinition& def = m_import->definition;
+    const int n = static_cast<int>(def.components.size());
+    std::vector<bool> visible;
+    visible.reserve(m_partComponentIndex.size());
+    for (int ci : m_partComponentIndex) {
+        bool hiddenByEnclosure = false;
+        int cur = ci;
+        int guard = 0;
+        while (cur >= 0 && cur < n && guard++ <= n) {
+            const camx::sim::MachineComponentType type =
+                def.components[static_cast<std::size_t>(cur)].type;
+            if (type == camx::sim::MachineComponentType::Enclosure ||
+                type == camx::sim::MachineComponentType::Door) {
+                hiddenByEnclosure = true;
+                break;
+            }
+            cur = def.components[static_cast<std::size_t>(cur)].parent;
+        }
+        visible.push_back(m_showEnclosure || !hiddenByEnclosure);
+    }
+    m_viewport->machineSetVisibility(visible);
+}
+
+void MachineSimulationController::applySample(int index)
+{
+    if (!m_viewport || !m_import) return;
+    if (index < 0 || index >= static_cast<int>(m_samples.size())) return;
+    const camx::sim::MachineDefinition& def = m_import->definition;
+    const camx::sim::KinematicsState state = camx::sim::evaluateKinematics(
+        def, m_samples[static_cast<std::size_t>(index)].axes,
+        camx::sim::KinematicsOptions{m_toolLength, m_workpieceOffset});
+
+    std::vector<camx::sim::Mat4> worlds;
+    worlds.reserve(m_partComponentIndex.size());
+    for (int ci : m_partComponentIndex) {
+        if (ci >= 0 && ci < static_cast<int>(state.componentWorld.size()))
+            worlds.push_back(state.componentWorld[static_cast<std::size_t>(ci)]);
+        else
+            worlds.push_back(camx::sim::Mat4::identity());
+    }
+    m_viewport->machineSetPartTransforms(worlds);
+    m_viewport->machineSetToolPose(state.toolFrame);
+}
+
+void MachineSimulationController::clearTrajectory()
+{
+    if (m_timer) m_timer->stop();
+    setTimelinePlaying(false);
+    m_samples.clear();
+    m_displayStep = 0;
+    m_totalSteps = 0;
+    emit displayStepChanged();
+    emit totalStepsChanged();
+    emit scrubEnabledChanged();
+}
+
+void MachineSimulationController::play()
+{
+    if (m_samples.empty()) return;
+    const int last = static_cast<int>(m_samples.size()) - 1;
+    if (last <= 0) return;
+    if (m_timelinePlaying) return;
+    if (m_displayStep >= last) {
+        m_displayStep = 0;
+        emit displayStepChanged();
+        applySample(0);
+    }
+    m_timer->start();
+    setTimelinePlaying(true);
+}
+
+void MachineSimulationController::pause()
+{
+    if (m_timer) m_timer->stop();
+    setTimelinePlaying(false);
+}
+
+void MachineSimulationController::togglePlayback()
+{
+    if (m_timelinePlaying)
+        pause();
+    else
+        play();
+}
+
+void MachineSimulationController::seek(int step)
+{
+    pause();
+    if (m_samples.empty()) return;
+    const int n = std::clamp(step, 0, static_cast<int>(m_samples.size()) - 1);
+    if (m_displayStep != n) {
+        m_displayStep = n;
+        emit displayStepChanged();
+    }
+    applySample(n);
+}
+
+void MachineSimulationController::reset()
+{
+    m_cancel.store(true);
+    ++m_generation;
+    if (m_timer) m_timer->stop();
+    if (m_thread.joinable()) m_thread.join();
+    m_cancel.store(false);
+
+    setTimelinePlaying(false);
+    m_samples.clear();
+    m_import.reset();
+    m_partComponentIndex.clear();
+    m_topology = camx::sim::MachineTopology::Unsupported;
+    m_toolLength = 0.0;
+    m_toolDiameter = 12.0;
+    m_workpieceOffset = camx::sim::Vec3{0, 0, 0};
+    m_displayStep = 0;
+    m_totalSteps = 0;
+    emit displayStepChanged();
+    emit totalStepsChanged();
+    emit scrubEnabledChanged();
+
+    setBusy(false);
+    setStatus(QString());
+    setMachineName(QString());
+    setMachineInfo(QString());
+    if (m_viewport) m_viewport->machineClear();
+}
+
+void MachineSimulationController::fitView()
+{
+    if (m_viewport) m_viewport->machineFitAll();
+}
+
+void MachineSimulationController::onPlaybackTick()
+{
+    if (!m_timelinePlaying) return;
+    if (m_samples.empty()) {
+        pause();
+        return;
+    }
+    const int last = static_cast<int>(m_samples.size()) - 1;
+    if (m_displayStep >= last) {
+        pause();
+        return;
+    }
+    const int stepsPerTick = std::max(
+        1, static_cast<int>(std::lround(static_cast<double>(m_samples.size()) *
+                                        static_cast<double>(m_playbackSpeed) / 600.0)));
+    const int next = std::min(last, m_displayStep + stepsPerTick);
+    m_displayStep = next;
+    emit displayStepChanged();
+    applySample(next);
+    if (next >= last) pause();
+}
