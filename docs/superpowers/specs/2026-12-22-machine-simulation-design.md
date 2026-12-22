@@ -395,6 +395,7 @@ struct MachineNcBlock {
     bool incremental = false; // 当前 G91 生效(G90/G91 模态)
     bool hasI=false,hasJ=false,hasK=false;
     double i=0,j=0,k=0;
+    bool clockwise = false;   // G2=true, G3=false（仅 Arc 有效）
     bool rtcp = false;        // 当前 G43.4 生效
     bool machineCoords=false; // G53 块
     bool absolute = true;     // G90/G91

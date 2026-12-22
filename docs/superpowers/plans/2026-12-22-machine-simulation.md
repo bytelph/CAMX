@@ -748,6 +748,7 @@ struct MachineNcBlock {
     double word[6] = {0,0,0,0,0,0};  // 原始数值(已按 inch 缩放 X/Y/Z; 角度不缩放)
     bool hasI = false, hasJ = false, hasK = false;
     double i = 0, j = 0, k = 0;
+    bool clockwise = false;     // G2=true, G3=false（仅 Arc 有效）
     bool incremental = false;   // G91
     bool rtcp = false;          // G43.4 生效中(本块)
     bool machineCoords = false; // 本块带 G53
