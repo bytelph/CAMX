@@ -352,6 +352,23 @@ QmchImportResult importQmch(const std::filesystem::path& qmchPath) {
             def.components.push_back(std::move(extra));
             result.componentMeshes.push_back(std::move(transformed));
         }
+        // 门把手 (door_left_red / door_right_red) 挂到对应门部件下，随门一起运动。
+        int leftDoorIndex = -1, rightDoorIndex = -1;
+        for (int k = n; k < static_cast<int>(def.components.size()); ++k) {
+            const std::string lower = toLowerAscii(def.components[static_cast<std::size_t>(k)].name);
+            if (lower.find("toolchange") != std::string::npos ||
+                lower.find("red") != std::string::npos)
+                continue;
+            if (lower.find("door_left") != std::string::npos) leftDoorIndex = k;
+            else if (lower.find("door_right") != std::string::npos) rightDoorIndex = k;
+        }
+        for (int k = n; k < static_cast<int>(def.components.size()); ++k) {
+            const std::string lower = toLowerAscii(def.components[static_cast<std::size_t>(k)].name);
+            if (lower.find("door_left_red") != std::string::npos && leftDoorIndex >= 0)
+                def.components[static_cast<std::size_t>(k)].parent = leftDoorIndex;
+            else if (lower.find("door_right_red") != std::string::npos && rightDoorIndex >= 0)
+                def.components[static_cast<std::size_t>(k)].parent = rightDoorIndex;
+        }
     }
 
     // 若存在 STL 条目但全部读取失败 → 失败。

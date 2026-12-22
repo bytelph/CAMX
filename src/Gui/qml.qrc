@@ -39,6 +39,7 @@
         <file>qml/MachineSimulationDialog.qml</file>
         <file>qml/MachineModeSelector.qml</file>
         <file>qml/MachineSelector.qml</file>
+        <file>qml/MachineDoorButton.qml</file>
         <file>qml/SimModelPrecisionPanel.qml</file>
         <file>qml/SimDisplayPanel.qml</file>
         <file>qml/SimControlPanel.qml</file>

@@ -12,6 +12,7 @@
 // 线程模型沿用 SimulationController: generation + cancel 标记,worker 不访问 Qt 对象,
 // 结果经 QMetaObject::invokeMethod(this, lambda, Qt::QueuedConnection) 回到 GUI 线程。
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -49,6 +50,8 @@ class MachineSimulationController : public QObject {
                    NOTIFY showEnclosureChanged)
     Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
     Q_PROPERTY(bool showStock READ showStock WRITE setShowStock NOTIFY showStockChanged)
+    // 机床门开/关状态（工具栏开门按钮；带平滑动画）。
+    Q_PROPERTY(bool doorOpen READ doorOpen WRITE setDoorOpen NOTIFY doorOpenChanged)
     // 当前窗口视图是否显示机床（普通仿真模式下隐藏但保留全部状态，不重置）。
     Q_PROPERTY(bool machineVisible READ machineVisible WRITE setMachineVisible
                    NOTIFY machineVisibleChanged)
@@ -80,6 +83,8 @@ public:
     void setShowTool(bool show);
     bool showStock() const { return m_showStock; }
     void setShowStock(bool show);
+    bool doorOpen() const { return m_doorOpen; }
+    void setDoorOpen(bool open);
     bool machineVisible() const { return m_machineVisible; }
     void setMachineVisible(bool visible);
     QObject* cuttingController() const { return m_cuttingObject; }
@@ -127,6 +132,7 @@ signals:
     void showEnclosureChanged();
     void showToolChanged();
     void showStockChanged();
+    void doorOpenChanged();
     void machineVisibleChanged();
     void cuttingControllerChanged();
     void machineLoaded();
@@ -147,7 +153,9 @@ private:
                               std::shared_ptr<std::vector<double>> poseCornerRadius,
                               std::shared_ptr<std::vector<bool>> poseStartsOp);
     void onPlaybackTick();
+    void onDoorTick();
     void refreshToolMesh(double cornerRadius);
+    camx::sim::Mat4 doorTransformForComponent(int componentIndex) const;
     // 普通仿真时间轴（非机床切削）：由当前刀具位姿逆解机床轴值并驱动整机。
     bool followSimulationPose();
     std::shared_ptr<const camx::sim::TriMesh> makeTipToolMesh(double cornerRadius) const;
@@ -194,6 +202,17 @@ private:
     bool m_staticStockActive = false; // 是否使用静态毛坯对象（无共享切削页时回退）
     camx::sim::AxisValues m_lastAxes;
     bool m_hasLastAxes = false;
+    // 门开合动画
+    struct DoorSwing {
+        int componentIndex = -1;
+        camx::sim::Vec3 hinge{0, 0, 0};
+        double angleSign = 1.0; // 左门 -1，右门 +1
+    };
+    std::vector<DoorSwing> m_doorSwings;
+    bool m_doorOpen = false;
+    double m_doorProgress = 0.0;
+    QElapsedTimer m_doorClock;
+    QTimer* m_doorTimer = nullptr;
 
     QTimer* m_timer = nullptr;
     std::thread m_thread;

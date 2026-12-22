@@ -197,6 +197,8 @@ ApplicationWindow {
         machineSim.startThreeAxisDemoPoses(toolLength, toolDiameter, ox, oy, oz)
     }
     function setMachineShowEnclosure(on) { machineSim.showEnclosure = on }
+    function toggleMachineDoor() { machineSim.doorOpen = !machineSim.doorOpen }
+    function setMachineDoorOpen(on) { machineSim.doorOpen = !!on }
     function setMachineShowTool(on) { machineSim.showTool = on }
     function setMachineShowStock(on) { machineSim.showStock = on }
     function scrubSeek(step) {
@@ -280,6 +282,7 @@ ApplicationWindow {
     property int viewMode: 0
     readonly property bool machineMode: viewMode !== 0
     readonly property bool splitView: viewMode === 2
+    readonly property bool machineDoorOpen: machineSim.doorOpen
     property var availableMachines: []
     property string selectedMachinePath: ""
     property string loadedMachinePath: ""

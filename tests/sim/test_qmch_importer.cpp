@@ -105,7 +105,11 @@ int main() {
                 if (c.type == MachineComponentType::Enclosure ||
                     c.type == MachineComponentType::Door) {
                     ++extraEnclosureParts;
-                    CHECK(c.parent == 0);
+                    CHECK(c.parent >= 0);
+                    if (c.parent != 0) {
+                        CHECK(r.definition.components[static_cast<std::size_t>(c.parent)].type ==
+                              MachineComponentType::Door);
+                    }
                 }
                 CHECK(!r.componentMeshes[k].triangles.empty());
             }

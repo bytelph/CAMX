@@ -395,6 +395,10 @@ MachineSimulationController::MachineSimulationController(QObject* parent) : QObj
     m_timer = new QTimer(this);
     m_timer->setInterval(16);
     connect(m_timer, &QTimer::timeout, this, &MachineSimulationController::onPlaybackTick);
+
+    m_doorTimer = new QTimer(this);
+    m_doorTimer->setInterval(16);
+    connect(m_doorTimer, &QTimer::timeout, this, &MachineSimulationController::onDoorTick);
 }
 
 MachineSimulationController::~MachineSimulationController()
@@ -402,6 +406,7 @@ MachineSimulationController::~MachineSimulationController()
     m_cancel.store(true);
     ++m_generation;
     if (m_timer) m_timer->stop();
+    if (m_doorTimer) m_doorTimer->stop();
     if (m_thread.joinable()) m_thread.join();
 }
 
@@ -606,6 +611,70 @@ void MachineSimulationController::setMachineVisible(bool visible)
     emit machineVisibleChanged();
 }
 
+void MachineSimulationController::setDoorOpen(bool open)
+{
+    if (m_doorOpen == open) return;
+    m_doorOpen = open;
+    if (m_doorSwings.empty()) {
+        m_doorProgress = open ? 1.0 : 0.0;
+        emit doorOpenChanged();
+        return;
+    }
+    m_doorClock.restart();
+    if (m_doorTimer) m_doorTimer->start();
+    emit doorOpenChanged();
+}
+
+void MachineSimulationController::onDoorTick()
+{
+    const double dt =
+        m_doorClock.isValid() ? static_cast<double>(m_doorClock.restart()) / 1000.0
+                              : 0.016;
+    const double target = m_doorOpen ? 1.0 : 0.0;
+    const double step = std::clamp(dt, 0.0, 0.1) / 0.45; // 约 0.45 s 完成开/关门
+    if (m_doorProgress < target)
+        m_doorProgress = std::min(target, m_doorProgress + step);
+    else
+        m_doorProgress = std::max(target, m_doorProgress - step);
+    if (m_viewport && m_import) {
+        if (m_hasLastAxes)
+            applyAxes(m_lastAxes);
+        else
+            applyAxes(camx::sim::initialAxisValues(m_import->definition));
+    }
+    if (std::fabs(m_doorProgress - target) <= 1e-6) {
+        m_doorProgress = target;
+        if (m_doorTimer) m_doorTimer->stop();
+    }
+}
+
+camx::sim::Mat4 MachineSimulationController::doorTransformForComponent(
+    int componentIndex) const
+{
+    if (m_doorProgress <= 1e-9 || m_doorSwings.empty() || !m_import)
+        return camx::sim::Mat4::identity();
+    const auto& comps = m_import->definition.components;
+    const int n = static_cast<int>(comps.size());
+    int cur = componentIndex;
+    int guard = 0;
+    while (cur >= 0 && cur < n && guard++ <= n) {
+        for (const DoorSwing& swing : m_doorSwings) {
+            if (swing.componentIndex != cur) continue;
+            const double t = m_doorProgress * m_doorProgress * (3.0 - 2.0 * m_doorProgress);
+            const double angle =
+                swing.angleSign * (80.0 * camx::sim::kPi / 180.0) * t;
+            const camx::sim::Mat4 open =
+                camx::sim::Mat4::translation(swing.hinge) *
+                camx::sim::Mat4::rotation(
+                    camx::sim::Quat::fromAxisAngle({0.0, 0.0, 1.0}, angle)) *
+                camx::sim::Mat4::translation(swing.hinge * -1.0);
+            return open;
+        }
+        cur = comps[static_cast<std::size_t>(cur)].parent;
+    }
+    return camx::sim::Mat4::identity();
+}
+
 void MachineSimulationController::applyStaticStockVisibility()
 {
     if (!m_viewport) return;
@@ -748,6 +817,43 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
     m_pendingStock.reset();
     m_staticStockActive = false;
     m_hasLastAxes = false;
+
+    // 计算可开启的主门铰链（Hermle 双开门左铰在左外侧、右铰在右外侧，绕竖轴外开）。
+    m_doorSwings.clear();
+    if (m_doorTimer) m_doorTimer->stop();
+    m_doorProgress = 0.0;
+    if (m_doorOpen) {
+        m_doorOpen = false;
+        emit doorOpenChanged();
+    }
+    if (isHermleMachine(def)) {
+        for (int i = 0; i < static_cast<int>(def.components.size()); ++i) {
+            if (i >= static_cast<int>(imported->componentMeshes.size())) continue;
+            const std::string lower = lowerCopy(def.components[static_cast<std::size_t>(i)].name);
+            if (lower.find("red") != std::string::npos ||
+                lower.find("toolchange") != std::string::npos)
+                continue;
+            const bool left = lower.find("door_left") != std::string::npos;
+            const bool right = lower.find("door_right") != std::string::npos;
+            if (!left && !right) continue;
+            const camx::sim::TriMesh& mesh =
+                imported->componentMeshes[static_cast<std::size_t>(i)];
+            if (mesh.vertices.empty() || mesh.triangles.empty()) continue;
+            const camx::sim::Aabb b = mesh.boundingBox();
+            if (b.empty()) continue;
+            std::vector<double> ys;
+            ys.reserve(mesh.vertices.size());
+            for (const camx::sim::Vec3& v : mesh.vertices) ys.push_back(v.y);
+            const std::size_t mid = ys.size() / 2;
+            std::nth_element(ys.begin(), ys.begin() + static_cast<std::ptrdiff_t>(mid), ys.end());
+            DoorSwing swing;
+            swing.componentIndex = i;
+            swing.hinge = camx::sim::Vec3{left ? b.min.x : b.max.x, ys[mid],
+                                          0.5 * (b.min.z + b.max.z)};
+            swing.angleSign = left ? -1.0 : 1.0;
+            m_doorSwings.push_back(swing);
+        }
+    }
 
     if (m_viewport) {
         m_viewport->machineClear();
@@ -1214,10 +1320,11 @@ void MachineSimulationController::applyAxes(const camx::sim::AxisValues& axes)
     std::vector<camx::sim::Mat4> worlds;
     worlds.reserve(m_partComponentIndex.size());
     for (int ci : m_partComponentIndex) {
-        if (ci >= 0 && ci < static_cast<int>(state.componentWorld.size()))
-            worlds.push_back(state.componentWorld[static_cast<std::size_t>(ci)]);
-        else
-            worlds.push_back(camx::sim::Mat4::identity());
+        camx::sim::Mat4 w = (ci >= 0 && ci < static_cast<int>(state.componentWorld.size()))
+                                ? state.componentWorld[static_cast<std::size_t>(ci)]
+                                : camx::sim::Mat4::identity();
+        if (m_doorProgress > 1e-9) w = doorTransformForComponent(ci) * w;
+        worlds.push_back(w);
     }
     m_viewport->machineSetPartTransforms(worlds);
     m_viewport->machineSetToolPose(state.toolFrame);
@@ -1383,6 +1490,13 @@ void MachineSimulationController::reset()
     m_samples.clear();
     m_sampleToolCorner.clear();
     m_currentToolCorner = -1.0;
+    if (m_doorTimer) m_doorTimer->stop();
+    m_doorSwings.clear();
+    m_doorProgress = 0.0;
+    if (m_doorOpen) {
+        m_doorOpen = false;
+        emit doorOpenChanged();
+    }
     m_import.reset();
     m_partComponentIndex.clear();
     m_topology = camx::sim::MachineTopology::Unsupported;
