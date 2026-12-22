@@ -1120,7 +1120,6 @@ private:
             m_scene->eraseObject(m_machineTool);
             m_machineTool = Mayo::GraphicsObjectPtr();
         }
-        m_machineToolVisible = true;
         m_view->Invalidate();
     }
 
