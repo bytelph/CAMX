@@ -912,6 +912,7 @@ int main() {
         CHECK(r.report.outputTriangles < 1600u); // 固定边界时约 2534
         {
             NearEdgeStats agg;
+            std::size_t wallTris = 0, flatTris = 0;
             for (const auto& kv : r.chunks) {
                 if (!chunkHasDenseTriangle(visible.at(kv.first), 2.5)) continue;
                 const NearEdgeStats st = analyzeNearCoincidentEdges(kv.second);
@@ -919,7 +920,14 @@ int main() {
                 agg.pairs8 += st.pairs8;
                 agg.maxDeg = std::max(agg.maxDeg, st.maxDeg);
                 agg.minGapDeg = std::min(agg.minGapDeg, st.minGapDeg);
+                const ChunkMesh& cm = kv.second;
+                for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
+                    const float nz = cm.vertices[cm.indices[k]].nz;
+                    if (std::fabs(nz) > 0.9f) ++flatTris;
+                    else ++wallTris;
+                }
             }
+            std::printf("flatCircle faces: flat=%zu wall=%zu\n", flatTris, wallTris);
             // Delaunay 翻转后不再有 <3° 的近重合同端点边对（翻转前 12 对/3°、67 对/8°，
             // 最小夹角 0.54°）；顶点集合与圆弧边界不变，输出三角形数不变。
             CHECK(agg.pairs3 == 0);
@@ -1182,6 +1190,104 @@ int main() {
                     r.report.chunkCount, r.report.simplifiedChunks,
                     r.report.unchangedChunks, r.report.retriedChunks,
                     r.report.fallbackChunks, r.report.elapsedMs);
+    }
+
+    // ---- 15g. 单个内部直壁 Chunk 简化诊断 ----
+    {
+        const Aabb box{{0.0, 0.0, 0.0}, {60.0, 60.0, 20.0}};
+        ZMapModel zm = makeBoxZMapStock(box, 1.0);
+        for (int v = 0; v < zm.ny; ++v) {
+            for (int u = 0; u < zm.nx; ++u) {
+                const double x = zm.xMin + static_cast<double>(u) * zm.dx;
+                if (x >= 25.0 - 1e-9) zm.mutableHeight(u, v) = 10.0;
+            }
+        }
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0, 0, 0}, 10.0, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> vis;
+        const ChunkCoord c{2, 2, 0};
+        const ChunkSnapshot snap = chunks.createSnapshot(zm, c);
+        vis[c] = chunks.rebuild(snap);
+        CHECK(!vis[c].empty());
+        const std::size_t inT = vis[c].indices.size() / 3u;
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.dexelStepMm = 1.0;
+        p.layoutBounds = zm.bounds();
+        p.twoPointFiveAxis = true;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(vis, p);
+        CHECK(r.report.ok);
+        const ChunkMesh& cm = r.chunks.at(c);
+        int top = 0, bottom = 0, wallPos = 0, wallNeg = 0, other = 0;
+        for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
+            const MeshVertex& a = cm.vertices[cm.indices[k]];
+            if (a.nz > 0.9f) ++top;
+            else if (a.nz < -0.9f) ++bottom;
+            else if (a.nx > 0.9f) ++wallPos;
+            else if (a.nx < -0.9f) ++wallNeg;
+            else ++other;
+        }
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(top <= 4);
+        CHECK(bottom <= 2);
+        CHECK(wallPos <= 2);
+        CHECK(wallNeg == 0);
+        std::printf("singleWall: %zu -> %zu tris (top=%d bottom=%d +x=%d -x=%d other=%d) fallback=%zu\n",
+                    inT, cm.indices.size() / 3u, top, bottom, wallPos, wallNeg,
+                    other, r.report.fallbackChunks);
+    }
+
+    // ---- 15h. 斜向直壁 Chunk 简化诊断 ----
+    {
+        const Aabb box{{0.0, 0.0, 0.0}, {60.0, 60.0, 20.0}};
+        ZMapModel zm = makeBoxZMapStock(box, 1.0);
+        for (int v = 0; v < zm.ny; ++v) {
+            for (int u = 0; u < zm.nx; ++u) {
+                const double x = zm.xMin + static_cast<double>(u) * zm.dx;
+                const double y = zm.yMin + static_cast<double>(v) * zm.dy;
+                if (y > 0.5 * x + 1e-9) zm.mutableHeight(u, v) = 10.0;
+            }
+        }
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0, 0, 0}, 10.0, 1},
+                            GeometryTolerance{});
+        std::map<ChunkCoord, ChunkMesh> vis;
+        const ChunkCoord c{2, 1, 0};
+        const ChunkSnapshot snap = chunks.createSnapshot(zm, c);
+        vis[c] = chunks.rebuild(snap);
+        const std::size_t inT = vis[c].indices.size() / 3u;
+        ChunkSimplifyParams p;
+        p.chunkSize = 10.0;
+        p.dexelStepMm = 1.0;
+        p.layoutBounds = zm.bounds();
+        p.twoPointFiveAxis = true;
+        p.workerThreads = 1;
+        const ChunkSimplifyResult r = simplifyDisplayChunksLocal(vis, p);
+        CHECK(r.report.ok);
+        const ChunkMesh& cm = r.chunks.at(c);
+        int top = 0, bottom = 0, wallX = 0, wallY = 0, other = 0;
+        for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
+            const MeshVertex& a = cm.vertices[cm.indices[k]];
+            if (a.nz > 0.9f) ++top;
+            else if (a.nz < -0.9f) ++bottom;
+            else if (std::fabs(a.nx) > 0.9f) ++wallX;
+            else if (std::fabs(a.ny) > 0.9f) ++wallY;
+            else ++other;
+        }
+        // 斜向直壁在 Z-Map 里是阶梯棱线；全局直线判定后压平为单平面：
+        // 顶面(z20)+切削平面(z10) 各 2 三角形，竖直壁 2 三角形，底面 2。
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(top <= 4);
+        CHECK(bottom == 2);
+        CHECK(wallX + wallY + other <= 2);
+        CHECK(cm.indices.size() / 3u <= 10u);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.5 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.5 + 1e-5);
+        std::printf("diagonalWall: %zu -> %zu tris (top=%d bottom=%d wallX=%d wallY=%d other=%d) fallback=%zu dev=%.3g/%.3g\n",
+                    inT, cm.indices.size() / 3u, top, bottom, wallX, wallY,
+                    other, r.report.fallbackChunks,
+                    r.report.maxDeviationOutToInMm,
+                    r.report.maxDeviationInToOutMm);
     }
 
     // ---- 16. 纯平面密集块：直边共线边界点可移除，最简为 2 三角形 ----

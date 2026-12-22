@@ -123,6 +123,26 @@ Key3 pointKey(const Point3& p) {
             std::llround(p.z() * 1e9)};
 }
 
+// 跨 Chunk 的全局特征棱提示（用于区分直线阶梯槽壁与圆弧轮廓）。
+using HintKey = std::array<long long, 3>;
+HintKey hintKeyOf(const Vec3& p) {
+    // 1e-4 mm 量化兼容 float 坐标跨 Chunk 拼接，远小于 Dexel 采样步长。
+    return {std::llround(p.x * 1e4), std::llround(p.y * 1e4),
+            std::llround(p.z * 1e4)};
+}
+HintKey hintKeyOf(const Point3& p) {
+    return hintKeyOf(Vec3{p.x(), p.y(), p.z()});
+}
+using HintEdgeKey = std::pair<HintKey, HintKey>;
+HintEdgeKey hintEdgeKey(HintKey a, HintKey b) {
+    if (b < a) std::swap(a, b);
+    return {a, b};
+}
+struct GlobalFeatureHints {
+    // true = 整条特征折线近似直线（可压平）；false = 圆弧/弯曲轮廓（保留）。
+    std::map<HintEdgeKey, bool> edgeStraight;
+};
+
 struct BoundarySig {
     std::vector<Key3> vertices;
     std::vector<std::pair<Key3, Key3>> edges;
@@ -647,6 +667,44 @@ struct ChunkDeviation {
     double inToOut = 0.0;
 };
 
+// 预简化压平直线阶梯槽壁时，中间折叠顺序可能短暂造成法向变化，由最终校验/偏差门兜底。
+struct PassAllFilter {
+    template <typename Profile>
+    std::optional<typename Profile::Point> operator()(
+        const Profile&, std::optional<typename Profile::Point> op) const {
+        return op;
+    }
+};
+
+// 主简化 cost 包装：跳过指定边（竖直连接棱）不做折叠，其余沿用原 QEM cost。
+template <typename BaseCost, typename EdgeMap>
+class SkipEdgesCost {
+public:
+    using Update_tag = CGAL::Tag_true;
+    SkipEdgesCost(const BaseCost& base, EdgeMap skip) : base_(base), skip_(skip) {}
+    template <typename Profile>
+    std::optional<typename Profile::FT> operator()(
+        const Profile& profile,
+        const std::optional<typename Profile::Point>& placement) const {
+        const SurfaceMesh& sm = profile.surface_mesh();
+        if (get(skip_, edge(profile.v0_v1(), sm))) return std::nullopt;
+        return base_(profile, placement);
+    }
+    template <typename Mesh, typename VPM, typename GT>
+    void initialize(const Mesh& mesh, const VPM& vpm, const GT& gt) const {
+        base_.initialize(mesh, vpm, gt);
+    }
+    template <typename Profile, typename VertexDescT>
+    void update_after_collapse(const Profile& profile,
+                               const VertexDescT& vKept) const {
+        base_.update_after_collapse(profile, vKept);
+    }
+
+private:
+    BaseCost base_;
+    EdgeMap skip_;
+};
+
 using TriKey = std::array<Key3, 3>;
 TriKey triangleKey(const Point3& a, const Point3& b, const Point3& c) {
     TriKey k{pointKey(a), pointKey(b), pointKey(c)};
@@ -681,6 +739,207 @@ bool sparseTrianglesPreserved(const SurfaceMesh& sm,
         --it->second;
     }
     return true;
+}
+
+// 汇总所有显示 Chunk 的密集特征棱（忽略竖直连接棱），跨 Chunk 拼成全局特征折线并
+// 判断是否为直线阶梯槽壁（true=可压平）或圆弧/封闭轮廓（false=保持轮廓）。
+GlobalFeatureHints buildGlobalFeatureHints(
+    const std::map<ChunkCoord, ChunkMesh>& chunks, double weldEps,
+    double denseThreshold, double featureAngleDeg, double samplingStepMm) {
+    GlobalFeatureHints hints;
+    if (!(samplingStepMm > 0.0) || !(denseThreshold > 0.0)) return hints;
+    std::map<HintKey, Vec3> pos;
+    std::set<HintEdgeKey> edges;
+    const auto addEdge = [&](const Vec3& pa, const Vec3& pb) {
+        const HintKey ka = hintKeyOf(pa);
+        const HintKey kb = hintKeyOf(pb);
+        if (ka == kb) return;
+        const HintEdgeKey ek = hintEdgeKey(ka, kb);
+        if (!edges.insert(ek).second) return;
+        pos.emplace(ka, pa);
+        pos.emplace(kb, pb);
+    };
+    for (const auto& kv : chunks) {
+        const ChunkMesh& mesh = kv.second;
+        const std::size_t vc = mesh.vertices.size();
+        bool maybeDense = false;
+        for (std::size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
+            if (mesh.indices[k] >= vc || mesh.indices[k + 1] >= vc ||
+                mesh.indices[k + 2] >= vc)
+                continue;
+            const MeshVertex& a = mesh.vertices[mesh.indices[k]];
+            const MeshVertex& b = mesh.vertices[mesh.indices[k + 1]];
+            const MeshVertex& c = mesh.vertices[mesh.indices[k + 2]];
+            const double len = minEdgeLength(
+                Point3{a.px, a.py, a.pz}, Point3{b.px, b.py, b.pz},
+                Point3{c.px, c.py, c.pz});
+            if (len > 1e-12 && len < denseThreshold) {
+                maybeDense = true;
+                break;
+            }
+        }
+        if (!maybeDense) continue;
+        const chunk_detail::PartitionedChunk base =
+            chunk_detail::weldChunkMesh(mesh, weldEps);
+        if (base.triangles.empty()) continue;
+        const std::size_t nf = base.triangles.size();
+        std::vector<Vec3> normals(nf);
+        std::vector<char> dense(nf, 0);
+        for (std::size_t fi = 0; fi < nf; ++fi) {
+            const auto& t = base.triangles[fi];
+            const Vec3& a = base.positions[t[0]];
+            const Vec3& b = base.positions[t[1]];
+            const Vec3& c = base.positions[t[2]];
+            const Vec3 n = (b - a).cross(c - a);
+            const double len2 = n.lengthSq();
+            normals[fi] = len2 > 1e-24 ? n * (1.0 / std::sqrt(len2)) : Vec3{0, 0, 0};
+            const double minLen = minEdgeLength(Point3{a.x, a.y, a.z},
+                                                Point3{b.x, b.y, b.z},
+                                                Point3{c.x, c.y, c.z});
+            dense[fi] = (len2 > 1e-24 && minLen > 1e-12 &&
+                         minLen < denseThreshold)
+                            ? 1
+                            : 0;
+        }
+        struct EdgeFaces {
+            int f[2] = {-1, -1};
+            int count = 0;
+        };
+        std::map<std::pair<std::uint32_t, std::uint32_t>, EdgeFaces> ef;
+        for (std::size_t fi = 0; fi < nf; ++fi) {
+            const auto& t = base.triangles[fi];
+            for (int e = 0; e < 3; ++e) {
+                std::uint32_t u = t[e];
+                std::uint32_t v = t[(e + 1) % 3];
+                if (v < u) std::swap(u, v);
+                EdgeFaces& rec = ef[{u, v}];
+                if (rec.count < 2) rec.f[rec.count] = static_cast<int>(fi);
+                ++rec.count;
+            }
+        }
+        for (const auto& kvE : ef) {
+            const EdgeFaces& rec = kvE.second;
+            if (rec.count != 2) continue;
+            const int f1 = rec.f[0];
+            const int f2 = rec.f[1];
+            if (!dense[f1] || !dense[f2]) continue;
+            const double cosA =
+                std::clamp(normals[f1].dot(normals[f2]), -1.0, 1.0);
+            const double angleDeg = std::acos(cosA) * 180.0 / kPi;
+            if (!(angleDeg > featureAngleDeg)) continue;
+            const Vec3& pa = base.positions[kvE.first.first];
+            const Vec3& pb = base.positions[kvE.first.second];
+            const double dx = pb.x - pa.x;
+            const double dy = pb.y - pa.y;
+            const double dz = std::fabs(pb.z - pa.z);
+            const double dh = std::sqrt(dx * dx + dy * dy);
+            if (dz > 1e-9 && dh <= 1e-6 * std::max(1.0, dz))
+                continue; // 竖直连接棱
+            addEdge(pa, pb);
+        }
+    }
+    std::map<HintKey, std::vector<HintKey>> adj;
+    for (const HintEdgeKey& ek : edges) {
+        adj[ek.first].push_back(ek.second);
+        adj[ek.second].push_back(ek.first);
+    }
+    std::set<HintEdgeKey> visited;
+    const auto classifyChain = [&](const std::vector<HintKey>& chain) {
+        if (chain.size() < 2u) return;
+        bool straight = false;
+        const bool closed = chain.front() == chain.back();
+        if (!closed) {
+            bool sameZ = true;
+            const double z0 = pos.at(chain.front()).z;
+            for (const HintKey& k : chain) {
+                if (std::fabs(pos.at(k).z - z0) >
+                    1e-6 * std::max(1.0, samplingStepMm))
+                    sameZ = false;
+            }
+            if (sameZ) {
+                if (chain.size() == 2u) {
+                    straight = true;
+                } else {
+                    double mx = 0.0, my = 0.0;
+                    for (const HintKey& k : chain) {
+                        mx += pos.at(k).x;
+                        my += pos.at(k).y;
+                    }
+                    const double inv = 1.0 / static_cast<double>(chain.size());
+                    mx *= inv;
+                    my *= inv;
+                    double sxx = 0.0, sxy = 0.0, syy = 0.0;
+                    for (const HintKey& k : chain) {
+                        const double dx = pos.at(k).x - mx;
+                        const double dy = pos.at(k).y - my;
+                        sxx += dx * dx;
+                        sxy += dx * dy;
+                        syy += dy * dy;
+                    }
+                    if (sxx > 1e-18 || syy > 1e-18) {
+                        const double theta = 0.5 * std::atan2(2.0 * sxy, sxx - syy);
+                        const double nx = -std::sin(theta);
+                        const double ny = std::cos(theta);
+                        double maxRes = 0.0;
+                        for (const HintKey& k : chain) {
+                            const double dx = pos.at(k).x - mx;
+                            const double dy = pos.at(k).y - my;
+                            maxRes = std::max(maxRes, std::fabs(dx * nx + dy * ny));
+                        }
+                        straight = maxRes <= 0.5 * samplingStepMm;
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i + 1u < chain.size(); ++i)
+            hints.edgeStraight[hintEdgeKey(chain[i], chain[i + 1u])] = straight;
+    };
+    // 开放链：从非度2锚点出发。
+    for (const auto& kv : adj) {
+        if (kv.second.size() == 2u) continue;
+        for (const HintKey& nb : kv.second) {
+            if (!visited.insert(hintEdgeKey(kv.first, nb)).second) continue;
+            std::vector<HintKey> chain{kv.first, nb};
+            HintKey prev = kv.first;
+            HintKey cur = nb;
+            const std::size_t guard = pos.size() + 4u;
+            for (std::size_t step = 0; step < guard; ++step) {
+                const auto ait = adj.find(cur);
+                if (ait == adj.end() || ait->second.size() != 2u) break;
+                const HintKey nxt = (ait->second[0] == prev) ? ait->second[1]
+                                                              : ait->second[0];
+                if (!visited.insert(hintEdgeKey(cur, nxt)).second) break;
+                chain.push_back(nxt);
+                prev = cur;
+                cur = nxt;
+            }
+            classifyChain(chain);
+        }
+    }
+    // 剩余封闭环（圆弧/圆槽轮廓）统一标记为非直线。
+    for (const auto& kv : adj) {
+        for (const HintKey& nb : kv.second) {
+            if (visited.count(hintEdgeKey(kv.first, nb))) continue;
+            visited.insert(hintEdgeKey(kv.first, nb));
+            std::vector<HintKey> chain{kv.first};
+            HintKey prev = kv.first;
+            HintKey cur = nb;
+            const std::size_t guard = pos.size() + 4u;
+            for (std::size_t step = 0; step < guard; ++step) {
+                chain.push_back(cur);
+                if (cur == kv.first) break;
+                const auto ait = adj.find(cur);
+                if (ait == adj.end() || ait->second.size() != 2u) break;
+                const HintKey nxt = (ait->second[0] == prev) ? ait->second[1]
+                                                              : ait->second[0];
+                if (!visited.insert(hintEdgeKey(cur, nxt)).second) break;
+                prev = cur;
+                cur = nxt;
+            }
+            classifyChain(chain);
+        }
+    }
+    return hints;
 }
 
 ChunkDeviation measureChunkDeviation(const std::vector<Tri3>& baseTris,
@@ -719,11 +978,14 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                         const std::vector<Tri3>& baseTris, double eps,
                         double deviationFilterEps, double featureAngleDeg,
                         const std::atomic<bool>* cancel, bool denseOnly,
-                        double denseThreshold, const std::vector<TriKey>& sparseKeys,
-                        SurfaceMesh& workOut, ChunkDeviation& devOut, std::string& why,
-                        bool& cancelled) {
+                        double denseThreshold, double samplingStepMm,
+                        const GlobalFeatureHints* globalHints,
+                        const std::vector<TriKey>& sparseKeys, SurfaceMesh& workOut,
+                        ChunkDeviation& devOut, std::string& why, bool& cancelled,
+                        bool& featureFlattened) {
     (void)base;
     cancelled = false;
+    featureFlattened = false;
     SurfaceMesh work = baseSmesh;
     std::unique_ptr<TriTree> devTree;
     if (deviationFilterEps > 0.0 && !baseTris.empty()) {
@@ -735,6 +997,18 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
     auto prepassEdgePair =
         work.add_property_map<EdgeDesc, bool>("e:chunk_prepass", false);
     auto prepassEdge = prepassEdgePair.first;
+    auto denseFeatPair =
+        work.add_property_map<EdgeDesc, bool>("e:chunk_dense_feature", false);
+    auto denseFeature = denseFeatPair.first;
+    auto verticalFeatPair =
+        work.add_property_map<EdgeDesc, bool>("e:chunk_vertical_feature", false);
+    auto verticalFeature = verticalFeatPair.first;
+    auto flattenEdgePair =
+        work.add_property_map<EdgeDesc, bool>("e:chunk_flatten_feature", false);
+    auto flattenFeatureEdge = flattenEdgePair.first;
+    auto featRemPair =
+        work.add_property_map<VertexDesc, bool>("v:chunk_feat_removable", false);
+    auto featureRemovable = featRemPair.first;
     try {
         auto densePair = work.add_property_map<FaceDesc, bool>("f:chunk_dense", true);
         auto denseMap = densePair.first;
@@ -769,9 +1043,6 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
         };
 
         if (denseOnly) {
-            auto denseFeatPair =
-                work.add_property_map<EdgeDesc, bool>("e:chunk_dense_feature", false);
-            auto denseFeature = denseFeatPair.first;
             // 第一步：非边界边约束（密集/稀疏分界、特征棱），同时标记密集面之间的特征棱。
             for (auto e : work.edges()) {
                 if (isBorderEdge(e)) continue;
@@ -780,12 +1051,26 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 const FaceDesc f2 = work.face(work.opposite(h));
                 const bool bothDense = denseMap[f1] && denseMap[f2];
                 const bool denseFeat = bothDense && isFeatureConstrained(f1, f2);
+                bool vertical = false;
+                if (denseFeat) {
+                    const Point3& pu = work.point(work.source(h));
+                    const Point3& pv = work.point(work.target(h));
+                    const double dx = pv.x() - pu.x();
+                    const double dy = pv.y() - pu.y();
+                    const double dz = std::fabs(pv.z() - pu.z());
+                    const double dh = std::sqrt(dx * dx + dy * dy);
+                    if (dz > 1e-9 && dh <= 1e-6 * std::max(1.0, dz))
+                        vertical = true;
+                }
                 denseFeature[e] = denseFeat;
+                verticalFeature[e] = vertical;
                 ecm[e] = !bothDense || denseFeat;
             }
-            // 第二步：收集边界边与密集特征棱的顶点邻接。
+            // 第二步：收集边界边、特征棱（含竖直连接棱）与去竖直后的特征折线邻接。
             std::map<std::size_t, std::vector<VertexDesc>> borderNbrs;
             std::map<std::size_t, std::vector<VertexDesc>> featureNbrs;
+            std::map<std::size_t, std::vector<VertexDesc>> creaseNbrs;
+            std::map<std::size_t, VertexDesc> featureVertexById;
             for (auto e : work.edges()) {
                 const auto h = work.halfedge(e);
                 const VertexDesc u = work.source(h);
@@ -794,8 +1079,16 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                     borderNbrs[static_cast<std::size_t>(u)].push_back(v);
                     borderNbrs[static_cast<std::size_t>(v)].push_back(u);
                 } else if (denseFeature[e]) {
-                    featureNbrs[static_cast<std::size_t>(u)].push_back(v);
-                    featureNbrs[static_cast<std::size_t>(v)].push_back(u);
+                    const std::size_t uid = static_cast<std::size_t>(u);
+                    const std::size_t vid = static_cast<std::size_t>(v);
+                    featureNbrs[uid].push_back(v);
+                    featureNbrs[vid].push_back(u);
+                    featureVertexById[uid] = u;
+                    featureVertexById[vid] = v;
+                    if (!verticalFeature[e]) {
+                        creaseNbrs[uid].push_back(v);
+                        creaseNbrs[vid].push_back(u);
+                    }
                 }
             }
             // 边界顶点：只有"直线中间点且不关联受约束内部边"才允许移除。
@@ -815,35 +1108,123 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 removable[v] = removableV;
                 if (!removableV) protectedBoundaryKeys.push_back(pointKey(work.point(v)));
             }
-            // 内部特征棱顶点：位于直线特征折线中间且无其它受约束边时可移除；
-            // 特征拐角/端点/交点固定，避免扯动台阶/圆弧棱线。
-            auto featRemPair =
-                work.add_property_map<VertexDesc, bool>("v:chunk_feat_removable", false);
-            auto featureRemovable = featRemPair.first;
-            for (auto v : work.vertices()) {
-                const auto fit = featureNbrs.find(static_cast<std::size_t>(v));
+            const auto hasOtherConstrained = [&](VertexDesc v) {
+                for (auto h : halfedges_around_target(v, work)) {
+                    const auto e = edge(h, work);
+                    if (!isBorderEdge(e) && get(ecm, e) && !get(denseFeature, e))
+                        return true;
+                }
+                return false;
+            };
+            // 默认保护规则（与原实现一致）：内部特征顶点只在严格共线且无其它约束边
+            // 时局部移除；圆弧特征点因竖直连接棱成为度3锚点而保持轮廓。
+            for (const auto& kv : featureVertexById) {
+                const VertexDesc v = kv.second;
+                const std::size_t id = kv.first;
+                if (borderNbrs.find(id) != borderNbrs.end()) continue;
+                const auto fit = featureNbrs.find(id);
                 if (fit == featureNbrs.end()) continue;
-                if (borderNbrs.find(static_cast<std::size_t>(v)) != borderNbrs.end())
-                    continue; // 边界点已按边界规则判定
                 const std::vector<VertexDesc>& fn = fit->second;
                 bool removableF = false;
                 if (fn.size() == 2u &&
                     isStraightThrough(work.point(fn[0]), work.point(v),
-                                      work.point(fn[1]))) {
-                    bool otherConstrained = false;
-                    for (auto h : halfedges_around_target(v, work)) {
-                        const auto e = edge(h, work);
-                        if (!isBorderEdge(e) && get(ecm, e) && !get(denseFeature, e)) {
-                            otherConstrained = true;
-                            break;
-                        }
-                    }
-                    removableF = !otherConstrained;
+                                      work.point(fn[1])) &&
+                    !hasOtherConstrained(v)) {
+                    removableF = true;
                 }
                 featureRemovable[v] = removableF;
-                if (!removableF) protectedFeatureKeys.push_back(pointKey(work.point(v)));
+            }
+            // 全局跨 Chunk 特征提示：若整条去竖直特征折线被判定为直线阶梯槽壁，
+            // 压平其内部点（含度3锚点）；圆弧/封闭轮廓保持默认保护。
+            const auto vidOf = [](VertexDesc v) {
+                return static_cast<std::size_t>(v);
+            };
+            if (globalHints != nullptr && samplingStepMm > 0.0) {
+                const auto featEdgeKey = [&vidOf](VertexDesc a, VertexDesc b) {
+                    std::size_t x = vidOf(a);
+                    std::size_t y = vidOf(b);
+                    if (y < x) std::swap(x, y);
+                    return std::pair<std::size_t, std::size_t>{x, y};
+                };
+                std::set<std::size_t> anchors;
+                for (const auto& kv : featureVertexById) {
+                    const std::size_t id = kv.first;
+                    if (borderNbrs.find(id) != borderNbrs.end()) {
+                        anchors.insert(id);
+                        continue;
+                    }
+                    const auto cit = creaseNbrs.find(id);
+                    if (cit == creaseNbrs.end()) continue;
+                    const auto& cn = cit->second;
+                    if (cn.size() != 2u || cn[0] == cn[1] ||
+                        hasOtherConstrained(kv.second))
+                        anchors.insert(id);
+                }
+                std::set<std::pair<std::size_t, std::size_t>> visitedEdges;
+                for (const std::size_t aid : anchors) {
+                    const auto nit = creaseNbrs.find(aid);
+                    if (nit == creaseNbrs.end()) continue;
+                    for (VertexDesc nb : nit->second) {
+                        const VertexDesc a = featureVertexById.at(aid);
+                        if (!visitedEdges.insert(featEdgeKey(a, nb)).second)
+                            continue;
+                        std::vector<VertexDesc> chain{a, nb};
+                        VertexDesc prev = a;
+                        VertexDesc cur = nb;
+                        const std::size_t guard = featureVertexById.size() + 4u;
+                        for (std::size_t step = 0; step < guard; ++step) {
+                            const std::size_t cid = vidOf(cur);
+                            if (anchors.find(cid) != anchors.end()) break;
+                            const auto cit = creaseNbrs.find(cid);
+                            if (cit == creaseNbrs.end() || cit->second.size() != 2u)
+                                break;
+                            const VertexDesc nxt =
+                                (cit->second[0] == prev) ? cit->second[1]
+                                                         : cit->second[0];
+                            if (!visitedEdges.insert(featEdgeKey(cur, nxt)).second)
+                                break;
+                            chain.push_back(nxt);
+                            prev = cur;
+                            cur = nxt;
+                        }
+                        if (chain.size() < 3u || chain.front() == chain.back())
+                            continue;
+                        bool allStraight = true;
+                        for (std::size_t k = 0; k + 1u < chain.size(); ++k) {
+                            const HintEdgeKey hk = hintEdgeKey(
+                                hintKeyOf(work.point(chain[k])),
+                                hintKeyOf(work.point(chain[k + 1u])));
+                            const auto hit = globalHints->edgeStraight.find(hk);
+                            if (hit == globalHints->edgeStraight.end() ||
+                                !hit->second) {
+                                allStraight = false;
+                                break;
+                            }
+                        }
+                        if (!allStraight) continue;
+                        for (std::size_t k = 1u; k + 1u < chain.size(); ++k) {
+                            featureRemovable[chain[k]] = true;
+                            featureFlattened = true;
+                        }
+                        for (std::size_t k = 0; k + 1u < chain.size(); ++k) {
+                            const auto ep = edge(chain[k], chain[k + 1u], work);
+                            if (ep.second) flattenFeatureEdge[ep.first] = true;
+                        }
+                    }
+                }
+            }
+            {
+                std::set<std::size_t> protectedIds;
+                for (const auto& kv : featureVertexById) {
+                    const VertexDesc v = kv.second;
+                    if (borderNbrs.find(kv.first) != borderNbrs.end()) continue;
+                    if (!featureRemovable[v] && protectedIds.insert(kv.first).second)
+                        protectedFeatureKeys.push_back(pointKey(work.point(v)));
+                }
             }
             // 第三步：边界边与密集特征棱仅在至少一端可移除时放开（预简化用）。
+            // 竖直连接棱仅当端点已被压平（至少一端可移除）时解除约束，且永不作为
+            // 预简化折叠目标（prepassEdge=false），防止上下棱线互折破坏槽深。
             for (auto e : work.edges()) {
                 const auto h = work.halfedge(e);
                 const VertexDesc u = work.source(h);
@@ -853,7 +1234,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                     prepassEdge[e] = true;
                 } else if (denseFeature[e]) {
                     ecm[e] = !(featureRemovable[u] || featureRemovable[v]);
-                    prepassEdge[e] = true;
+                    prepassEdge[e] = !verticalFeature[e];
                 }
             }
         } else {
@@ -903,12 +1284,18 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                                        .get_placement(boundaryPlacement)
                                        .filter(filter));
             };
-            if (devTree) {
-                DeviationFilter<BaseFilter> filter(
-                    devTree.get(), deviationFilterEps, BaseFilter());
-                runPrepass(filter);
-            } else {
-                runPrepass(BaseFilter());
+            for (int prepassPass = 0; prepassPass < 3; ++prepassPass) {
+                const std::size_t before = work.number_of_vertices();
+                if (devTree) {
+                    DeviationFilter<BaseFilter> filter(
+                        devTree.get(), deviationFilterEps, BaseFilter());
+                    runPrepass(filter);
+                } else if (featureFlattened) {
+                    runPrepass(PassAllFilter());
+                } else {
+                    runPrepass(BaseFilter());
+                }
+                if (work.number_of_vertices() == before) break;
             }
             {
                 std::string prepassWhy;
@@ -937,17 +1324,28 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 const auto h = work.halfedge(e);
                 const FaceDesc f1 = work.face(h);
                 const FaceDesc f2 = work.face(work.opposite(h));
-                ecm[e] = !(denseMap[f1] && denseMap[f2]) ||
-                         isFeatureConstrained(f1, f2);
+                bool constrained = !(denseMap[f1] && denseMap[f2]) ||
+                                   isFeatureConstrained(f1, f2);
+                if (denseFeature[e]) {
+                    const VertexDesc u = work.source(h);
+                    const VertexDesc v = work.target(h);
+                    if (flattenFeatureEdge[e]) constrained = false;
+                    if (verticalFeature[e] &&
+                        (featureRemovable[u] || featureRemovable[v]))
+                        constrained = false;
+                }
+                ecm[e] = constrained;
             }
             auto runMain = [&](const auto& filter) {
                 GH gh(work);
                 SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
                     ecm, gh.get_placement());
+                SkipEdgesCost<GH, decltype(verticalFeature)> cost(
+                    gh, verticalFeature);
                 SMS::edge_collapse(work, stop,
                                    CGAL::parameters::geom_traits(Kernel())
                                        .edge_is_constrained_map(ecm)
-                                       .get_cost(gh.get_cost())
+                                       .get_cost(cost)
                                        .get_placement(basePlacement)
                                        .filter(filter));
             };
@@ -1125,10 +1523,11 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
             ChunkDeviation dev;
             std::string attemptWhy;
             bool cancelled = false;
+            bool featureFlattened = false;
             const bool ok = simplifyOneAttempt(
                 base, baseSmesh, baseSig, baseTris, eps, 0.0,
-                params.featureAngleDeg, cancel, false, 0.0, {}, work, dev,
-                attemptWhy, cancelled);
+                params.featureAngleDeg, cancel, false, 0.0, 0.0, nullptr, {},
+                work, dev, attemptWhy, cancelled, featureFlattened);
             if (cancelled) {
                 out.cancelled = true;
                 return out;
@@ -1302,6 +1701,9 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
         inputs.push_back(&kv.second);
     }
     const std::size_t n = keys.size();
+    const GlobalFeatureHints featureHints = buildGlobalFeatureHints(
+        displayChunks, params.weldEpsilonMm, denseThreshold,
+        params.featureAngleDeg, params.dexelStepMm);
 
     auto processChunk = [&](std::size_t idx) -> DisplayOutcome {
         DisplayOutcome out;
@@ -1375,16 +1777,23 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
             ChunkDeviation dev;
             std::string attemptWhy;
             bool cancelled = false;
+            bool featureFlattened = false;
             const double devFilterEps = attempt == 0 ? 0.0 : eps;
             const bool ok = simplifyOneAttempt(
                 base, baseSmesh, baseSig, baseTris, eps, devFilterEps,
-                params.featureAngleDeg, cancel, true, denseThreshold, sparseKeys,
-                work, dev, attemptWhy, cancelled);
+                params.featureAngleDeg, cancel, true, denseThreshold,
+                params.dexelStepMm, &featureHints, sparseKeys, work, dev,
+                attemptWhy, cancelled, featureFlattened);
             if (cancelled) {
                 out.cancelled = true;
                 return out;
             }
-            if (ok && dev.outToIn <= tol + slack && dev.inToOut <= tol + slack) {
+            const double flattenTol =
+                (featureFlattened && params.dexelStepMm > 0.0)
+                    ? std::max(tol, 0.5 * params.dexelStepMm)
+                    : tol;
+            if (ok && dev.outToIn <= flattenTol + slack &&
+                dev.inToOut <= flattenTol + slack) {
                 if (attempt > 0) chunkRetried = true;
                 accepted = true;
                 acceptedMesh = std::move(work);
