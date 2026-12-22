@@ -7,8 +7,10 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -145,6 +147,10 @@ QmchImportResult importQmch(const std::filesystem::path& qmchPath) {
     const std::filesystem::path qmchDir = qmchPath.parent_path();
     int stlEntries = 0;
     int stlLoaded = 0;
+    std::set<std::string> referencedStlNames;
+    Mat4 baseAssemblyMatrix = Mat4::identity();
+    bool hasBaseAssemblyMatrix = false;
+    int baseComponentIndex = -1;
 
     for (int i = 0; i < n; ++i) {
         const xml::Node& node = *compNodes[static_cast<std::size_t>(i)];
@@ -218,10 +224,19 @@ QmchImportResult importQmch(const std::filesystem::path& qmchPath) {
                 result.warnings.push_back("部件 \"" + comp.name + "\" 的 STL 条目缺少 File，已跳过");
                 continue;
             }
+            const std::string refLower =
+                toLowerAscii(std::filesystem::u8path(fileText).filename().u8string());
+            referencedStlNames.insert(refLower);
 
             Mat4 model = Mat4::identity();
             if (const xml::Node* mm = findChild(stlNode, "ModelMatrix")) {
                 model = parseModelMatrix(*mm);
+            }
+            if (toLowerAscii(trim(comp.name)) == "base" && baseComponentIndex < 0)
+                baseComponentIndex = i;
+            if (!hasBaseAssemblyMatrix && baseComponentIndex == i) {
+                baseAssemblyMatrix = model;
+                hasBaseAssemblyMatrix = true;
             }
             const std::filesystem::path stlPath =
                 qmchDir / std::filesystem::u8path(fileText);
@@ -272,6 +287,70 @@ QmchImportResult importQmch(const std::filesystem::path& qmchPath) {
                 break;
             }
             cur = def.components[static_cast<std::size_t>(cur)].parent;
+        }
+    }
+
+    // 补全未被 .qmch 引用的外壳/门/标识 STL（如 Hermle C42 库只登记了运动学关键
+    // 部件，其余外壳/门/标识与基座 STL 处于同一装配坐标系，装配变换即基座 STL 的
+    // ModelMatrix）。作为静态 Enclosure/Door 部件加入，参与显示与「隐藏外壳/门」。
+    if (hasBaseAssemblyMatrix) {
+        std::vector<std::filesystem::path> candidates;
+        std::error_code dirEc;
+        for (const auto& entry :
+             std::filesystem::directory_iterator(qmchDir, dirEc)) {
+            if (!entry.is_regular_file()) continue;
+            const std::string name = entry.path().filename().u8string();
+            const std::string lower = toLowerAscii(name);
+            if (lower.size() <= 4 || lower.substr(lower.size() - 4) != ".stl") continue;
+            if (referencedStlNames.find(lower) != referencedStlNames.end()) continue;
+            const bool enclosureRelated =
+                lower.find("enclosure") != std::string::npos ||
+                lower.find("door") != std::string::npos ||
+                lower.find("logo") != std::string::npos ||
+                lower.find("name") != std::string::npos;
+            if (!enclosureRelated) continue;
+            candidates.push_back(entry.path());
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                      return a.filename().u8string() < b.filename().u8string();
+                  });
+        for (const std::filesystem::path& stlPath : candidates) {
+            StlReadResult stl = readStlFile(stlPath);
+            if (!stl.ok || stl.mesh.triangles.empty()) {
+                result.warnings.push_back("无法读取补充外壳 STL \"" +
+                                          stlPath.filename().u8string() + "\": " +
+                                          stl.error);
+                continue;
+            }
+            MachineComponent extra;
+            extra.name = stlPath.stem().u8string();
+            const std::string lower = toLowerAscii(extra.name);
+            const bool isDoor = lower.find("door") != std::string::npos;
+            extra.type = isDoor ? MachineComponentType::Door
+                                : MachineComponentType::Enclosure;
+            extra.draw = DrawStyle::Shaded;
+            extra.parent = baseComponentIndex;
+            extra.appearance.r = 0.64f;
+            extra.appearance.g = 0.71f;
+            extra.appearance.b = 0.78f;
+
+            MachineMesh mm;
+            mm.relativePath = stlPath.filename().u8string();
+            mm.modelMatrix = baseAssemblyMatrix;
+            mm.mesh = stl.mesh;
+            extra.meshes.push_back(std::move(mm));
+
+            TriMesh transformed;
+            transformed.vertices.reserve(stl.mesh.vertices.size());
+            for (const Vec3& v : stl.mesh.vertices)
+                transformed.vertices.push_back(baseAssemblyMatrix.transformPoint(v));
+            transformed.triangles.reserve(stl.mesh.triangles.size());
+            for (const auto& tri : stl.mesh.triangles)
+                transformed.triangles.push_back(tri);
+
+            def.components.push_back(std::move(extra));
+            result.componentMeshes.push_back(std::move(transformed));
         }
     }
 

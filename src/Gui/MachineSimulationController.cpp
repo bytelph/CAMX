@@ -282,6 +282,31 @@ MachinePaint machinePaintFor(const camx::sim::MachineDefinition& def,
 
     if (isHermleMachine(def)) {
         paint.transparency = 0.0;
+        // 补充加载的外壳/门/标识 STL（名称由文件名派生）。
+        if (containsLower(name, "interior")) {
+            paint = {0.30f, 0.37f, 0.46f, 0.0, 0.20f, 0.78f, 0.42f, 0.40f};
+            return paint;
+        }
+        if (containsLower(name, "red")) {
+            paint = {0.80f, 0.26f, 0.22f, 0.0, 0.22f, 0.80f, 0.55f, 0.50f};
+            return paint;
+        }
+        if (containsLower(name, "grey")) {
+            paint = {0.32f, 0.38f, 0.44f, 0.0, 0.20f, 0.78f, 0.45f, 0.40f};
+            return paint;
+        }
+        if (containsLower(name, "fluid") || containsLower(name, "powerunit")) {
+            paint = {0.42f, 0.50f, 0.59f, 0.0, 0.22f, 0.80f, 0.55f, 0.45f};
+            return paint;
+        }
+        if (containsLower(name, "door")) {
+            paint = {0.60f, 0.68f, 0.75f, 0.0, 0.24f, 0.80f, 0.60f, 0.52f};
+            return paint;
+        }
+        if (containsLower(name, "enclosure")) {
+            paint = {0.66f, 0.73f, 0.80f, 0.0, 0.24f, 0.80f, 0.55f, 0.48f};
+            return paint;
+        }
         if (name == "base") {
             paint = {0.40f, 0.49f, 0.59f, 0.0, 0.24f, 0.80f, 0.55f, 0.42f};
         } else if (name == "y") {

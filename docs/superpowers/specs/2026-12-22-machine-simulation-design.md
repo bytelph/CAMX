@@ -266,9 +266,11 @@ struct MachineDefinition {
   的 `Front Door/Side Door/Tool Changer Door`，其 qmch `Type` 为 `linear`）
   也归为 `Door`（保留其原 `AxisLink`，首期不驱动）。未知类型归 `Other` 并记
   警告。`Turret` / `Spindle` / `Tool` 子元素只保留名称/属性字符串。
-- 只加载 `.qmch` 中被 `<STL>` 引用的文件；同目录下未被引用的 STL（如 Hermle42
-  的 `hermle_c42_enclosure_*.stl`/`door_*.stl`，没有定位矩阵与部件归属信
-  息）不自动挂载，避免猜测摆放。
+- 除 `.qmch` 中被 `<STL>` 引用的文件外，还会自动补全同目录下未被引用且文件名
+  含 `enclosure`/`door`/`logo`/`name` 的 STL（如 Hermle42 的外壳、门、红色
+  把手与标识）：这些附件与基座 STL 处于同一装配坐标系，使用基座首个 STL 的
+  ModelMatrix 作为装配变换，挂到 Base 部件下并归类为静态 `Enclosure`/`Door`
+  （参与「隐藏外壳/门」开关）；其他未引用文件（备用主轴/夹具/激光等）不加载。
 - 导入后调用 `validate()`：有 error 时返回失败与错误信息；仅 warning 时成功，
   警告随 `QmchImportResult` 返回（车床的重复 `Register`、`-Z`/`-Y` 轴方向均属
   正常数据，不失败）。

@@ -96,8 +96,20 @@ int main() {
             CHECK(r.ok); CHECK(r.error.empty());
             CHECK(r.definition.name == "Mill_5Axis_AC_Hermle42");
             CHECK(r.definition.machineType == "Mill");
-            CHECK(r.definition.components.size() == 10);
+            // 关键运动学部件 10 个 + 自动补全的外壳/门/标识（Hermle 库额外引用的 STL）。
+            CHECK(r.definition.components.size() > 10);
             CHECK(r.componentMeshes.size() == r.definition.components.size());
+            int extraEnclosureParts = 0;
+            for (std::size_t k = 10; k < r.definition.components.size(); ++k) {
+                const MachineComponent& c = r.definition.components[k];
+                if (c.type == MachineComponentType::Enclosure ||
+                    c.type == MachineComponentType::Door) {
+                    ++extraEnclosureParts;
+                    CHECK(c.parent == 0);
+                }
+                CHECK(!r.componentMeshes[k].triangles.empty());
+            }
+            CHECK(extraEnclosureParts >= 10);
             int ia = r.definition.findByRegister(AxisRegister::A);
             int ic = r.definition.findByRegister(AxisRegister::C);
             CHECK(ia >= 0 && ic >= 0);
