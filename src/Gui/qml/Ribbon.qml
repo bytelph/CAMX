@@ -42,18 +42,20 @@ Rectangle {
             { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
         ]},
         { title: "仿真", groups: [
+            { name: "模式", widget: "simMode" },
+            { name: "机床", widget: "simMachine", showWhen: "machine" },
             { name: "三轴切削", actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆", "平底刀铣方", "平底刀铣三角"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
             { name: "实测案例", actions: ["NC 文件仿真…", "机床仿真…"] },
             { name: "下刀", actions: ["球头竖直下刀"] },
-            { name: "模型", widget: "simModel" },
-            { name: "精度", widget: "simResolution" },
-            { name: "结果", widget: "simResultMode" },
-            { name: "毛坯", widget: "simSmoothShading" },
-            { name: "扫掠", widget: "simSweptVolume" },
+            { name: "模型", widget: "simModel", showWhen: "normal" },
+            { name: "精度", widget: "simResolution", showWhen: "normal" },
+            { name: "结果", widget: "simResultMode", showWhen: "normal" },
+            { name: "毛坯", widget: "simSmoothShading", showWhen: "normal" },
+            { name: "扫掠", widget: "simSweptVolume", showWhen: "normal" },
             { name: "刀具", widget: "simTool" },
             { name: "控制", actions: ["暂停", "重置"] },
-            { name: "导出", actions: ["导出毛坯 STL…"] },
+            { name: "导出", actions: ["导出毛坯 STL…"], showWhen: "normal" },
             { name: "速度", widget: "simPlaybackSpeed" }
         ]},
         { title: "配置", groups: [
@@ -265,9 +267,13 @@ Rectangle {
     // { type:"mode", target, text, mode } 显示/拾取模式项
     function buildMenuModel(tab) {
         var list = []
+        var isMachineMode = ribbon.target ? !!ribbon.target.machineMode : false
         for (var g = 0; g < tab.groups.length; g++) {
             var group = tab.groups[g]
-            if (group.widget === "simPlaybackSpeed") continue
+            if (group.widget === "simPlaybackSpeed" || group.widget === "simMode"
+                    || group.widget === "simMachine") continue
+            if (group.showWhen === "machine" && !isMachineMode) continue
+            if (group.showWhen === "normal" && isMachineMode) continue
             list.push({ type: "header", text: group.name })
             if (group.widget === "displayMode") {
                 for (var i = 0; i < ribbon.shapeModes.length; i++)

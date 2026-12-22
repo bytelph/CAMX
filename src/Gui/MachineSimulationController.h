@@ -86,6 +86,11 @@ public:
     // 内置三轴综合刀路示例（复用既有三轴综合测试的圆/方/三角/直线/下刀刀路）。
     Q_INVOKABLE void startThreeAxisDemoPoses(double toolLength, double toolDiameter,
                                              double offsetX, double offsetY, double offsetZ);
+    // 内置示例刀路统一入口(与普通仿真 Ribbon 动作一一对应):
+    //   0 五轴位姿示例, 1 三轴综合, 2 三轴双刀, 3 球头下刀,
+    //   4 平底刀铣圆, 5 平底刀铣方, 6 平底刀铣三角, 7 五轴 S 件。
+    Q_INVOKABLE void startBuiltinDemo(int kind, double toolLength, double toolDiameter,
+                                      double offsetX, double offsetY, double offsetZ);
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayback();

@@ -63,4 +63,7 @@ MachineTrajectory buildTrajectoryFromPoses(const MachineDefinition& def,
 // 内置五轴示例刀路位姿(segments+1 个样本),适配 XYZ-AC 与 XYZ-BC。
 std::vector<ToolpathPoseSample> makeDemoToolpathPoses(int segments = 60);
 
+// 既有「五轴 S 件」演示刀路位姿(与 SimulationController 中的 S 件中心线一致)。
+std::vector<ToolPose> makeFiveAxisSPoses(int segments = 60);
+
 } // namespace camx::sim

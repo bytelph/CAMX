@@ -22,6 +22,7 @@ ApplicationWindow {
     Component.onCompleted: {
         x = Math.round((Screen.width - width) / 2)
         y = Math.round((Screen.height - height) / 2)
+        refreshMachineList()
     }
     title: "CAMX — 计算机辅助制造"
     color: Theme.bg
@@ -69,33 +70,34 @@ ApplicationWindow {
         machineSim.reset()
         machineMode = false
     }
-    // —— 「仿真」页动作：转发给本窗口的 SimulationController ——
+    // —— 「仿真」页动作：按当前仿真模式转发给普通仿真或机床仿真控制器 ——
+    // 机床仿真模式下按钮驱动整机运动（刀路与普通仿真演示场景一致）；普通模式保持材料去除仿真。
     function runSDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(7, 20, 6, 0, 0, 0); return }
         simulation.runS()
     }
     function run3AxisDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(2, 20, 6, 0, 0, 0); return }
         simulation.run3AxisDemo()
     }
     function runCombinedDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(1, 20, 6, 0, 0, 0); return }
         simulation.runCombinedDemo()
     }
     function runBallHoleDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(3, 20, 6, 0, 0, 0); return }
         simulation.runBallHoleDemo()
     }
     function runFlatCircleDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(4, 20, 6, 0, 0, 0); return }
         simulation.runFlatCircleDemo()
     }
     function runSquareRingDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(5, 20, 6, 0, 0, 0); return }
         simulation.runSquareRingDemo()
     }
     function runTriangleRingDemo() {
-        leaveMachineMode()
+        if (machineMode) { machineSim.startBuiltinDemo(6, 20, 6, 0, 0, 0); return }
         simulation.runTriangleRingDemo()
     }
     // 「仿真 → 实测案例 → NC 文件仿真…」：先让用户选择 NC 与毛坯，再启动仿真。
@@ -111,17 +113,62 @@ ApplicationWindow {
     }
     function openMachineSimulationDialog() { machineSimulationDialog.open() }
     function machineFiles() { return machineSim.discoverMachineFiles() }
-    function loadMachineFile(path) { machineSim.loadMachine(localFileUrl(path)) }
+    function refreshMachineList() {
+        var list = machineSim.discoverMachineFiles()
+        availableMachines = list
+        if (selectedMachinePath === "" || list.indexOf(selectedMachinePath) < 0) {
+            var def = ""
+            for (var i = 0; i < list.length; ++i) {
+                if (list[i].indexOf("Mill_5Axis_AC_Hermle42") >= 0) {
+                    def = list[i]
+                    break
+                }
+            }
+            if (def === "" && list.length > 0)
+                def = list[0]
+            selectedMachinePath = def
+        }
+    }
+    // 工具栏「仿真模式」切换：默认普通仿真；进入机床仿真时自动加载所选机床(默认哈默五轴)。
+    function setSimulationMachineMode(on) {
+        on = !!on
+        if (machineMode === on) return
+        if (on) {
+            simulation.reset()
+            refreshMachineList()
+            machineMode = true
+            if (selectedMachinePath !== "")
+                machineSim.loadMachine(localFileUrl(selectedMachinePath))
+        } else {
+            machineSim.reset()
+            machineMode = false
+        }
+    }
+    // 工具栏「机床」下拉：立即更换当前机床（机床模式下重新加载）。
+    function selectMachine(path) {
+        if (!path) return
+        selectedMachinePath = path
+        if (machineMode) machineSim.loadMachine(localFileUrl(path))
+    }
+    function loadMachineFile(path) {
+        var p = path.toString()
+        if (availableMachines.indexOf(p) >= 0)
+            selectedMachinePath = p
+        machineSim.loadMachine(localFileUrl(p))
+    }
     function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, ox, oy, oz) {
+        simulation.reset()
         machineMode = true
         machineSim.startNcWithBlank(localFileUrl(ncUrl), localFileUrl(blankUrl),
                                     toolLength, toolDiameter, ox, oy, oz)
     }
     function startMachineDemo(toolLength, toolDiameter, ox, oy, oz) {
+        simulation.reset()
         machineMode = true
         machineSim.startDemoPoses(toolLength, toolDiameter, ox, oy, oz)
     }
     function startMachineThreeAxisDemo(toolLength, toolDiameter, ox, oy, oz) {
+        simulation.reset()
         machineMode = true
         machineSim.startThreeAxisDemoPoses(toolLength, toolDiameter, ox, oy, oz)
     }
@@ -151,7 +198,8 @@ ApplicationWindow {
     function resetSimulation() {
         if (machineMode) {
             machineSim.reset()
-            machineMode = false
+            if (selectedMachinePath !== "")
+                machineSim.loadMachine(localFileUrl(selectedMachinePath))
         } else {
             simulation.reset()
         }
@@ -174,7 +222,8 @@ ApplicationWindow {
     }
     // 「仿真 → 速度」：动画/面片刷新速度（0.02..1.0，1=m最大；不改变底层仿真计算）。
     function setSimulationPlaybackSpeed(speed) {
-        simulation.playbackSpeed = speed
+        if (machineMode) machineSim.playbackSpeed = speed
+        else simulation.playbackSpeed = speed
     }
     // 「仿真 → 扫掠」：显示/隐藏刀具扫掠体（半透明透视）。
     function setSimulationSweptVolume(on) {
@@ -182,7 +231,8 @@ ApplicationWindow {
     }
     // 「仿真 → 刀具」：显示/隐藏运动刀具（只影响显示）。
     function setSimulationToolVisible(on) {
-        simulation.showTool = on
+        if (machineMode) machineSim.showTool = on
+        else simulation.showTool = on
     }
 
     // 「仿真 → 毛坯」：哑光 / 光滑着色切换（仅影响显示，不改仿真数据）。
@@ -196,15 +246,19 @@ ApplicationWindow {
     readonly property bool simulationRunning: simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
     readonly property int simulationThreeAxisModel: simulation.threeAxisModel
-    readonly property real simulationPlaybackSpeed: simulation.playbackSpeed
+    readonly property real simulationPlaybackSpeed: machineMode ? machineSim.playbackSpeed
+                                                                 : simulation.playbackSpeed
     readonly property bool simulationSweptVolume: simulation.showSweptVolume
-    readonly property bool simulationToolVisible: simulation.showTool
+    readonly property bool simulationToolVisible: machineMode ? machineSim.showTool
+                                                              : simulation.showTool
     readonly property bool simulationSmoothShading: mainViewport.gfxViewport
                                                     ? mainViewport.gfxViewport.simulationSmoothShading
                                                     : false
 
     // —— 机床仿真状态 ——
     property bool machineMode: false
+    property var availableMachines: []
+    property string selectedMachinePath: ""
     property string machineLoadText: machineSim.status
     property string machineInfoText: machineSim.machineInfo
     property string machineNameText: machineSim.machineName

@@ -37,6 +37,8 @@
         <file>qml/ToolLibraryDialog.qml</file>
         <file>qml/NcSimulationDialog.qml</file>
         <file>qml/MachineSimulationDialog.qml</file>
+        <file>qml/MachineModeSelector.qml</file>
+        <file>qml/MachineSelector.qml</file>
         <file>qml/ToolGlyph.qml</file>
         <file>qml/DialogButton.qml</file>
         <file>qml/FormRow.qml</file>

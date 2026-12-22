@@ -117,6 +117,107 @@ camx::sim::TriMesh makeStockBoxMesh(double x0, double y0, double z0, double x1, 
     return mesh;
 }
 
+std::vector<camx::sim::ToolpathPoseSample> posesToSamples(
+    const std::vector<camx::sim::ToolPose>& poses)
+{
+    std::vector<camx::sim::ToolpathPoseSample> out;
+    out.reserve(poses.size());
+    for (const camx::sim::ToolPose& p : poses) {
+        camx::sim::ToolpathPoseSample s;
+        s.pose = p;
+        out.push_back(s);
+    }
+    return out;
+}
+
+void appendOpPoses(std::vector<camx::sim::ToolpathPoseSample>& out,
+                   const camx::sim::DemoOperation& op)
+{
+    for (const camx::sim::ToolPose& p : op.poses) {
+        camx::sim::ToolpathPoseSample s;
+        s.pose = p;
+        out.push_back(s);
+    }
+}
+
+// 按内置示例编号生成位姿流(与普通仿真的既有演示场景一致)。
+std::vector<camx::sim::ToolpathPoseSample> makeBuiltinDemoPoses(int kind)
+{
+    using namespace camx::sim;
+    std::vector<ToolpathPoseSample> out;
+    switch (kind) {
+    case 0:
+        return makeDemoToolpathPoses(60);
+    case 1: {
+        const ThreeAxisCombinedDemo demo = buildThreeAxisCombinedDemo(1.0);
+        const DemoOperation* ops[] = {&demo.circleOp,   &demo.squareOp,  &demo.triangleOp,
+                                      &demo.flatLineOp, &demo.ballLineOp, &demo.ballHoleOp};
+        for (const DemoOperation* op : ops) appendOpPoses(out, *op);
+        return out;
+    }
+    case 2: {
+        const ThreeAxisTwoLineDemo demo = buildThreeAxisTwoLineDemo(1.0, 10);
+        appendOpPoses(out, demo.flatOp);
+        appendOpPoses(out, demo.ballOp);
+        return out;
+    }
+    case 3: {
+        const BallHoleDemo demo = buildBallHoleDemo(1.0, 12);
+        appendOpPoses(out, demo.op);
+        return out;
+    }
+    case 4: {
+        const FlatCircleDemo demo = buildFlatCircleDemo(1.0, 48);
+        appendOpPoses(out, demo.op);
+        return out;
+    }
+    case 5: {
+        const SquareRingDemo demo = buildSquareRingDemo(1.0, 12);
+        appendOpPoses(out, demo.op);
+        return out;
+    }
+    case 6: {
+        const TriangleRingDemo demo = buildTriangleRingDemo(1.0, 12);
+        appendOpPoses(out, demo.op);
+        return out;
+    }
+    case 7:
+        return posesToSamples(makeFiveAxisSPoses(60));
+    default:
+        return out;
+    }
+}
+
+void builtinDemoStockBox(int kind, double& xMax, double& yMax, double& zMax)
+{
+    switch (kind) {
+    case 0: xMax = 200; yMax = 80; zMax = 40; return;
+    case 1: xMax = 150; yMax = 80; zMax = 20; return;
+    case 2: xMax = 100; yMax = 60; zMax = 20; return;
+    case 3: xMax = 40; yMax = 40; zMax = 20; return;
+    case 4:
+    case 5:
+    case 6: xMax = 100; yMax = 60; zMax = 20; return;
+    case 7: xMax = 200; yMax = 80; zMax = 40; return;
+    default: xMax = 0; yMax = 0; zMax = 0; return;
+    }
+}
+
+QString builtinDemoLabel(int kind)
+{
+    switch (kind) {
+    case 0: return QStringLiteral("五轴位姿示例");
+    case 1: return QStringLiteral("三轴综合");
+    case 2: return QStringLiteral("三轴双刀");
+    case 3: return QStringLiteral("球头下刀");
+    case 4: return QStringLiteral("平底刀铣圆");
+    case 5: return QStringLiteral("平底刀铣方");
+    case 6: return QStringLiteral("平底刀铣三角");
+    case 7: return QStringLiteral("五轴 S 件");
+    default: return QStringLiteral("内置示例");
+    }
+}
+
 } // namespace
 
 MachineSimulationController::MachineSimulationController(QObject* parent) : QObject(parent)
@@ -404,23 +505,14 @@ void MachineSimulationController::startNcWithBlank(const QUrl& ncUrl, const QUrl
         return;
     }
     const QString blankPath = localPathFromUrl(blankUrl);
-    startTrajectory(0, path, blankPath, toolLength, toolDiameter,
+    startTrajectory(-1, path, blankPath, toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
 void MachineSimulationController::startDemoPoses(double toolLength, double toolDiameter,
                                                  double offsetX, double offsetY, double offsetZ)
 {
-    if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
-        reportError(QStringLiteral("请先加载机床"));
-        return;
-    }
-    if (m_busy) {
-        reportError(QStringLiteral("正在处理中，请稍候"));
-        return;
-    }
-    startTrajectory(1, QString(), QString(), toolLength, toolDiameter,
-                    camx::sim::Vec3{offsetX, offsetY, offsetZ});
+    startBuiltinDemo(0, toolLength, toolDiameter, offsetX, offsetY, offsetZ);
 }
 
 void MachineSimulationController::startThreeAxisDemoPoses(double toolLength,
@@ -428,6 +520,13 @@ void MachineSimulationController::startThreeAxisDemoPoses(double toolLength,
                                                           double offsetX, double offsetY,
                                                           double offsetZ)
 {
+    startBuiltinDemo(1, toolLength, toolDiameter, offsetX, offsetY, offsetZ);
+}
+
+void MachineSimulationController::startBuiltinDemo(int kind, double toolLength,
+                                                   double toolDiameter, double offsetX,
+                                                   double offsetY, double offsetZ)
+{
     if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
         reportError(QStringLiteral("请先加载机床"));
         return;
@@ -436,7 +535,11 @@ void MachineSimulationController::startThreeAxisDemoPoses(double toolLength,
         reportError(QStringLiteral("正在处理中，请稍候"));
         return;
     }
-    startTrajectory(2, QString(), QString(), toolLength, toolDiameter,
+    if (kind < 0 || kind > 7) {
+        reportError(QStringLiteral("未知的内置示例"));
+        return;
+    }
+    startTrajectory(kind, QString(), QString(), toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
@@ -459,17 +562,20 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         reportError(QStringLiteral("刀具参数非法：需满足刀长 L>0、直径 D>0、偏置为有限数"));
         return;
     }
-    if (demoSource == 0 && ncPath.isEmpty()) {
+    if (demoSource < 0 && ncPath.isEmpty()) {
         reportError(QStringLiteral("请选择 NC 程序文件"));
         return;
     }
 
     // 毛坯:内置示例使用与既有案例一致的毛坯盒;NC 模式可选加载毛坯 STL。
     std::shared_ptr<const camx::sim::TriMesh> stock;
-    if (demoSource == 1) {
-        stock = std::make_shared<camx::sim::TriMesh>(makeStockBoxMesh(0, 0, 0, 200, 80, 40));
-    } else if (demoSource == 2) {
-        stock = std::make_shared<camx::sim::TriMesh>(makeStockBoxMesh(0, 0, 0, 150, 80, 20));
+    if (demoSource >= 0) {
+        double xMax = 0.0, yMax = 0.0, zMax = 0.0;
+        builtinDemoStockBox(demoSource, xMax, yMax, zMax);
+        if (xMax > 0.0 && yMax > 0.0 && zMax > 0.0) {
+            stock = std::make_shared<camx::sim::TriMesh>(
+                makeStockBoxMesh(0, 0, 0, xMax, yMax, zMax));
+        }
     } else if (!blankPath.isEmpty()) {
         const camx::sim::StlReadResult stl =
             camx::sim::readStlFile(std::filesystem::path(blankPath.toStdWString()));
@@ -492,12 +598,10 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
     setBusy(true);
     clearTrajectory();
     if (m_viewport) m_viewport->simulationClear();
-    setStatus(demoSource == 1
-                  ? QStringLiteral("正在准备内置五轴刀路示例…")
-                  : (demoSource == 2
-                         ? QStringLiteral("正在准备内置三轴综合刀路示例…")
-                         : QStringLiteral("正在解析 NC 并构建轨迹：%1 …")
-                               .arg(QFileInfo(ncPath).fileName())));
+    setStatus(demoSource >= 0
+                  ? QStringLiteral("正在准备内置%1刀路示例…").arg(builtinDemoLabel(demoSource))
+                  : QStringLiteral("正在解析 NC 并构建轨迹：%1 …")
+                        .arg(QFileInfo(ncPath).fileName()));
 
     std::shared_ptr<const camx::sim::MachineDefinition> def(
         m_import, &m_import->definition);
@@ -510,27 +614,10 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
             opts.toolLength = toolLength;
             opts.workpieceOffset = offset;
             opts.checkLimits = true;
-            if (demoSource == 1) {
+            if (demoSource >= 0) {
                 if (!m_cancel.load()) {
                     traj = camx::sim::buildTrajectoryFromPoses(
-                        *def, camx::sim::makeDemoToolpathPoses(60), opts);
-                }
-            } else if (demoSource == 2) {
-                if (!m_cancel.load()) {
-                    const camx::sim::ThreeAxisCombinedDemo demo =
-                        camx::sim::buildThreeAxisCombinedDemo(1.0);
-                    std::vector<camx::sim::ToolpathPoseSample> poses;
-                    const camx::sim::DemoOperation* ops[] = {
-                        &demo.circleOp,     &demo.squareOp,   &demo.triangleOp,
-                        &demo.flatLineOp,   &demo.ballLineOp, &demo.ballHoleOp};
-                    for (const camx::sim::DemoOperation* op : ops) {
-                        for (const camx::sim::ToolPose& p : op->poses) {
-                            camx::sim::ToolpathPoseSample sample;
-                            sample.pose = p;
-                            poses.push_back(sample);
-                        }
-                    }
-                    traj = camx::sim::buildTrajectoryFromPoses(*def, poses, opts);
+                        *def, makeBuiltinDemoPoses(demoSource), opts);
                 }
             } else {
                 QFile file(ncPath);

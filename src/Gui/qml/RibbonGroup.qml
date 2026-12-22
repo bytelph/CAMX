@@ -40,21 +40,53 @@ Item {
     // 内容区：位于分割线右侧，撑满组的高度；按钮靠上、分类标题靠下边框
     Item {
         id: contentArea
-        width: group.widget === "displayMode" ? displayModeSelector.width
-             : (group.widget === "pickMode" ? pickModeSelector.width
-             : (group.widget === "display" ? displayToggles.width
-             : (group.widget === "simModel" ? axisModelSelector.width
-             : (group.widget === "simPlaybackSpeed" ? playbackSpeedSlider.width
-             : (group.widget === "simResolution" ? resolutionSelector.width
-             : (group.widget === "simResultMode" ? resultModeToggle.width
-             : (group.widget === "simSweptVolume" ? sweptVolumeToggle.width
-             : (group.widget === "simTool" ? toolVisibilityToggle.width
-             : (group.widget === "simSmoothShading" ? smoothShadingToggle.width
-             : buttonsRow.width)))))))))
+        width: {
+            switch (group.widget) {
+            case "displayMode": return displayModeSelector.width
+            case "pickMode": return pickModeSelector.width
+            case "display": return displayToggles.width
+            case "simModel": return axisModelSelector.width
+            case "simPlaybackSpeed": return playbackSpeedSlider.width
+            case "simResolution": return resolutionSelector.width
+            case "simResultMode": return resultModeToggle.width
+            case "simSweptVolume": return sweptVolumeToggle.width
+            case "simTool": return toolVisibilityToggle.width
+            case "simSmoothShading": return smoothShadingToggle.width
+            case "simMode": return machineModeSelector.width
+            case "simMachine": return machineSelector.width
+            default: return buttonsRow.width
+            }
+        }
         anchors.left: divider.right
         anchors.leftMargin: group.showDivider ? 12 : 0
         anchors.top: parent.top
         anchors.bottom: parent.bottom
+
+        // 仿真模式切换（普通仿真 / 机床仿真）
+        MachineModeSelector {
+            id: machineModeSelector
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simMode"
+            target: group.host ? group.host.target : null
+            machineMode: (group.host && group.host.target)
+                         ? !!group.host.target.machineMode : false
+        }
+
+        // 机床选择（机床仿真模式）
+        MachineSelector {
+            id: machineSelector
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simMachine"
+            target: group.host ? group.host.target : null
+            machines: (group.host && group.host.target)
+                      ? group.host.target.availableMachines : []
+            selectedPath: (group.host && group.host.target)
+                          ? group.host.target.selectedMachinePath : ""
+        }
 
         // 显示模式图标按钮组（形状 + 网格）
         DisplayModeSelector {

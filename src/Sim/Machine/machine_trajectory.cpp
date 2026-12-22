@@ -408,4 +408,26 @@ std::vector<ToolpathPoseSample> makeDemoToolpathPoses(int segments) {
     return poses;
 }
 
+std::vector<ToolPose> makeFiveAxisSPoses(int segments) {
+    std::vector<ToolPose> poses;
+    if (segments <= 0) return poses;
+    const double x0 = 20.0, x1 = 180.0;
+    const double yCenter = 40.0, amp = 18.0;
+    const double zCut = 35.0;
+    const double L = x1 - x0;
+    const double k = 2.0 * kPi / L;
+    poses.reserve(static_cast<std::size_t>(segments) + 1);
+    for (int i = 0; i <= segments; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(segments);
+        const double x = x0 + L * t;
+        const double y = yCenter + amp * std::sin(k * (x - x0));
+        const double a = -0.35 * std::cos(k * (x - x0));
+        const double b = 0.35 * std::sin(k * (x - x0));
+        const Vec3 dir{std::sin(b) * std::cos(a), -std::sin(a),
+                       std::cos(a) * std::cos(b)};
+        poses.push_back(makeToolPose({x, y, zCut}, dir));
+    }
+    return poses;
+}
+
 } // namespace camx::sim
