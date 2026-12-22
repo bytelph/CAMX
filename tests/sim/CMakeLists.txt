@@ -294,6 +294,9 @@ add_executable(test_sim_machine_kinematics test_machine_kinematics.cpp)
 target_link_libraries(test_sim_machine_kinematics PRIVATE camx_sim)
 target_compile_definitions(test_sim_machine_kinematics PRIVATE CAMX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
+add_executable(test_sim_machine_nc test_machine_nc.cpp)
+target_link_libraries(test_sim_machine_nc PRIVATE camx_sim)
+
 add_executable(test_sim_mesh_stock
     test_mesh_stock.cpp
 )
@@ -391,6 +394,7 @@ if(MSVC)
         test_sim_stl_reader
         test_sim_qmch_importer
         test_sim_machine_kinematics
+        test_sim_machine_nc
         test_sim_mesh_stock
         test_sim_nc_milling_demo
         test_sim_roi_fast_path
@@ -464,6 +468,7 @@ add_test(NAME sim.nc_parser COMMAND test_sim_nc_parser)
 add_test(NAME sim.stl_reader COMMAND test_sim_stl_reader)
 add_test(NAME sim.qmch_importer COMMAND test_sim_qmch_importer)
 add_test(NAME sim.machine_kinematics COMMAND test_sim_machine_kinematics)
+add_test(NAME sim.machine_nc COMMAND test_sim_machine_nc)
 add_test(NAME sim.mesh_stock COMMAND test_sim_mesh_stock)
 add_test(NAME sim.nc_milling_demo COMMAND test_sim_nc_milling_demo)
 add_test(NAME sim.roi_fast_path COMMAND test_sim_roi_fast_path)

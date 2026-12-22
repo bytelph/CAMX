@@ -23,6 +23,7 @@ add_library(camx_sim STATIC
     NC/tool_pose.h
     NC/tool_pose_interpolator.h
     NC/tool_pose_interpolator.cpp
+    NC/nc_words.h
     NC/nc_program.h
     NC/nc_program.cpp
     Machine/machine_definition.h
@@ -35,6 +36,8 @@ add_library(camx_sim STATIC
     Machine/kinematics.cpp
     Machine/machine_ik.h
     Machine/machine_ik.cpp
+    Machine/machine_nc.h
+    Machine/machine_nc.cpp
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h

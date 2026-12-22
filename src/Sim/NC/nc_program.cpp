@@ -1,8 +1,9 @@
 #include "Sim/NC/nc_program.h"
 
+#include "Sim/NC/nc_words.h"
+
 #include <algorithm>
 #include <cmath>
-#include <cctype>
 #include <fstream>
 #include <sstream>
 
@@ -12,65 +13,10 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-struct Word {
-    char letter = 0;
-    double value = 0.0;
-    bool hasValue = false;
-};
-
 bool isIntegral(double v) { return std::fabs(v - std::round(v)) < 1e-9; }
 
-// 提取一行中的字母地址词;括号内为注释,分号后为行注释。
-std::vector<Word> tokenize(const std::string& line) {
-    std::vector<Word> words;
-    std::size_t i = 0;
-    while (i < line.size()) {
-        const char c = line[i];
-        if (std::isspace(static_cast<unsigned char>(c))) {
-            ++i;
-            continue;
-        }
-        if (c == '(') {
-            int depth = 1;
-            ++i;
-            while (i < line.size() && depth > 0) {
-                if (line[i] == '(') ++depth;
-                else if (line[i] == ')') --depth;
-                ++i;
-            }
-            continue;
-        }
-        if (c == ';' || c == '%') break;
-        if (std::isalpha(static_cast<unsigned char>(c))) {
-            Word w;
-            w.letter = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            ++i;
-            const std::size_t begin = i;
-            if (i < line.size() && (line[i] == '+' || line[i] == '-')) ++i;
-            bool sawDigit = false;
-            while (i < line.size() &&
-                   (std::isdigit(static_cast<unsigned char>(line[i])) || line[i] == '.')) {
-                if (std::isdigit(static_cast<unsigned char>(line[i]))) sawDigit = true;
-                ++i;
-            }
-            if (sawDigit) {
-                try {
-                    w.value = std::stod(line.substr(begin, i - begin));
-                    w.hasValue = true;
-                } catch (...) {
-                    w.hasValue = false;
-                }
-            }
-            words.push_back(w);
-            continue;
-        }
-        ++i;
-    }
-    return words;
-}
-
-bool axisValue(const std::vector<Word>& words, char letter, double& out) {
-    for (const Word& w : words) {
+bool axisValue(const std::vector<nc::Word>& words, char letter, double& out) {
+    for (const nc::Word& w : words) {
         if (w.letter == letter && w.hasValue) {
             out = w.value;
             return true;
@@ -102,7 +48,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
         ++lineNo;
         if (maxLines > 0 && static_cast<std::size_t>(lineNo) > maxLines) break;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        const std::vector<Word> words = tokenize(line);
+        const std::vector<nc::Word> words = nc::tokenizeLine(line);
         if (words.empty()) continue;
 
         int motion = -1;
@@ -113,7 +59,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
         int lineTool = -1;
         bool lineM06 = false;
 
-        for (const Word& w : words) {
+        for (const nc::Word& w : words) {
             if (w.letter == 'G' && w.hasValue) {
                 const double g = w.value;
                 if (isIntegral(g) && g >= 0.0 && g <= 3.0) {
