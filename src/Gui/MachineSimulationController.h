@@ -47,6 +47,7 @@ class MachineSimulationController : public QObject {
     Q_PROPERTY(bool showEnclosure READ showEnclosure WRITE setShowEnclosure
                    NOTIFY showEnclosureChanged)
     Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
+    Q_PROPERTY(bool showStock READ showStock WRITE setShowStock NOTIFY showStockChanged)
 
 public:
     explicit MachineSimulationController(QObject* parent = nullptr);
@@ -69,11 +70,17 @@ public:
     void setShowEnclosure(bool show);
     bool showTool() const { return m_showTool; }
     void setShowTool(bool show);
+    bool showStock() const { return m_showStock; }
+    void setShowStock(bool show);
 
     Q_INVOKABLE QStringList discoverMachineFiles() const;
     Q_INVOKABLE void loadMachine(const QUrl& qmchUrl);
     Q_INVOKABLE void startNc(const QUrl& ncUrl, double toolLength, double toolDiameter,
                              double offsetX, double offsetY, double offsetZ);
+    // NC 模式 + 可选毛坯 STL（工件坐标系显示，随工作台运动）。
+    Q_INVOKABLE void startNcWithBlank(const QUrl& ncUrl, const QUrl& blankUrl,
+                                      double toolLength, double toolDiameter,
+                                      double offsetX, double offsetY, double offsetZ);
     Q_INVOKABLE void startDemoPoses(double toolLength, double toolDiameter,
                                     double offsetX, double offsetY, double offsetZ);
     // 内置三轴综合刀路示例（复用既有三轴综合测试的圆/方/三角/直线/下刀刀路）。
@@ -99,6 +106,7 @@ signals:
     void playbackSpeedChanged();
     void showEnclosureChanged();
     void showToolChanged();
+    void showStockChanged();
     void machineLoaded();
     void trajectoryReady();
     void errorOccurred(const QString& message);
@@ -107,8 +115,9 @@ private:
     void applyEnclosureVisibility();
     void applyAxes(const camx::sim::AxisValues& axes);
     void applySample(int index);
-    void startTrajectory(int demoSource, const QString& ncPath, double toolLength,
-                         double toolDiameter, const camx::sim::Vec3& offset);
+    void startTrajectory(int demoSource, const QString& ncPath, const QString& blankPath,
+                         double toolLength, double toolDiameter,
+                         const camx::sim::Vec3& offset);
     void onMachineImported(std::uint64_t generation, camx::sim::QmchImportResult result);
     void onTrajectoryFinished(std::uint64_t generation, camx::sim::MachineTrajectory trajectory,
                               double toolLength, double toolDiameter,
@@ -143,6 +152,8 @@ private:
     qreal m_playbackSpeed = 1.0;
     bool m_showEnclosure = true;
     bool m_showTool = true;
+    bool m_showStock = true;
+    std::shared_ptr<const camx::sim::TriMesh> m_pendingStock;
 
     QTimer* m_timer = nullptr;
     std::thread m_thread;

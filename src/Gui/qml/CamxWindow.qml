@@ -112,9 +112,10 @@ ApplicationWindow {
     function openMachineSimulationDialog() { machineSimulationDialog.open() }
     function machineFiles() { return machineSim.discoverMachineFiles() }
     function loadMachineFile(path) { machineSim.loadMachine(localFileUrl(path)) }
-    function startMachineNc(ncUrl, toolLength, toolDiameter, ox, oy, oz) {
+    function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, ox, oy, oz) {
         machineMode = true
-        machineSim.startNc(localFileUrl(ncUrl), toolLength, toolDiameter, ox, oy, oz)
+        machineSim.startNcWithBlank(localFileUrl(ncUrl), localFileUrl(blankUrl),
+                                    toolLength, toolDiameter, ox, oy, oz)
     }
     function startMachineDemo(toolLength, toolDiameter, ox, oy, oz) {
         machineMode = true
@@ -126,6 +127,7 @@ ApplicationWindow {
     }
     function setMachineShowEnclosure(on) { machineSim.showEnclosure = on }
     function setMachineShowTool(on) { machineSim.showTool = on }
+    function setMachineShowStock(on) { machineSim.showStock = on }
     function scrubSeek(step) {
         if (machineMode) machineSim.seek(step)
         else simulation.seek(step)

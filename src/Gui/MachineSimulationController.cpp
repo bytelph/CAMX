@@ -4,6 +4,7 @@
 
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Machine/machine_nc.h"
+#include "Sim/Stock/stl_reader.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -102,6 +103,20 @@ camx::sim::TriMesh makeToolCylinderMesh(double diameter, double length, int seg 
     return mesh;
 }
 
+// 工件坐标系内的轴对齐毛坯盒网格(12 三角形,外法线朝外)。
+camx::sim::TriMesh makeStockBoxMesh(double x0, double y0, double z0, double x1, double y1,
+                                    double z1)
+{
+    using namespace camx::sim;
+    TriMesh mesh;
+    mesh.vertices = {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+                     {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}};
+    mesh.triangles = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                      {0, 1, 5}, {0, 5, 4}, {2, 3, 7}, {2, 7, 6},
+                      {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}};
+    return mesh;
+}
+
 } // namespace
 
 MachineSimulationController::MachineSimulationController(QObject* parent) : QObject(parent)
@@ -123,7 +138,10 @@ void MachineSimulationController::setViewport(GraphicsViewport* viewport)
 {
     if (m_viewport == viewport) return;
     m_viewport = viewport;
-    if (m_viewport) m_viewport->machineSetToolVisible(m_showTool);
+    if (m_viewport) {
+        m_viewport->machineSetToolVisible(m_showTool);
+        m_viewport->machineSetStockVisible(m_showStock);
+    }
     emit viewportChanged();
 }
 
@@ -192,6 +210,14 @@ void MachineSimulationController::setShowTool(bool show)
     m_showTool = show;
     if (m_viewport) m_viewport->machineSetToolVisible(show);
     emit showToolChanged();
+}
+
+void MachineSimulationController::setShowStock(bool show)
+{
+    if (m_showStock == show) return;
+    m_showStock = show;
+    if (m_viewport) m_viewport->machineSetStockVisible(show);
+    emit showStockChanged();
 }
 
 QStringList MachineSimulationController::discoverMachineFiles() const
@@ -315,6 +341,7 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
     m_toolLength = 0.0;
     m_toolDiameter = 12.0;
     m_workpieceOffset = camx::sim::Vec3{0, 0, 0};
+    m_pendingStock.reset();
 
     if (m_viewport) {
         m_viewport->machineClear();
@@ -355,6 +382,14 @@ void MachineSimulationController::startNc(const QUrl& ncUrl, double toolLength,
                                           double toolDiameter, double offsetX, double offsetY,
                                           double offsetZ)
 {
+    startNcWithBlank(ncUrl, QUrl(), toolLength, toolDiameter, offsetX, offsetY, offsetZ);
+}
+
+void MachineSimulationController::startNcWithBlank(const QUrl& ncUrl, const QUrl& blankUrl,
+                                                   double toolLength, double toolDiameter,
+                                                   double offsetX, double offsetY,
+                                                   double offsetZ)
+{
     if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
         reportError(QStringLiteral("请先加载机床"));
         return;
@@ -368,7 +403,8 @@ void MachineSimulationController::startNc(const QUrl& ncUrl, double toolLength,
         reportError(QStringLiteral("请选择 NC 程序文件"));
         return;
     }
-    startTrajectory(0, path, toolLength, toolDiameter,
+    const QString blankPath = localPathFromUrl(blankUrl);
+    startTrajectory(0, path, blankPath, toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
@@ -383,7 +419,7 @@ void MachineSimulationController::startDemoPoses(double toolLength, double toolD
         reportError(QStringLiteral("正在处理中，请稍候"));
         return;
     }
-    startTrajectory(1, QString(), toolLength, toolDiameter,
+    startTrajectory(1, QString(), QString(), toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
@@ -400,11 +436,12 @@ void MachineSimulationController::startThreeAxisDemoPoses(double toolLength,
         reportError(QStringLiteral("正在处理中，请稍候"));
         return;
     }
-    startTrajectory(2, QString(), toolLength, toolDiameter,
+    startTrajectory(2, QString(), QString(), toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
 void MachineSimulationController::startTrajectory(int demoSource, const QString& ncPath,
+                                                  const QString& blankPath,
                                                   double toolLength, double toolDiameter,
                                                   const camx::sim::Vec3& offset)
 {
@@ -426,6 +463,26 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         reportError(QStringLiteral("请选择 NC 程序文件"));
         return;
     }
+
+    // 毛坯:内置示例使用与既有案例一致的毛坯盒;NC 模式可选加载毛坯 STL。
+    std::shared_ptr<const camx::sim::TriMesh> stock;
+    if (demoSource == 1) {
+        stock = std::make_shared<camx::sim::TriMesh>(makeStockBoxMesh(0, 0, 0, 200, 80, 40));
+    } else if (demoSource == 2) {
+        stock = std::make_shared<camx::sim::TriMesh>(makeStockBoxMesh(0, 0, 0, 150, 80, 20));
+    } else if (!blankPath.isEmpty()) {
+        const camx::sim::StlReadResult stl =
+            camx::sim::readStlFile(std::filesystem::path(blankPath.toStdWString()));
+        if (!stl.ok || stl.mesh.triangles.empty()) {
+            reportError(QStringLiteral("毛坯 STL 读取失败：%1")
+                            .arg(stl.error.empty()
+                                     ? QStringLiteral("无有效三角形")
+                                     : QString::fromStdString(stl.error)));
+            return;
+        }
+        stock = std::make_shared<camx::sim::TriMesh>(stl.mesh);
+    }
+    m_pendingStock = stock;
 
     m_cancel.store(true);
     if (m_thread.joinable()) m_thread.join();
@@ -552,6 +609,12 @@ void MachineSimulationController::onTrajectoryFinished(
         const camx::sim::TriMesh mesh = makeToolCylinderMesh(toolDiameter, toolLength, 24);
         m_viewport->machineSetToolMesh(mesh);
         m_viewport->machineSetToolVisible(m_showTool);
+        if (m_pendingStock) {
+            m_viewport->machineSetStockMesh(*m_pendingStock);
+            m_viewport->machineSetStockVisible(m_showStock);
+        } else {
+            m_viewport->machineSetStockVisible(false);
+        }
     }
     applySample(0);
 
@@ -614,6 +677,7 @@ void MachineSimulationController::applyAxes(const camx::sim::AxisValues& axes)
     }
     m_viewport->machineSetPartTransforms(worlds);
     m_viewport->machineSetToolPose(state.toolFrame);
+    m_viewport->machineSetStockPose(state.workpieceWorld);
 }
 
 void MachineSimulationController::applySample(int index)
@@ -689,6 +753,7 @@ void MachineSimulationController::reset()
     m_import.reset();
     m_partComponentIndex.clear();
     m_topology = camx::sim::MachineTopology::Unsupported;
+    m_pendingStock.reset();
     m_toolLength = 0.0;
     m_toolDiameter = 12.0;
     m_workpieceOffset = camx::sim::Vec3{0, 0, 0};

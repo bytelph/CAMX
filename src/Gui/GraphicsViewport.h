@@ -182,6 +182,10 @@ public:
     void machineSetToolMesh(const camx::sim::TriMesh& mesh);   // 主轴基准系内网格
     void machineSetToolPose(const camx::sim::Mat4& spindleWorld);
     void machineSetToolVisible(bool on);
+    // 毛坯（工件坐标系内网格，随工件装夹/转台世界矩阵运动）。
+    void machineSetStockMesh(const camx::sim::TriMesh& mesh);
+    void machineSetStockPose(const camx::sim::Mat4& workpieceWorld);
+    void machineSetStockVisible(bool on);
     void machineClear();
     void machineFitAll();
 
@@ -253,6 +257,9 @@ private:
         std::shared_ptr<camx::sim::TriMesh> pendingMachineToolMesh;
         std::shared_ptr<camx::sim::Mat4> pendingMachineToolPose;
         int pendingMachineToolVisible = -1;
+        std::shared_ptr<camx::sim::TriMesh> pendingMachineStockMesh;
+        std::shared_ptr<camx::sim::Mat4> pendingMachineStockPose;
+        int pendingMachineStockVisible = -1;
         bool pendingMachineClear = false;
         bool pendingMachineFit = false;
     };

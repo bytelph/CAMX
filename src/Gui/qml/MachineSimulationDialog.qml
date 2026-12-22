@@ -25,6 +25,7 @@ Window {
     property int currentIndex: -1
     property url qmchUrl: ""
     property url ncUrl: ""
+    property url blankUrl: ""
     property int sourceMode: 0   // 0 = NC 程序，1 = 内置五轴刀路示例
 
     readonly property color textColor: "#2b3038"
@@ -114,7 +115,7 @@ Window {
         var oy = parseFloat(offsetYField.text)
         var oz = parseFloat(offsetZField.text)
         if (sourceMode === 0)
-            ownerWindow.startMachineNc(ncUrl.toString(), l, d, ox, oy, oz)
+            ownerWindow.startMachineNc(ncUrl.toString(), blankUrl.toString(), l, d, ox, oy, oz)
         else if (sourceMode === 1)
             ownerWindow.startMachineDemo(l, d, ox, oy, oz)
         else
@@ -131,6 +132,7 @@ Window {
         if (ownerWindow) {
             ownerWindow.setMachineShowEnclosure(showEnclosureCheck.checked)
             ownerWindow.setMachineShowTool(showToolCheck.checked)
+            ownerWindow.setMachineShowStock(showStockCheck.checked)
         }
         visible = true
         raise()
@@ -337,6 +339,41 @@ Window {
                 onClicked: ncFileDialog.open()
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            visible: dlg.sourceMode === 0
+            TextField {
+                id: blankField
+                Layout.fillWidth: true
+                height: 30
+                text: dlg.displayPath(dlg.blankUrl)
+                readOnly: true
+                selectByMouse: true
+                placeholderText: "毛坯 STL（可选，按工件坐标显示）"
+                color: dlg.textColor
+                placeholderTextColor: "#9aa0a8"
+                font.pixelSize: 12
+                font.family: Theme.fontFamily
+                verticalAlignment: TextInput.AlignVCenter
+                leftPadding: 8
+                rightPadding: 8
+                background: Rectangle {
+                    radius: 3
+                    color: "#ffffff"
+                    border.color: dlg.lineColor
+                    border.width: 1
+                }
+            }
+            DialogButton {
+                text: "浏览…"
+                onClicked: blankFileDialog.open()
+            }
+            DialogButton {
+                text: "清除"
+                onClicked: dlg.blankUrl = ""
+            }
+        }
         Text {
             Layout.fillWidth: true
             visible: dlg.sourceMode !== 0
@@ -419,6 +456,14 @@ Window {
                 font.family: Theme.fontFamily
                 onToggled: if (dlg.ownerWindow) dlg.ownerWindow.setMachineShowTool(checked)
             }
+            CheckBox {
+                id: showStockCheck
+                text: "显示毛坯"
+                checked: true
+                font.pixelSize: 12
+                font.family: Theme.fontFamily
+                onToggled: if (dlg.ownerWindow) dlg.ownerWindow.setMachineShowStock(checked)
+            }
         }
 
         Item { Layout.fillHeight: true }
@@ -471,5 +516,14 @@ Window {
             "所有文件 (*)"
         ]
         onAccepted: dlg.ncUrl = selectedFile
+    }
+
+    FileDialog {
+        id: blankFileDialog
+        parentWindow: dlg
+        title: "选择毛坯 STL"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["STL 模型 (*.stl *.STL)"]
+        onAccepted: dlg.blankUrl = selectedFile
     }
 }

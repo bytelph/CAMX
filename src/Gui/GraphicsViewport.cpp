@@ -284,6 +284,9 @@ public:
         viewport->m_input->pendingMachineToolMesh.reset();
         viewport->m_input->pendingMachineToolPose.reset();
         viewport->m_input->pendingMachineToolVisible = -1;
+        viewport->m_input->pendingMachineStockMesh.reset();
+        viewport->m_input->pendingMachineStockPose.reset();
+        viewport->m_input->pendingMachineStockVisible = -1;
         viewport->m_input->pendingMachineClear = false;
         viewport->m_input->pendingMachineFit = false;
     }
@@ -429,6 +432,18 @@ public:
         if (m_input.pendingMachineToolVisible >= 0) {
             this->applyMachineToolVisibility(m_input.pendingMachineToolVisible != 0);
             m_input.pendingMachineToolVisible = -1;
+        }
+        if (m_input.pendingMachineStockMesh) {
+            this->setMachineStock(*m_input.pendingMachineStockMesh);
+            m_input.pendingMachineStockMesh.reset();
+        }
+        if (m_input.pendingMachineStockPose) {
+            this->setMachineStockPose(*m_input.pendingMachineStockPose);
+            m_input.pendingMachineStockPose.reset();
+        }
+        if (m_input.pendingMachineStockVisible >= 0) {
+            this->applyMachineStockVisibility(m_input.pendingMachineStockVisible != 0);
+            m_input.pendingMachineStockVisible = -1;
         }
         if (m_input.pendingMachineFit) {
             m_view->FitAll(0.1, false);
@@ -1112,6 +1127,54 @@ private:
         m_view->Invalidate();
     }
 
+    // 毛坯(工件坐标系内网格,青蓝色半透明)。
+    void setMachineStock(const camx::sim::TriMesh& mesh)
+    {
+        if (!m_machineStock.IsNull()) {
+            m_scene->eraseObject(m_machineStock);
+            m_machineStock = Mayo::GraphicsObjectPtr();
+        }
+        if (mesh.triangles.empty()) {
+            m_view->Invalidate();
+            return;
+        }
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
+            return;
+        }
+        m_machineStock = Mayo::createDisplayObject(shape);
+        if (!m_machineStock.IsNull()) {
+            configureMachineObject(m_machineStock,
+                                   Quantity_Color(0.04f, 0.68f, 0.93f, Quantity_TOC_RGB), 0.25);
+            if (m_machineStockVisible)
+                m_scene->addObject(m_machineStock);
+        }
+        m_view->Invalidate();
+    }
+
+    void setMachineStockPose(const camx::sim::Mat4& workpieceWorld)
+    {
+        if (m_machineStock.IsNull())
+            return;
+        m_scene->setObjectTransformation(m_machineStock, gpTrsfFromMat4(workpieceWorld));
+        m_view->Invalidate();
+    }
+
+    void applyMachineStockVisibility(bool on)
+    {
+        if (m_machineStockVisible == on)
+            return;
+        m_machineStockVisible = on;
+        if (!m_machineStock.IsNull()) {
+            if (on)
+                m_scene->addObject(m_machineStock);
+            else
+                m_scene->eraseObject(m_machineStock);
+        }
+        m_view->Invalidate();
+    }
+
     void setMachineToolPose(const camx::sim::Mat4& spindleWorld)
     {
         if (m_machineTool.IsNull())
@@ -1144,6 +1207,10 @@ private:
         if (!m_machineTool.IsNull()) {
             m_scene->eraseObject(m_machineTool);
             m_machineTool = Mayo::GraphicsObjectPtr();
+        }
+        if (!m_machineStock.IsNull()) {
+            m_scene->eraseObject(m_machineStock);
+            m_machineStock = Mayo::GraphicsObjectPtr();
         }
         m_view->Invalidate();
     }
@@ -1860,6 +1927,8 @@ private:
     std::vector<MachinePartEntry> m_machineParts;                 // 机床部件（独立于仿真对象）
     Mayo::GraphicsObjectPtr m_machineTool;                        // 机床刀具（独立于仿真刀具）
     bool m_machineToolVisible = true;                             // 机床刀具是否显示
+    Mayo::GraphicsObjectPtr m_machineStock;                       // 机床仿真毛坯
+    bool m_machineStockVisible = true;                            // 毛坯是否显示（偏好）
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
@@ -2199,6 +2268,24 @@ void GraphicsViewport::machineSetToolVisible(bool on)
     update();
 }
 
+void GraphicsViewport::machineSetStockMesh(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingMachineStockMesh = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::machineSetStockPose(const camx::sim::Mat4& workpieceWorld)
+{
+    m_input->pendingMachineStockPose = std::make_shared<camx::sim::Mat4>(workpieceWorld);
+    update();
+}
+
+void GraphicsViewport::machineSetStockVisible(bool on)
+{
+    m_input->pendingMachineStockVisible = on ? 1 : 0;
+    update();
+}
+
 void GraphicsViewport::machineClear()
 {
     m_input->pendingMachineClear = true;
@@ -2208,6 +2295,9 @@ void GraphicsViewport::machineClear()
     m_input->pendingMachineToolMesh.reset();
     m_input->pendingMachineToolPose.reset();
     m_input->pendingMachineToolVisible = -1;
+    m_input->pendingMachineStockMesh.reset();
+    m_input->pendingMachineStockPose.reset();
+    m_input->pendingMachineStockVisible = -1;
     m_input->pendingMachineFit = false;
     update();
 }
