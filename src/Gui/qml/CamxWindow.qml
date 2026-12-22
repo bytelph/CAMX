@@ -64,13 +64,37 @@ ApplicationWindow {
         toolLibraryDialog.open()
     }
 
-    // 启动非机床仿真前退出机床模式，避免播放条仍绑定到机床仿真控制器。
-    function leaveMachineMode() {
-        if (!machineMode) return
-        simulation.reset()
-        machineSim.reset()
-        machineMode = false
+    // 确保当前选中的机床已加载（切换视图不重置任何仿真状态）。
+    function ensureMachineForView() {
+        refreshMachineList()
+        if (selectedMachinePath === "") return
+        if (machineSim.machineName !== "" && loadedMachinePath === selectedMachinePath)
+            return
+        loadedMachinePath = selectedMachinePath
+        machineSim.loadMachine(localFileUrl(selectedMachinePath))
     }
+    // 视图模式：0 普通仿真 / 1 机床仿真 / 2 同框对比（左机床、右普通）。
+    // 只切换机床显示与视口布局，不重置毛坯/刀具/时间轴状态。
+    function setSimulationViewMode(mode) {
+        mode = Math.max(0, Math.min(2, parseInt(mode) || 0))
+        if (viewMode === mode) return
+        if (mode === 0) {
+            viewMode = 0
+            machineSim.machineVisible = false
+            if (mainViewport.gfxViewport) mainViewport.gfxViewport.machineFitAll()
+        } else {
+            viewMode = mode
+            machineSim.machineVisible = true
+            ensureMachineForView()
+            if (machineSim.machineName !== "") {
+                if (mainViewport.gfxViewport) mainViewport.gfxViewport.machineFitAll()
+                if (mode === 2 && normalViewport.gfxViewport)
+                    normalViewport.gfxViewport.machineFitAll()
+            }
+        }
+    }
+    function setSimulationMachineMode(on) { setSimulationViewMode(on ? 1 : 0) }
+    function leaveMachineMode() { setSimulationViewMode(0) }
     // —— 「仿真」页动作：按当前仿真模式转发给普通仿真或机床仿真控制器 ——
     // 机床仿真模式下按钮驱动整机运动（刀路与普通仿真演示场景一致）；普通模式保持材料去除仿真。
     function runSDemo() {
@@ -130,80 +154,69 @@ ApplicationWindow {
             selectedMachinePath = def
         }
     }
-    // 工具栏「仿真模式」切换：默认普通仿真；进入机床仿真时自动加载所选机床(默认哈默五轴)。
-    function setSimulationMachineMode(on) {
-        on = !!on
-        if (machineMode === on) return
-        if (on) {
-            simulation.reset()
-            refreshMachineList()
-            machineMode = true
-            if (selectedMachinePath !== "")
-                machineSim.loadMachine(localFileUrl(selectedMachinePath))
-        } else {
-            machineSim.reset()
-            machineMode = false
-        }
-    }
-    // 工具栏「机床」下拉：立即更换当前机床（机床模式下重新加载）。
+    // 工具栏「机床」下拉：立即更换当前机床（机床/同框视图下重新加载）。
     function selectMachine(path) {
         if (!path) return
         selectedMachinePath = path
-        if (machineMode) machineSim.loadMachine(localFileUrl(path))
+        if (machineMode) {
+            loadedMachinePath = path
+            machineSim.loadMachine(localFileUrl(path))
+        }
     }
     function loadMachineFile(path) {
         var p = path.toString()
         if (availableMachines.indexOf(p) >= 0)
             selectedMachinePath = p
+        loadedMachinePath = p
         machineSim.loadMachine(localFileUrl(p))
     }
-    function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, ox, oy, oz) {
+    function prepareMachineSimulation() {
         simulation.reset()
-        machineMode = true
+        if (viewMode === 0) viewMode = 1
+        machineSim.machineVisible = true
+        ensureMachineForView()
+    }
+    function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, ox, oy, oz) {
+        prepareMachineSimulation()
         machineSim.startNcWithBlank(localFileUrl(ncUrl), localFileUrl(blankUrl),
                                     toolLength, toolDiameter, ox, oy, oz)
     }
     function startMachineDemo(toolLength, toolDiameter, ox, oy, oz) {
-        simulation.reset()
-        machineMode = true
+        prepareMachineSimulation()
         machineSim.startDemoPoses(toolLength, toolDiameter, ox, oy, oz)
     }
     function startMachineThreeAxisDemo(toolLength, toolDiameter, ox, oy, oz) {
-        simulation.reset()
-        machineMode = true
+        prepareMachineSimulation()
         machineSim.startThreeAxisDemoPoses(toolLength, toolDiameter, ox, oy, oz)
     }
     function setMachineShowEnclosure(on) { machineSim.showEnclosure = on }
     function setMachineShowTool(on) { machineSim.showTool = on }
     function setMachineShowStock(on) { machineSim.showStock = on }
     function scrubSeek(step) {
-        if (machineMode) machineSim.seek(step)
-        else simulation.seek(step)
+        simulation.seek(step)
     }
     function toggleActivePlayback() {
-        if (machineMode) machineSim.togglePlayback()
-        else simulation.toggleTimelinePlayback()
+        simulation.toggleTimelinePlayback()
     }
     function runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                               toolCornerRadius, tool2Diameter, tool2Length,
                               tool2CornerRadius) {
-        leaveMachineMode()
         simulation.runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                                     toolCornerRadius, tool2Diameter, tool2Length,
                                     tool2CornerRadius)
     }
     function pauseSimulation() {
+        simulation.pause()
         if (machineMode) machineSim.pause()
-        else simulation.pause()
     }
     function resetSimulation() {
+        simulation.reset()
         if (machineMode) {
-            simulation.reset()
             machineSim.reset()
-            if (selectedMachinePath !== "")
+            if (selectedMachinePath !== "") {
+                loadedMachinePath = selectedMachinePath
                 machineSim.loadMachine(localFileUrl(selectedMachinePath))
-        } else {
-            simulation.reset()
+            }
         }
     }
     // 「仿真 → 导出 → 导出毛坯 STL…」：选择保存路径后交给控制器（后台简化/缓存）。
@@ -224,60 +237,56 @@ ApplicationWindow {
     }
     // 「仿真 → 速度」：动画/面片刷新速度（0.02..1.0，1=m最大；不改变底层仿真计算）。
     function setSimulationPlaybackSpeed(speed) {
-        if (machineMode) machineSim.playbackSpeed = speed
-        else simulation.playbackSpeed = speed
+        simulation.playbackSpeed = speed
     }
     // 「仿真 → 扫掠」：显示/隐藏刀具扫掠体（半透明透视）。
     function setSimulationSweptVolume(on) {
         simulation.showSweptVolume = on
     }
-    // 「仿真 → 刀具」：显示/隐藏运动刀具（只影响显示）。
+    // 「仿真 → 刀具」：显示/隐藏运动刀具（只影响显示；两种模式与同框共享）。
     function setSimulationToolVisible(on) {
-        if (machineMode) machineSim.showTool = on
-        else simulation.showTool = on
+        simulation.showTool = on
     }
 
     // 「仿真 → 毛坯」：哑光 / 光滑着色切换（仅影响显示，不改仿真数据）。
     function setSimulationSmoothShading(on) {
         if (mainViewport.gfxViewport)
             mainViewport.gfxViewport.simulationSmoothShading = on
+        if (normalViewport.gfxViewport)
+            normalViewport.gfxViewport.simulationSmoothShading = on
     }
 
-    // 供 Ribbon 精度选择器/结果开关读取的只读镜像。
+    // 供 Ribbon 精度选择器/结果开关读取的只读镜像（两种模式共享同一份仿真状态）。
     readonly property real simulationResolution: simulation.dexelStep
-    readonly property bool simulationRunning: machineMode
-                                              ? (machineSim.busy || simulation.running)
-                                              : simulation.running
+    readonly property bool simulationRunning: simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
     readonly property int simulationThreeAxisModel: simulation.threeAxisModel
-    readonly property real simulationPlaybackSpeed: machineMode ? machineSim.playbackSpeed
-                                                                 : simulation.playbackSpeed
+    readonly property real simulationPlaybackSpeed: simulation.playbackSpeed
     readonly property bool simulationSweptVolume: simulation.showSweptVolume
-    readonly property bool simulationToolVisible: machineMode ? machineSim.showTool
-                                                              : simulation.showTool
+    readonly property bool simulationToolVisible: simulation.showTool
     readonly property bool simulationSmoothShading: mainViewport.gfxViewport
                                                     ? mainViewport.gfxViewport.simulationSmoothShading
                                                     : false
 
-    // —— 机床仿真状态 ——
-    property bool machineMode: false
+    // —— 视图模式与机床状态 ——
+    // 0 = 普通仿真，1 = 机床仿真，2 = 同框对比（左机床、右普通）。
+    property int viewMode: 0
+    readonly property bool machineMode: viewMode !== 0
+    readonly property bool splitView: viewMode === 2
     property var availableMachines: []
     property string selectedMachinePath: ""
+    property string loadedMachinePath: ""
     property string machineLoadText: machineSim.status
     property string machineInfoText: machineSim.machineInfo
     property string machineNameText: machineSim.machineName
-    readonly property var activeSim: root.machineMode ? machineSim : simulation
-    readonly property bool activeRunning: root.machineMode
-                                          ? (machineSim.busy || simulation.running)
-                                          : simulation.running
-    readonly property bool activeScrubEnabled: root.machineMode ? machineSim.scrubEnabled
-                                                               : simulation.scrubEnabled
-    readonly property bool activeTimelinePlaying: root.machineMode ? machineSim.timelinePlaying
-                                                                   : simulation.timelinePlaying
-    readonly property int activeDisplayStep: root.machineMode ? machineSim.displayStep
-                                                              : simulation.displayStep
-    readonly property int activeTotalSteps: root.machineMode ? machineSim.totalSteps
-                                                             : simulation.totalSteps
+    readonly property string activeStatus: simulation.status !== ""
+                                            ? simulation.status : machineSim.status
+    readonly property var activeSim: simulation
+    readonly property bool activeRunning: simulation.running || machineSim.busy
+    readonly property bool activeScrubEnabled: simulation.scrubEnabled
+    readonly property bool activeTimelinePlaying: simulation.timelinePlaying
+    readonly property int activeDisplayStep: simulation.displayStep
+    readonly property int activeTotalSteps: simulation.totalSteps
 
     // 主内容区：用显式锚点纵向堆叠（而非 ColumnLayout）。中央视口区直接锚在 ribbon 底部，
     // ribbon 收起/展开的高度动画会同步带动 3D 视口与项目树平滑向上填满 / 向下回缩，
@@ -309,10 +318,57 @@ ApplicationWindow {
         anchors.right: parent.right
         anchors.bottom: statusBar.top
 
-        // 3D 视口铺满中央区域（左右通铺，右侧属性面板已移除）
+        // 主 3D 视口：单视图时铺满；同框对比时为左侧机床视口。
         Viewport {
             id: mainViewport
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: root.splitView ? Math.round(parent.width / 2) : parent.width
+        }
+        // 同框对比右侧普通仿真视口：与主视口共享同一份仿真状态。
+        Viewport {
+            id: normalViewport
+            visible: root.splitView
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: Math.round(parent.width / 2)
+        }
+        // 分屏标签
+        Rectangle {
+            visible: root.splitView
+            x: 12
+            y: 12
+            width: 56
+            height: 22
+            radius: 4
+            color: "#cc2b3038"
+            z: 160
+            Text {
+                anchors.centerIn: parent
+                text: "机床"
+                color: "#ffffff"
+                font.pixelSize: 11
+                font.family: Theme.fontFamily
+            }
+        }
+        Rectangle {
+            visible: root.splitView
+            x: Math.round(viewportArea.width / 2) + 12
+            y: 12
+            width: 56
+            height: 22
+            radius: 4
+            color: "#cc2b3038"
+            z: 160
+            Text {
+                anchors.centerIn: parent
+                text: "普通仿真"
+                color: "#ffffff"
+                font.pixelSize: 11
+                font.family: Theme.fontFamily
+            }
         }
 
         // 消息通知气泡：悬浮在 3D 视口顶部（ribbon 正下方），像手机推送一样弹出
@@ -369,9 +425,9 @@ ApplicationWindow {
         // 仿真状态浮层：视口左下角，显示当前段/总段与进度条。
         Rectangle {
             id: simOverlay
-            visible: root.machineMode
-                     ? (machineSim.status !== "" || machineSim.totalSteps > 0)
-                     : (simulation.running || simulation.status !== "")
+            visible: simulation.running || simulation.status !== ""
+                     || (root.machineMode && (machineSim.status !== ""
+                                              || machineSim.totalSteps > 0))
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             anchors.leftMargin: 12
@@ -391,7 +447,7 @@ ApplicationWindow {
 
                 Text {
                     width: parent.width
-                    text: root.activeSim.status
+                    text: root.activeStatus
                     color: Theme.text
                     font.pixelSize: 12
                     font.family: Theme.fontFamily
@@ -503,11 +559,10 @@ ApplicationWindow {
                 Text {
                     width: parent.width
                     text: {
-                        if (root.machineMode) {
-                            return machineSim.displayStep + " / " + machineSim.totalSteps + " 步"
-                        }
-                        var t = simulation.displayStep + " / " + simulation.totalSteps + " 段 · "
-                              + simulation.dexelStep.toFixed(1) + " mm"
+                        var unit = root.machineMode ? " 步" : " 段"
+                        var t = simulation.displayStep + " / " + simulation.totalSteps + unit
+                        if (!root.machineMode)
+                            t += " · " + simulation.dexelStep.toFixed(1) + " mm"
                         if (simulation.running || simulation.elapsedSeconds > 0)
                             t += " · 用时 " + formatSeconds(simulation.elapsedSeconds)
                         if (simulation.running && simulation.remainingSeconds >= 0)
@@ -527,6 +582,7 @@ ApplicationWindow {
     SimulationController {
         id: simulation
         viewport: mainViewport.gfxViewport
+        secondaryViewport: normalViewport.gfxViewport
     }
 
     // 机床仿真控制器（每窗口一个）：加载 .qmch 机床、构建轨迹并驱动视口部件运动。
@@ -554,7 +610,8 @@ ApplicationWindow {
             toastLayer.push("error", "机床仿真失败", message)
         }
         function onTrajectoryReady() {
-            root.machineMode = true
+            if (root.viewMode === 0)
+                root.setSimulationViewMode(1)
         }
     }
 

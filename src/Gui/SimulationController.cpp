@@ -359,13 +359,10 @@ void SimulationController::applyLivePageBatch(PageBatch batch)
     m_pageScrubMirrorValid = false; // 实时帧改变了视口页集合
     if (batch.replaceAll) {
         m_stockBoundsGui = batch.stockBounds;
-        m_viewport->simulationSetPages(batch.stockBounds, std::move(batch.pages),
-                                       batch.fit);
+        applySimPageSet(batch.stockBounds, batch.pages, batch.fit);
     } else {
-        if (!batch.pages.empty())
-            m_viewport->simulationShowPages(std::move(batch.pages));
-        if (!batch.removals.empty())
-            m_viewport->simulationRemovePages(std::move(batch.removals));
+        applySimPageUpserts(batch.pages);
+        applySimPageRemovals(batch.removals);
     }
 }
 
@@ -393,14 +390,13 @@ void SimulationController::postSimulationFrame(
             if (generation != m_generation.load()) return;
             if (!m_viewport) return;
             if (m_seeking || livePresentationThrottled()) return;
-            if (!m_externalToolDisplay) {
-                if (toolMesh && toolMesh != m_seekTool) {
-                    m_viewport->simulationSetToolMesh(*toolMesh);
-                    m_seekTool = toolMesh;
-                }
+            if (toolMesh && toolMesh != m_seekTool) {
+                applySimToolMesh(*toolMesh);
+                m_seekTool = toolMesh;
             }
             applyLivePageBatch(std::move(batch));
-            if (!m_externalToolDisplay) m_viewport->simulationShowTool(pose);
+            applySimToolPose(pose);
+            setCurrentToolState(pose, toolMesh ? toolMesh : m_currentToolMesh);
         },
         Qt::QueuedConnection);
 }
@@ -463,8 +459,140 @@ void SimulationController::setViewport(GraphicsViewport* viewport)
 {
     if (m_viewport == viewport) return;
     m_viewport = viewport;
-    if (m_viewport) m_viewport->simulationSetToolVisible(m_showTool);
+    if (m_viewport) {
+        m_viewport->simulationSetToolVisible(m_showTool);
+        m_viewport->simulationSetStockVisible(m_simStockVisible);
+    }
     emit viewportChanged();
+}
+
+void SimulationController::setSecondaryViewport(GraphicsViewport* viewport)
+{
+    if (m_secondaryViewport == viewport) return;
+    m_secondaryViewport = viewport;
+    if (m_secondaryViewport) {
+        m_secondaryViewport->simulationSetToolVisible(m_showTool);
+        m_secondaryViewport->simulationSetStockVisible(m_simStockVisible);
+        if (m_hasToolPose) {
+            if (m_currentToolMesh)
+                m_secondaryViewport->simulationSetToolMesh(*m_currentToolMesh);
+            m_secondaryViewport->simulationShowTool(m_currentToolPose);
+        }
+    }
+    emit secondaryViewportChanged();
+}
+
+void SimulationController::setStockVisible(bool on)
+{
+    if (m_simStockVisible == on) return;
+    m_simStockVisible = on;
+    applySimStockVisible(on);
+}
+
+void SimulationController::applySimStockVisible(bool on)
+{
+    if (m_viewport) m_viewport->simulationSetStockVisible(on);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationSetStockVisible(on);
+}
+
+void SimulationController::setCurrentToolState(
+    const camx::sim::ToolPose& pose,
+    std::shared_ptr<const camx::sim::TriMesh> mesh)
+{
+    m_currentToolPose = pose;
+    if (mesh) {
+        m_currentToolMesh = std::move(mesh);
+        const camx::sim::Aabb b = m_currentToolMesh->boundingBox();
+        m_currentToolLength = b.empty() ? 0.0 : std::max(0.0, b.max.z);
+    }
+    m_hasToolPose = true;
+    emit toolStateChanged();
+}
+
+void SimulationController::applySimClear()
+{
+    if (m_viewport) m_viewport->simulationClear();
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationClear();
+}
+
+void SimulationController::applySimPageSet(
+    const camx::sim::Aabb& bounds,
+    const std::vector<camx::sim::ChunkPageMesh>& pages, bool fit)
+{
+    if (m_viewport) m_viewport->simulationSetPages(bounds, pages, fit);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationSetPages(bounds, pages, fit);
+}
+
+void SimulationController::applySimPageUpserts(
+    const std::vector<camx::sim::ChunkPageMesh>& pages)
+{
+    if (pages.empty()) return;
+    if (m_viewport) m_viewport->simulationShowPages(pages);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationShowPages(pages);
+}
+
+void SimulationController::applySimPageRemovals(
+    const std::vector<camx::sim::ChunkCoord>& keys)
+{
+    if (keys.empty()) return;
+    if (m_viewport) m_viewport->simulationRemovePages(keys);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationRemovePages(keys);
+}
+
+void SimulationController::applySimToolMesh(const camx::sim::TriMesh& mesh)
+{
+    if (m_viewport) m_viewport->simulationSetToolMesh(mesh);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationSetToolMesh(mesh);
+}
+
+void SimulationController::applySimToolPose(const camx::sim::ToolPose& pose)
+{
+    if (m_viewport) m_viewport->simulationShowTool(pose);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationShowTool(pose);
+}
+
+void SimulationController::applySimToolVisible(bool on)
+{
+    if (m_viewport) m_viewport->simulationSetToolVisible(on);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationSetToolVisible(on);
+}
+
+void SimulationController::applySimSweptVolume(const camx::sim::TriMesh& mesh)
+{
+    if (m_viewport) m_viewport->simulationSetSweptVolume(mesh);
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationSetSweptVolume(mesh);
+}
+
+void SimulationController::applySimSweptClear()
+{
+    if (m_viewport) m_viewport->simulationClearSweptVolume();
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
+        m_secondaryViewport->simulationClearSweptVolume();
+}
+
+void SimulationController::applySimBegin(const camx::sim::TriMesh& mesh, bool initial)
+{
+    if (m_viewport) {
+        if (initial)
+            m_viewport->simulationBegin(mesh);
+        else
+            m_viewport->simulationShowWorkpiece(mesh);
+    }
+    if (m_secondaryViewport && m_secondaryViewport != m_viewport) {
+        if (initial)
+            m_secondaryViewport->simulationBegin(mesh);
+        else
+            m_secondaryViewport->simulationShowWorkpiece(mesh);
+    }
 }
 
 void SimulationController::setStatus(const QString& text)
@@ -539,8 +667,8 @@ void SimulationController::setShowSweptVolume(bool on)
     m_showSweptVolume = on;
     if (on)
         updateSweptForStep(m_displayStep);
-    else if (m_viewport)
-        m_viewport->simulationClearSweptVolume();
+    else
+        applySimSweptClear();
     emit showSweptVolumeChanged();
 }
 
@@ -548,7 +676,7 @@ void SimulationController::setShowTool(bool on)
 {
     if (m_showTool == on) return;
     m_showTool = on;
-    if (m_viewport) m_viewport->simulationSetToolVisible(on);
+    applySimToolVisible(on);
     emit showToolChanged();
 }
 
@@ -639,7 +767,9 @@ void SimulationController::runNcMillingDemo(const QUrl& ncUrl, const QUrl& blank
 void SimulationController::startMachineCutting(
     std::shared_ptr<const camx::sim::TriMesh> stockMesh,
     std::vector<camx::sim::MachineCutSegment> segments, int totalSamples,
-    std::vector<int> segmentSamples, bool fitInitial)
+    std::vector<int> segmentSamples, std::vector<camx::sim::ToolPose> samplePoses,
+    std::vector<std::shared_ptr<const camx::sim::TriMesh>> sampleToolMeshes,
+    bool fitInitial)
 {
     if (m_running) return;
     if (m_thread.joinable()) m_thread.join();
@@ -648,7 +778,11 @@ void SimulationController::startMachineCutting(
     clearChunkResult();
     m_cancel.store(false);
     m_running = true;
-    m_externalToolDisplay = true;
+    m_machineCutting = true;
+    m_externalToolDisplay = false;
+    m_hasToolPose = false;
+    m_currentToolMesh.reset();
+    m_currentToolLength = 0.0;
     m_currentStep = 0;
     m_progress = 0.0;
     m_totalSteps = std::max(1, totalSamples - 1);
@@ -673,7 +807,7 @@ void SimulationController::startMachineCutting(
     m_pageScrubFrames.clear();
     m_seekTool.reset();
     m_scrubAppliedStep = -1;
-    if (m_viewport) m_viewport->simulationClear();
+    applySimClear();
     emit displayStepChanged();
     emit scrubEnabledChanged();
 
@@ -683,11 +817,15 @@ void SimulationController::startMachineCutting(
     const camx::sim::SimulationModelKind modelKind = m_threeAxisModel;
     m_thread = std::thread([this, gen, stockMesh = std::move(stockMesh),
                             segments = std::move(segments), totalSamples,
-                            segmentSamples = std::move(segmentSamples), fitInitial, step,
-                            finalOnly, modelKind]() mutable {
+                            segmentSamples = std::move(segmentSamples),
+                            samplePoses = std::move(samplePoses),
+                            sampleToolMeshes = std::move(sampleToolMeshes), fitInitial,
+                            step, finalOnly, modelKind]() mutable {
         this->runWorkerMachineCutting(gen, std::move(stockMesh), std::move(segments),
-                                      totalSamples, std::move(segmentSamples), fitInitial,
-                                      step, finalOnly, modelKind);
+                                      totalSamples, std::move(segmentSamples),
+                                      std::move(samplePoses),
+                                      std::move(sampleToolMeshes), fitInitial, step,
+                                      finalOnly, modelKind);
     });
 }
 
@@ -700,7 +838,11 @@ void SimulationController::startScenario(Scenario scenario)
     clearChunkResult();
     m_cancel.store(false);
     m_running = true;
+    m_machineCutting = false;
     m_externalToolDisplay = false;
+    m_hasToolPose = false;
+    m_currentToolMesh.reset();
+    m_currentToolLength = 0.0;
     {
         const camx::sim::GpuAdapterInfo gpu = camx::sim::queryGpuAdapterInfo();
         if (gpu.available) {
@@ -773,7 +915,7 @@ void SimulationController::startScenario(Scenario scenario)
     m_scrubAppliedStep = -1;
     emit displayStepChanged();
     emit scrubEnabledChanged();
-    if (m_viewport) m_viewport->simulationClear();
+    applySimClear();
 
     const std::uint64_t gen = ++m_generation;
     const double step = static_cast<double>(m_dexelStep);
@@ -827,6 +969,10 @@ void SimulationController::reset()
     m_cancel.store(false);
     m_running = false;
     m_externalToolDisplay = false;
+    m_machineCutting = false;
+    m_hasToolPose = false;
+    m_currentToolMesh.reset();
+    m_currentToolLength = 0.0;
     m_currentStep = 0;
     m_progress = 0.0;
     m_tickTimer->stop();
@@ -856,7 +1002,7 @@ void SimulationController::reset()
     emit remainingSecondsChanged();
     emit displayStepChanged();
     emit scrubEnabledChanged();
-    if (m_viewport) m_viewport->simulationClear();
+    applySimClear();
 }
 
 void SimulationController::setExportToleranceMm(qreal mm)
@@ -959,7 +1105,7 @@ void SimulationController::onChunkSimplifyFinished(
     if (m_viewport && currentlyOnFinalFrame()) {
         std::vector<camx::sim::ChunkPageMesh> pages =
             buildPagesFromSimplifiedChunks(m_simplifiedChunks);
-        m_viewport->simulationSetPages(m_stockBoundsGui, std::move(pages), false);
+        applySimPageSet(m_stockBoundsGui, pages, false);
         // 页模式顺序播放镜像已与视口（简化页）不一致，必须失效以便下一次跳转重建。
         m_pageScrubMirrorValid = false;
         m_pageScrubCurrent.clear();
@@ -1103,10 +1249,7 @@ void SimulationController::postFrame(std::uint64_t generation,
             if (!m_viewport || !mesh) return;
             if (m_seeking) return; // 用户正在拖动回放,忽略实时帧
             m_scrubAppliedStep = -1; // 实时帧覆盖了画面,下次 seek 必须重建
-            if (fit)
-                m_viewport->simulationBegin(*mesh);
-            else
-                m_viewport->simulationShowWorkpiece(*mesh);
+            applySimBegin(*mesh, fit);
         },
         Qt::QueuedConnection);
 }
@@ -1138,8 +1281,9 @@ void SimulationController::postToolPose(std::uint64_t generation,
         this,
         [this, generation, pose] {
             if (generation != m_generation.load() || !m_viewport) return;
-            if (m_seeking || m_externalToolDisplay) return;
-            m_viewport->simulationShowTool(pose);
+            if (m_seeking) return;
+            applySimToolPose(pose);
+            setCurrentToolState(pose, nullptr);
         },
         Qt::QueuedConnection);
 }
@@ -1168,7 +1312,7 @@ void SimulationController::updateSweptForStep(int step)
         m_sweptTriangleSteps->size() != m_sweptMesh->triangles.size()) {
         // 没有缓存时保持为空;元数据不匹配则退回完整包络,避免画面空白。
         if (m_sweptMesh && m_viewport)
-            m_viewport->simulationSetSweptVolume(*m_sweptMesh);
+            applySimSweptVolume(*m_sweptMesh);
         return;
     }
 
@@ -1185,9 +1329,9 @@ void SimulationController::updateSweptForStep(int step)
     }
 
     if (partial.triangles.empty())
-        m_viewport->simulationClearSweptVolume();
+        applySimSweptClear();
     else
-        m_viewport->simulationSetSweptVolume(partial);
+        applySimSweptVolume(partial);
 }
 
 void SimulationController::postTimelineBegin(
@@ -1416,7 +1560,7 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
             buildPagesFromSimplifiedChunks(m_simplifiedChunks, &target);
         m_pageScrubCurrent = std::move(target);
         m_pageScrubMirrorValid = false;
-        m_viewport->simulationSetPages(m_pageScrubStockBounds, std::move(pages), false);
+        applySimPageSet(m_pageScrubStockBounds, pages, false);
         m_simplifiedFinalApplied = true;
     } else {
         const bool sequential =
@@ -1433,9 +1577,8 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
                 m_pageScrubCurrent[kv.first] = kv.second;
                 changed[kv.first] = kv.second;
             }
-            if (!removed.empty()) m_viewport->simulationRemovePages(std::move(removed));
-            if (!changed.empty())
-                m_viewport->simulationShowPages(toPageMesh(changed));
+            applySimPageRemovals(removed);
+            if (!changed.empty()) applySimPageUpserts(toPageMesh(changed));
         } else {
             // 任意跳转：从基线重建目标页集合，与当前镜像比较后只传差异页。
             std::map<ChunkCoord, std::shared_ptr<const TriMesh>> target =
@@ -1449,8 +1592,8 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
             }
             if (!m_pageScrubMirrorValid) {
                 m_pageScrubCurrent = target;
-                m_viewport->simulationSetPages(m_pageScrubStockBounds,
-                                               toPageMesh(target), false);
+                const std::vector<ChunkPageMesh> pages = toPageMesh(target);
+                applySimPageSet(m_pageScrubStockBounds, pages, false);
             } else {
                 std::vector<ChunkCoord> removed;
                 std::map<ChunkCoord, std::shared_ptr<const TriMesh>> changed;
@@ -1463,10 +1606,8 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
                     if (it == m_pageScrubCurrent.end() || it->second != kv.second)
                         changed[kv.first] = kv.second;
                 }
-                if (!removed.empty())
-                    m_viewport->simulationRemovePages(std::move(removed));
-                if (!changed.empty())
-                    m_viewport->simulationShowPages(toPageMesh(changed));
+                applySimPageRemovals(removed);
+                if (!changed.empty()) applySimPageUpserts(toPageMesh(changed));
                 m_pageScrubCurrent = std::move(target);
             }
         }
@@ -1474,13 +1615,12 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
         m_simplifiedFinalApplied = false;
     }
 
-    if (!m_externalToolDisplay) {
-        if (frame.toolMesh && frame.toolMesh != m_seekTool) {
-            m_viewport->simulationSetToolMesh(*frame.toolMesh);
-            m_seekTool = frame.toolMesh;
-        }
-        m_viewport->simulationShowTool(frame.pose);
+    if (frame.toolMesh && frame.toolMesh != m_seekTool) {
+        applySimToolMesh(*frame.toolMesh);
+        m_seekTool = frame.toolMesh;
     }
+    applySimToolPose(frame.pose);
+    setCurrentToolState(frame.pose, frame.toolMesh);
     m_stockBoundsGui = m_pageScrubStockBounds;
     m_scrubAppliedStep = n;
 }
@@ -1614,20 +1754,18 @@ void SimulationController::applyScrubFrame(int step)
 
     const ScrubFrame& frame = m_scrubFrames[static_cast<std::size_t>(n)];
     // 3 轴双刀场景会换刀:只有刀具模板真的变了才重新上传。
-    if (!m_externalToolDisplay) {
-        if (frame.toolMesh && frame.toolMesh != m_seekTool) {
-            m_viewport->simulationSetToolMesh(*frame.toolMesh);
-            m_seekTool = frame.toolMesh;
-        }
+    if (frame.toolMesh && frame.toolMesh != m_seekTool) {
+        applySimToolMesh(*frame.toolMesh);
+        m_seekTool = frame.toolMesh;
     }
 
     {
         PageBatch batch = buildPageBatchPtrs(visible);
-        m_viewport->simulationSetPages(batch.stockBounds, std::move(batch.pages),
-                                       false);
+        applySimPageSet(batch.stockBounds, batch.pages, false);
     }
     m_simplifiedFinalApplied = useSimplifiedFinal;
-    if (!m_externalToolDisplay) m_viewport->simulationShowTool(frame.pose);
+    applySimToolPose(frame.pose);
+    setCurrentToolState(frame.pose, frame.toolMesh);
     updateSweptForStep(n);
     m_scrubAppliedStep = n;
 }
@@ -3514,15 +3652,54 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
 
 // 机床仿真材料去除：沿工件坐标系刀具位姿段执行 Z-MAP / Tri-Dexel 材料去除，
 // 分页刷新毛坯并建立与普通仿真一致的回放时间轴（机床部件运动由
-// MachineSimulationController 跟随本控制器的 displayStep 驱动）。
+// MachineSimulationController 跟随本控制器的 displayStep 驱动）。没有毛坯时
+// 仍建立位姿时间轴（仅刀具运动显示），使两种模式与同框视口共享同一份状态。
 void SimulationController::runWorkerMachineCutting(
     std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> stockMesh,
     std::vector<camx::sim::MachineCutSegment> segments, int totalSamples,
-    std::vector<int> segmentSamples, bool fitInitial, double dexelStep, bool finalOnly,
+    std::vector<int> segmentSamples, std::vector<camx::sim::ToolPose> samplePoses,
+    std::vector<std::shared_ptr<const camx::sim::TriMesh>> sampleToolMeshes,
+    bool fitInitial, double dexelStep, bool finalOnly,
     camx::sim::SimulationModelKind modelKind)
 {
     using namespace camx::sim;
     try {
+        const int totalSteps = std::max(1, totalSamples - 1);
+        auto poseAt = [&](int step) -> ToolPose {
+            if (samplePoses.empty()) return ToolPose{};
+            const int idx =
+                std::clamp(step, 0, static_cast<int>(samplePoses.size()) - 1);
+            return samplePoses[static_cast<std::size_t>(idx)];
+        };
+        auto meshAt = [&](int step) -> std::shared_ptr<const TriMesh> {
+            if (sampleToolMeshes.empty()) return nullptr;
+            const int idx = std::clamp(step, 0,
+                                       static_cast<int>(sampleToolMeshes.size()) - 1);
+            return sampleToolMeshes[static_cast<std::size_t>(idx)];
+        };
+
+        // ---- 无毛坯：仅生成刀具位姿时间轴（不做材料去除）----
+        if (!stockMesh || stockMesh->triangles.empty() || segments.empty()) {
+            postStatus(generation, QStringLiteral("机床轨迹回放（无毛坯）…"));
+            postSimulationFrame(generation, PageBatch{}, poseAt(0), meshAt(0));
+            postNcTimelineBegin(generation, Aabb{}, {}, poseAt(0), meshAt(0));
+            for (int step = 1; step <= totalSteps; ++step) {
+                if (m_cancel.load()) {
+                    postFinished(generation, true,
+                                 QStringLiteral("已暂停：%1 / %2 步").arg(step - 1).arg(totalSteps),
+                                 true);
+                    return;
+                }
+                postSimulationFrame(generation, PageBatch{}, poseAt(step), meshAt(step));
+                postNcTimelineFrame(generation, step, {}, {}, poseAt(step), meshAt(step));
+                postProgress(generation, step, totalSteps);
+            }
+            postFinished(generation, true,
+                         QStringLiteral("机床轨迹回放完成：%1 步（无毛坯）").arg(totalSteps),
+                         false);
+            return;
+        }
+
         MachineCuttingJob job;
         job.stockMesh = std::move(stockMesh);
         job.segments = std::move(segments);
@@ -3553,7 +3730,7 @@ void SimulationController::runWorkerMachineCutting(
                                         .arg(p.totalSteps)
                                         .arg(p.percent));
         };
-        cb.onPreviewPages = [this, generation, &timelineStarted](
+        cb.onPreviewPages = [this, generation, &timelineStarted, &poseAt, &meshAt](
                                 const MachineCuttingProgress& p,
                                 const ChunkPageBatch& pages) -> bool {
             std::map<ChunkCoord, std::shared_ptr<const TriMesh>> pageMap;
@@ -3561,6 +3738,8 @@ void SimulationController::runWorkerMachineCutting(
                 if (page.mesh) pageMap[page.key] = page.mesh;
             }
             std::set<ChunkCoord> removals(pages.removals.begin(), pages.removals.end());
+            const ToolPose pose = poseAt(p.step);
+            const std::shared_ptr<const TriMesh> toolMesh = meshAt(p.step);
 
             const bool isInitial = !timelineStarted && pages.replaceAll;
             if (isInitial) {
@@ -3570,17 +3749,18 @@ void SimulationController::runWorkerMachineCutting(
                 batch.removals = pages.removals;
                 batch.replaceAll = true;
                 batch.fit = pages.fit;
-                postSimulationFrame(generation, std::move(batch), ToolPose{}, nullptr);
+                postSimulationFrame(generation, std::move(batch), pose, toolMesh);
                 postNcTimelineBegin(generation, pages.stockBounds, std::move(pageMap),
-                                    ToolPose{}, nullptr);
+                                    pose, toolMesh);
                 timelineStarted = true;
                 postProgress(generation, p.step, p.totalSteps);
                 return !m_cancel.load();
             }
-            // finalOnly 心跳：空增量只推进进度/显示步，不刷新毛坯页。
+            // finalOnly 心跳：空增量只推进进度/显示步，不刷新毛坯页，但同步刀具位姿。
             const bool heartbeatOnly =
                 pages.pages.empty() && pages.removals.empty() && !pages.replaceAll;
             if (heartbeatOnly) {
+                postSimulationFrame(generation, PageBatch{}, pose, toolMesh);
                 postProgress(generation, p.step, p.totalSteps);
                 return !m_cancel.load();
             }
@@ -3590,10 +3770,10 @@ void SimulationController::runWorkerMachineCutting(
             batch.removals = pages.removals;
             batch.replaceAll = false;
             batch.fit = false;
-            postSimulationFrame(generation, std::move(batch), ToolPose{}, nullptr);
+            postSimulationFrame(generation, std::move(batch), pose, toolMesh);
             postProgress(generation, p.step, p.totalSteps);
             postNcTimelineFrame(generation, p.step, std::move(pageMap),
-                                std::move(removals), ToolPose{}, nullptr);
+                                std::move(removals), pose, toolMesh);
             return !m_cancel.load();
         };
         cb.cancelled = [this] { return m_cancel.load(); };
@@ -3603,7 +3783,7 @@ void SimulationController::runWorkerMachineCutting(
             postFinished(generation, true,
                          QStringLiteral("已暂停：机床切削 %1 / %2 步")
                              .arg(r.finalStep)
-                             .arg(std::max(1, totalSamples - 1)),
+                             .arg(totalSteps),
                          true);
             return;
         }

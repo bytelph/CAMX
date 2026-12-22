@@ -574,7 +574,15 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
 
 **仿真模式与工具栏（QML）**
 
-- Ribbon「仿真」页最左侧新增「模式」组：下拉「普通仿真 / 机床仿真」，默认普通仿真。
+- Ribbon「仿真」页最左侧新增「模式」组：下拉「普通仿真 / 机床仿真 / 同框对比」，
+  默认普通仿真。三种视图共享同一份毛坯、刀具与回放时间轴状态：
+  - 普通仿真：只显示毛坯/刀具（按工件坐标系），隐藏机床但保留机床状态；
+  - 机床仿真：显示整机，毛坯/刀具按机床装夹世界矩阵与运动学摆放；
+  - 同框对比：同一窗口左右双 3D 视口，左侧机床视图、右侧普通仿真视图，
+    两者共享同一仿真状态与播放控制（右侧副视口只应用单位装夹矩阵与普通刀具）。
+  - 模式切换不重置任何仿真状态：普通→机床只是显示出机床并把毛坯/刀具落到
+    机床上（若时间轴来自普通仿真，则按当前刀具位姿逆解机床轴值跟随）；
+    机床→普通只是隐藏机床并把毛坯/刀具放回工件坐标系显示。
 - 机床仿真模式下显示「机床」组：下拉列出机床库 `.qmch`，默认选中并自动加载
   `Mill_5Axis_AC_Hermle42`；切换下拉选项即重新加载所选机床。
 - 工具栏布局：三轴切削与球头下刀合并为 3 列 × 2 行按钮网格；模型与精度上下两行
@@ -583,11 +591,14 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
   始终显示在最左侧）。
 - 仿真页动作按当前模式分发：
   - 普通仿真：三轴切削/S 件/下刀/NC 文件仿真等走既有材料去除 `SimulationController`；
-  - 机床仿真：三轴切削（综合/双刀/圆/方/三角）、五轴 S 件、球头下刀按钮改为调用
-    `MachineSimulationController` 的相同演示刀路（`startBuiltinDemo(kind, …)`），
-    并显示对应毛坯盒；控制（暂停/重置）、速度、刀具显隐、底部进度条跟随当前模式。
-- 切换到普通仿真时清空机床显示并恢复普通仿真工具栏控件（模型/精度/结果/毛坯/
-  扫掠/导出等仅在普通模式显示）；切回机床仿真时重新加载所选机床（默认哈默五轴）。
+  - 机床仿真/同框对比：三轴切削（综合/双刀/圆/方/三角）、五轴 S 件、球头下刀按钮
+    调用 `MachineSimulationController` 的相同演示刀路（`startBuiltinDemo(kind, …)`），
+    并显示对应毛坯盒；普通与机床视图共享 `SimulationController` 的分页毛坯、
+    刀具与回放时间轴，控制（暂停/重置）、速度、刀具显隐、底部进度条统一绑定
+    共享仿真状态。
+- 首次进入机床/同框视图时按需加载所选机床（默认 `Mill_5Axis_AC_Hermle42`），
+  切换视图不重新加载/不清空机床与仿真状态；按模式切换只更新视口布局与
+  机床显隐，并按视图范围重新适配相机。
 - 「机床仿真…」对话框保留，用于 NC 程序 / 毛坯 STL / 内置示例的详细启动。
 
 **对话框与入口（QML）**
@@ -606,12 +617,12 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
     毛坯在工件坐标系内生成/加载，随工件装夹/转台世界矩阵逐帧变换，并参与
     材料去除（见 §6.9）；NC 模式未选毛坯 STL 时仅做机床运动动画；
   - 按钮：加载机床 / 开始仿真 / 取消；错误通过现有 toast 提示。
-- 主窗口底部仿真控制栏：新增一个 `machineActive` 状态，激活机床仿真时控制栏
-  改绑 `machineSimulation` 的属性/方法（进度条 `seek`、播放/暂停、
-  `displayStep/totalSteps`、状态文本与关闭/重置），否则仍绑定原 `simulation`。
-  QML 中用一个小的适配对象统一取属性，避免复制两套栏位。
-- 启动机床仿真时清掉现有仿真毛坯/刀具显示（调用视口清理接口），退出时清空
-  机床显示并恢复原仿真栏绑定。
+- 主窗口底部仿真控制栏：始终绑定共享 `SimulationController` 的进度/播放/状态
+  （`displayStep/totalSteps`、`scrubEnabled`、`timelinePlaying`、`playbackSpeed`、
+  `status`）；机床加载状态在共享仿真无状态时作为状态文本回退显示。
+- 启动新的机床轨迹时会建立新的共享仿真时间轴（旧状态被本次仿真替换属正常）；
+  仅切换视图模式不会清空共享毛坯/刀具/时间轴。退出/重置时清空共享仿真状态并
+  清除机床显示。
 
 ### 6.9 机床上的材料去除切削
 
@@ -622,24 +633,33 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
   `ZMapModel` + `ZMapSweepProcessor`（三轴/刀轴恒竖直 +Z 且选择 Z-MAP）与
   `TriDexelModel` + `MotionSegmentProcessor`（含倾斜/旋转刀轴或选择 Tri-Dexel），
   ChunkManager + ChunkPageBuilder 输出分页显示增量。
-- 机床控制器 `MachineSimulationController` 在轨迹就绪后计算切削段并调用
-  `SimulationController::startMachineCutting(...)`（经 `cuttingController` 属性绑定
-  同一窗口的 `SimulationController` 实例），复用其分页显示、时间轴回放、暂停/
-  进度/导出流程；普通仿真刀具显示被抑制，仅由机床刀具对象显示当前刀具（按演示
-  工序切换平底/球头切削网格）。
+- 机床控制器 `MachineSimulationController` 在轨迹就绪后计算：
+  - 各采样在工件坐标系下的 `ToolPose`（`evaluateKinematics` + `worldToWorkpiece`）与
+    对应完整显示刀具网格（刀尖在原点、+Z 指向主轴，含刀杆/刀柄）；
+  - 工件坐标系切削段（跳过工序间空行程，按演示工序切换平底/球头刀具规格）；
+  - 未知/无毛坯情况仍传入采样位姿与刀具网格，由 `SimulationController` 建立
+    仅刀具运动的时间轴（不做材料去除）。
+  调用 `SimulationController::startMachineCutting(...)`（经 `cuttingController`
+  绑定同一窗口的 `SimulationController` 实例），复用其分页显示、时间轴回放、
+  暂停/进度/导出流程。时间轴帧携带真实 `ToolPose` 与刀具显示网格，因此切回
+  普通模式或同框右侧视口时，同一份毛坯与刀具状态可直接按普通仿真方式显示/
+  回放/拖动。
 - 工序间空行程不参与切削（内置多工序演示按各工序起始位姿跳过工序切换段，
   与普通仿真各工序独立扫掠一致）；Z-MAP/Tri-Dexel 选择来自工具栏「模型」，
   非竖直刀轴自动回退 Tri-Dexel；精度来自工具栏「精度」；「结果（只显示最终
-  结果）」生效时中间帧仅推进机床动画。
-- 显示：切削后的毛坯继续使用分页显示对象（毛坯面青蓝/切削面紫色），通过
-  `GraphicsViewport::simulationSetStockPose(workpieceWorld)` 应用工件装夹/转台
-  世界矩阵并随运动学逐帧更新；分页包围盒剔除与 FitAll 按该矩阵变换；「显示
-  毛坯」同时控制分页毛坯；机床模式下仍保留静态毛坯对象用于无毛坯/无切削回退。
-- 同步：`MachineSimulationController` 监听 `SimulationController::displayStepChanged`
-  调用 `applyDisplayStep` 应用对应轨迹采样的各轴位姿，机床运动、刀具与毛坯
-  去除同屏同步；播放/暂停/拖动进度条/播放速度/状态文本在机床模式下转发到
-  `SimulationController` 的回放时间轴（`cuttingController` 为空或无毛坯时保留
-  原机床独立时间轴回退）。
+  结果）」生效时中间帧仅推进刀具/机床动画。
+- 显示：切削后的毛坯继续使用分页显示对象（毛坯面青蓝/切削面紫色）。主视口
+  （单视图或同框左侧机床视口）在机床可见时通过
+  `GraphicsViewport::simulationSetStockPose(workpieceWorld)` 设置工件装夹/转台
+  世界矩阵，该矩阵同时作用于分页毛坯与仿真刀具位姿；隐藏机床时恢复单位矩阵
+  （普通视图）。同框右侧副视口始终按单位装夹矩阵显示同一分页毛坯与仿真刀具；
+  `SimulationController` 将所有毛坯页/刀具/扫掠体更新广播到主视口与副视口。
+- 同步：`SimulationController::displayStepChanged` 驱动 `MachineSimulationController`：
+  - 当前时间轴为机床切削/轨迹时按采样下标 `applyDisplayStep` 应用各轴位姿；
+  - 当前时间轴来自普通仿真时，由 `SimulationController` 当前刀具 `ToolPose`
+    经 `solveWorkpiecePose` 逆解机床轴值（主轴到刀尖长度取当前刀具显示网格总高），
+    使整机与普通仿真视口同屏同步。
+  鼠标拖动进度条、播放/暂停、播放速度、状态与进度统一作用于共享时间轴。
 
 ### 6.10 构建与测试接入
 

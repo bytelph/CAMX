@@ -132,8 +132,8 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: group.widget === "simMode"
             target: group.host ? group.host.target : null
-            machineMode: (group.host && group.host.target)
-                         ? !!group.host.target.machineMode : false
+            viewMode: (group.host && group.host.target)
+                      ? group.host.target.viewMode : 0
         }
 
         // 机床选择（机床仿真模式）

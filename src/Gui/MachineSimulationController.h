@@ -49,6 +49,9 @@ class MachineSimulationController : public QObject {
                    NOTIFY showEnclosureChanged)
     Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
     Q_PROPERTY(bool showStock READ showStock WRITE setShowStock NOTIFY showStockChanged)
+    // 当前窗口视图是否显示机床（普通仿真模式下隐藏但保留全部状态，不重置）。
+    Q_PROPERTY(bool machineVisible READ machineVisible WRITE setMachineVisible
+                   NOTIFY machineVisibleChanged)
     // 材料去除（SimulationController）伙伴对象：机床切削仿真复用其 ZMap/Tri-Dexel
     // 内核、分页显示与回放时间轴；机床运动跟随其 displayStep 同步。
     Q_PROPERTY(QObject* cuttingController READ cuttingController WRITE setCuttingController
@@ -77,6 +80,8 @@ public:
     void setShowTool(bool show);
     bool showStock() const { return m_showStock; }
     void setShowStock(bool show);
+    bool machineVisible() const { return m_machineVisible; }
+    void setMachineVisible(bool visible);
     QObject* cuttingController() const { return m_cuttingObject; }
     void setCuttingController(QObject* controller);
 
@@ -121,6 +126,7 @@ signals:
     void showEnclosureChanged();
     void showToolChanged();
     void showStockChanged();
+    void machineVisibleChanged();
     void cuttingControllerChanged();
     void machineLoaded();
     void trajectoryReady();
@@ -141,6 +147,10 @@ private:
                               std::shared_ptr<std::vector<bool>> poseStartsOp);
     void onPlaybackTick();
     void refreshToolMesh(double cornerRadius);
+    // 普通仿真时间轴（非机床切削）：由当前刀具位姿逆解机床轴值并驱动整机。
+    bool followSimulationPose();
+    std::shared_ptr<const camx::sim::TriMesh> makeTipToolMesh(double cornerRadius) const;
+    void applyStaticStockVisibility();
     void setStatus(const QString& text);
     void setMachineName(const QString& text);
     void setMachineInfo(const QString& text);
@@ -178,6 +188,11 @@ private:
     bool m_useCuttingTimeline = false;
     std::vector<double> m_sampleToolCorner; // 各轨迹采样刀具圆角半径(0=平底,D/2=球头)
     double m_currentToolCorner = -1.0;
+    bool m_machineVisible = false;
+    double m_activeToolLength = 0.0; // 机床运动学使用的主轴到刀尖长度
+    bool m_staticStockActive = false; // 是否使用静态毛坯对象（无共享切削页时回退）
+    camx::sim::AxisValues m_lastAxes;
+    bool m_hasLastAxes = false;
 
     QTimer* m_timer = nullptr;
     std::thread m_thread;

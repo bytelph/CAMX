@@ -191,7 +191,7 @@ public:
     void machineSetStockPose(const camx::sim::Mat4& workpieceWorld);
     void machineSetStockVisible(bool on);
     void machineClear();
-    void machineFitAll();
+    Q_INVOKABLE void machineFitAll();
 
 signals:
     void cursorCoordinatesChanged();

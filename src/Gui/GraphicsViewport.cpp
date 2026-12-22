@@ -705,6 +705,7 @@ private:
         if (!m_simTool.IsNull()) {
             configureMachineObject(m_simTool,
                                    Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
+            applySimulationToolTransform();
             if (m_simToolVisible)
                 m_scene->addObject(m_simTool);
         }
@@ -753,15 +754,14 @@ private:
         m_view->Invalidate();
     }
 
-    // 把刀具(刀尖在原点、刀轴 +Z)摆放到位姿:局部 XOY → (刀尖, 刀轴)。
+    // 把刀具(刀尖在原点、刀轴 +Z)摆放到位姿:局部 XOY → (刀尖, 刀轴)，
+    // 再叠加当前工件装夹世界矩阵（机床模式）。
     void setSimulationToolPose(const camx::sim::ToolPose& pose)
     {
+        m_simToolPose = pose;
+        m_simToolPoseValid = true;
         if (m_simTool.IsNull()) return;
-        const gp_Pnt tip(pose.tipPosition.x, pose.tipPosition.y, pose.tipPosition.z);
-        const gp_Dir dir(pose.toolAxis.x, pose.toolAxis.y, pose.toolAxis.z);
-        gp_Trsf trsf;
-        trsf.SetDisplacement(gp::XOY(), gp_Ax3(tip, dir));
-        m_scene->setObjectTransformation(m_simTool, trsf);
+        applySimulationToolTransform();
         m_view->Invalidate();
     }
 
@@ -921,6 +921,8 @@ private:
             if (!kv.second.cut.IsNull())
                 m_scene->setObjectTransformation(kv.second.cut, trsf);
         }
+        // 刀具与毛坯同处工件坐标系，一起随装夹矩阵运动。
+        applySimulationToolTransform();
         m_view->Invalidate();
     }
 
@@ -1101,6 +1103,7 @@ private:
         m_simPagesPose = camx::sim::Mat4::identity();
         m_simPagesPoseActive = false;
         m_simPagesVisible = true;
+        m_simToolPoseValid = false;
         if (!m_simTool.IsNull()) {
             m_scene->eraseObject(m_simTool);
             m_simTool = Mayo::GraphicsObjectPtr();
@@ -1218,6 +1221,20 @@ private:
                 m_scene->addObject(m_machineTool);
         }
         m_view->Invalidate();
+    }
+
+    // 把仿真刀具位姿（工件坐标系）与当前工件装夹世界矩阵合成到视口对象。
+    void applySimulationToolTransform()
+    {
+        if (m_simTool.IsNull() || !m_simToolPoseValid) return;
+        const camx::sim::ToolPose& pose = m_simToolPose;
+        const camx::sim::Mat4 local =
+            camx::sim::Mat4::translation(pose.tipPosition) *
+            camx::sim::Mat4::rotation(
+                camx::sim::Quat::fromTwoVectors({0.0, 0.0, 1.0}, pose.toolAxis.normalized()));
+        const camx::sim::Mat4 world =
+            m_simPagesPoseActive ? (m_simPagesPose * local) : local;
+        m_scene->setObjectTransformation(m_simTool, gpTrsfFromMat4(world));
     }
 
     // 毛坯(工件坐标系内网格,青蓝色半透明)。
@@ -2022,9 +2039,11 @@ private:
     bool m_machineToolVisible = true;                             // 机床刀具是否显示
     Mayo::GraphicsObjectPtr m_machineStock;                       // 机床仿真毛坯
     bool m_machineStockVisible = true;                            // 毛坯是否显示（偏好）
-    camx::sim::Mat4 m_simPagesPose = camx::sim::Mat4::identity(); // 分页毛坯工件装夹矩阵
+    camx::sim::Mat4 m_simPagesPose = camx::sim::Mat4::identity(); // 分页毛坯/刀具工件装夹矩阵
     bool m_simPagesPoseActive = false;
     bool m_simPagesVisible = true;
+    camx::sim::ToolPose m_simToolPose{};
+    bool m_simToolPoseValid = false;
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;

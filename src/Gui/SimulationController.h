@@ -53,6 +53,9 @@ class QTimer;
 class SimulationController : public QObject {
     Q_OBJECT
     Q_PROPERTY(GraphicsViewport* viewport READ viewport WRITE setViewport NOTIFY viewportChanged)
+    // 同框对比模式右侧普通仿真视口：与主视口共享同一份仿真状态，只是单位装夹矩阵显示。
+    Q_PROPERTY(GraphicsViewport* secondaryViewport READ secondaryViewport
+                   WRITE setSecondaryViewport NOTIFY secondaryViewportChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
@@ -100,6 +103,17 @@ public:
 
     GraphicsViewport* viewport() const { return m_viewport; }
     void setViewport(GraphicsViewport* viewport);
+    GraphicsViewport* secondaryViewport() const { return m_secondaryViewport; }
+    void setSecondaryViewport(GraphicsViewport* viewport);
+    // 显示/隐藏毛坯（共享状态，同步到所有视口）。
+    Q_INVOKABLE void setStockVisible(bool on);
+    bool stockVisible() const { return m_simStockVisible; }
+    // 当前时间轴是否由机床切削仿真持有；否则（普通仿真）机床视图由当前刀具位姿逆解跟随。
+    bool machineCutting() const { return m_machineCutting; }
+    bool hasToolPose() const { return m_hasToolPose; }
+    camx::sim::ToolPose currentToolPose() const { return m_currentToolPose; }
+    // 当前刀具显示网格总高度（刀尖到刀柄顶部），机床逆解用作主轴到刀尖长度。
+    double currentToolLength() const { return m_currentToolLength; }
 
     bool running() const { return m_running; }
     QString status() const { return m_status; }
@@ -159,10 +173,12 @@ public:
     // 机床仿真材料去除：由 MachineSimulationController 传入工件坐标系毛坯与
     // 刀具位姿段（经机床运动学 FK 变换到工件坐标系），复用同一套材料去除/分页显示
     // 与回放时间轴管线。工具显示由机床专用对象负责，这里不驱动普通仿真刀具。
-    void startMachineCutting(std::shared_ptr<const camx::sim::TriMesh> stockMesh,
-                             std::vector<camx::sim::MachineCutSegment> segments,
-                             int totalSamples, std::vector<int> segmentSamples,
-                             bool fitInitial = false);
+    void startMachineCutting(
+        std::shared_ptr<const camx::sim::TriMesh> stockMesh,
+        std::vector<camx::sim::MachineCutSegment> segments, int totalSamples,
+        std::vector<int> segmentSamples, std::vector<camx::sim::ToolPose> samplePoses,
+        std::vector<std::shared_ptr<const camx::sim::TriMesh>> sampleToolMeshes,
+        bool fitInitial = false);
 
     // 请求暂停:worker 在当前运动段结束后退出,保留当前网格。
     Q_INVOKABLE void pause();
@@ -179,7 +195,9 @@ public:
 
 signals:
     void viewportChanged();
+    void secondaryViewportChanged();
     void runningChanged();
+    void toolStateChanged();
     void statusChanged();
     void progressChanged();
     void currentStepChanged();
@@ -272,12 +290,30 @@ private:
                            camx::sim::SimulationModelKind modelKind);
     void runWorkerNcMilling(std::uint64_t generation, double dexelStep, bool finalOnly,
                             camx::sim::SimulationModelKind modelKind);
-    void runWorkerMachineCutting(std::uint64_t generation,
-                                 std::shared_ptr<const camx::sim::TriMesh> stockMesh,
-                                 std::vector<camx::sim::MachineCutSegment> segments,
-                                 int totalSamples, std::vector<int> segmentSamples,
-                                 bool fitInitial, double dexelStep, bool finalOnly,
-                                 camx::sim::SimulationModelKind modelKind);
+    void runWorkerMachineCutting(
+        std::uint64_t generation,
+        std::shared_ptr<const camx::sim::TriMesh> stockMesh,
+        std::vector<camx::sim::MachineCutSegment> segments, int totalSamples,
+        std::vector<int> segmentSamples, std::vector<camx::sim::ToolPose> samplePoses,
+        std::vector<std::shared_ptr<const camx::sim::TriMesh>> sampleToolMeshes,
+        bool fitInitial, double dexelStep, bool finalOnly,
+        camx::sim::SimulationModelKind modelKind);
+    // 多视口广播（主视口 + 可选同框普通仿真副视口）。
+    void applySimClear();
+    void applySimPageSet(const camx::sim::Aabb& bounds,
+                         const std::vector<camx::sim::ChunkPageMesh>& pages, bool fit);
+    void applySimPageUpserts(
+        const std::vector<camx::sim::ChunkPageMesh>& pages);
+    void applySimPageRemovals(const std::vector<camx::sim::ChunkCoord>& keys);
+    void applySimToolMesh(const camx::sim::TriMesh& mesh);
+    void applySimToolPose(const camx::sim::ToolPose& pose);
+    void applySimToolVisible(bool on);
+    void applySimSweptVolume(const camx::sim::TriMesh& mesh);
+    void applySimSweptClear();
+    void applySimBegin(const camx::sim::TriMesh& mesh, bool initial);
+    void applySimStockVisible(bool on);
+    void setCurrentToolState(const camx::sim::ToolPose& pose,
+                             std::shared_ptr<const camx::sim::TriMesh> mesh);
     void postStatus(std::uint64_t generation, const QString& text);
     void postProgress(std::uint64_t generation, int step, int total);
     void postFrame(std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,
@@ -401,6 +437,13 @@ private:
     bool currentlyOnFinalFrame() const;
 
     GraphicsViewport* m_viewport = nullptr;
+    GraphicsViewport* m_secondaryViewport = nullptr;
+    bool m_simStockVisible = true;
+    bool m_machineCutting = false;
+    bool m_hasToolPose = false;
+    camx::sim::ToolPose m_currentToolPose{};
+    std::shared_ptr<const camx::sim::TriMesh> m_currentToolMesh;
+    double m_currentToolLength = 0.0;
     // 分页显示状态。m_postedPages / m_stockBoundsWorker 只由 worker 线程访问；
     // m_stockBoundsGui 只由 GUI 线程访问（seek 需要参考毛坯包围盒）。
     std::map<camx::sim::ChunkCoord, std::uint64_t> m_postedPages;

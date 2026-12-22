@@ -2,18 +2,18 @@ import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
 
-// 仿真模式选择：普通仿真（材料去除）/ 机床仿真（整机运动）。
-// 默认普通仿真；切换由 CamxWindow.setSimulationMachineMode 处理。
+// 仿真视图模式选择：普通仿真 / 机床仿真 / 同框对比（左机床、右普通仿真）。
+// 三种视图共享同一份仿真状态；切换只改变机床是否显示与视口布局，不重置仿真。
 Item {
     id: root
-    property var target: null       // CamxWindow（提供 machineMode / setSimulationMachineMode）
-    property bool machineMode: false
+    property var target: null       // CamxWindow（提供 viewMode / setSimulationViewMode）
+    property int viewMode: 0
 
     width: col.implicitWidth
     height: col.implicitHeight
 
-    onMachineModeChanged: combo.currentIndex = root.machineMode ? 1 : 0
-    Component.onCompleted: combo.currentIndex = root.machineMode ? 1 : 0
+    onViewModeChanged: combo.currentIndex = root.viewMode
+    Component.onCompleted: combo.currentIndex = root.viewMode
 
     Column {
         id: col
@@ -32,16 +32,15 @@ Item {
             height: 28
             font.pixelSize: 11
             font.family: Theme.fontFamily
-            model: ["普通仿真", "机床仿真"]
+            model: ["普通仿真", "机床仿真", "同框对比"]
             onActivated: function(index) {
-                if (root.target && root.target.setSimulationMachineMode)
-                    root.target.setSimulationMachineMode(index === 1)
-                // 目标若因状态无法切换（如已在目标模式），回读归属状态。
-                combo.currentIndex = (root.target && root.target.machineMode) ? 1 : 0
+                if (root.target && root.target.setSimulationViewMode)
+                    root.target.setSimulationViewMode(index)
+                combo.currentIndex = root.target ? root.target.viewMode : 0
             }
 
             ToolTip.visible: hover.hovered
-            ToolTip.text: "普通仿真：毛坯材料去除；机床仿真：整机运动学动画"
+            ToolTip.text: "普通仿真：仅毛坯与刀具；机床仿真：整机+切削；同框对比：左机床、右普通"
             ToolTip.delay: 400
             HoverHandler { id: hover }
         }
