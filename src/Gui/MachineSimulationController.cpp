@@ -695,12 +695,16 @@ void MachineSimulationController::onTrajectoryFinished(
     emit scrubEnabledChanged();
 
     if (m_viewport) {
+        // 刀尖在 -L:切削段约占一半以内(按直径估算),其上刀杆延伸到主轴端面,
+        // 刀柄在主轴端面(夹持线)处向下覆盖一小段刀杆,保证主轴头下方可见。
         const double cuttingLen =
-            std::min(toolLength, std::max(2.0 * toolDiameter, 8.0));
+            std::clamp(2.0 * toolDiameter, 4.0, 0.5 * toolLength);
+        const double shankLen = std::max(0.0, toolLength - cuttingLen);
+        const double holderOverlap = std::min(10.0, 0.3 * toolLength);
         const camx::sim::TriMesh cutting =
             makeToolCylinderMesh(toolDiameter, cuttingLen, 24);
         camx::sim::TriMesh mesh = camx::sim::buildToolDisplayMesh(
-            cutting, std::max(0.0, toolLength - cuttingLen), 35.0);
+            cutting, shankLen, 35.0, 2.4, 10.0, holderOverlap);
         for (camx::sim::Vec3& v : mesh.vertices) v.z -= toolLength;
         m_viewport->machineSetToolMesh(mesh);
         m_viewport->machineSetToolVisible(m_showTool);

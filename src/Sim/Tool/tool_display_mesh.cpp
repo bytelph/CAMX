@@ -57,7 +57,7 @@ void appendCap(TriMesh& mesh, double r, double z, int seg, int dirZ) {
 
 TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength,
                              double holderLength, double holderRadiusScale,
-                             double holderRadiusMargin) {
+                             double holderRadiusMargin, double holderOverlap) {
     TriMesh out = cuttingMesh;
     if (cuttingMesh.vertices.empty() || cuttingMesh.triangles.empty()) return out;
 
@@ -78,14 +78,18 @@ TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength,
         std::max(holderRadiusScale * rCut, rCut + holderRadiusMargin);
     const int seg = 32;
 
-    // 刀杆：与切削部分等径的圆柱（非切削），从切削顶面延伸到刀柄底部。
+    // 刀杆：略细于切削部分的非切削圆柱，从切削顶面延伸到刀柄底部。
+    const double rShank = rCut * 0.85;
     double zHolderBottom = zTop;
     if (shankLen > 1e-9) {
-        appendFrustumSide(out, rCut, zTop, rCut, zTop + shankLen, seg);
+        appendFrustumSide(out, rShank, zTop, rShank, zTop + shankLen, seg);
         zHolderBottom = zTop + shankLen;
     }
+    if (holderOverlap > 0.0) {
+        zHolderBottom = std::max(zTop, zHolderBottom - holderOverlap);
+    }
 
-    // 刀柄：更大直径的圆柱，位于刀杆上方（带上下端盖）。
+    // 刀柄：更大直径的圆柱，位于刀杆上方（可向下覆盖一段；带上下端盖）。
     appendCap(out, holderR, zHolderBottom, seg, -1);
     appendFrustumSide(out, holderR, zHolderBottom, holderR, zHolderBottom + holderLen, seg);
     appendCap(out, holderR, zHolderBottom + holderLen, seg, +1);

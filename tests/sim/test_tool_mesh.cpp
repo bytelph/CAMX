@@ -96,10 +96,29 @@ int main() {
         for (const Vec3& v : display.vertices) maxR = std::max(maxR, std::hypot(v.x, v.y));
         CHECK(maxR > 3.0 * 2.0); // 刀柄半径 > 2 * 切削半径（3mm）
         CHECK(noDegenerate(display, 1e-9));
+        // 刀杆比切削部分略细（可辨识台阶）
+        bool sawShankStep = false;
+        for (const Vec3& v : display.vertices) {
+            const double r = std::hypot(v.x, v.y);
+            const double z = v.z;
+            if (z > cutting.bounds.max.z + 1e-6 && std::fabs(r - 0.85 * 3.0) < 0.05)
+                sawShankStep = true;
+        }
+        CHECK(sawShankStep);
+        bool shankTopAtAutoLen = false;
+        for (const Vec3& v : display.vertices) {
+            if (std::fabs(v.z - (cutting.bounds.max.z + 20.0)) < 1e-6 &&
+                std::fabs(std::hypot(v.x, v.y) - 0.85 * 3.0) < 0.05)
+                shankTopAtAutoLen = true;
+        }
+        CHECK(shankTopAtAutoLen);
         // 显式 0 刀杆、指定刀柄长度/半径
         const TriMesh noShank = buildToolDisplayMesh(cutting.mesh, 0.0, 10.0, 2.0, 5.0);
         const Aabb b2 = noShank.boundingBox();
         CHECK_NEAR(b2.max.z, cutting.bounds.max.z + 10.0, 1e-9);
+        // 刀柄向下覆盖(holderOverlap)会降低最高点
+        const TriMesh overlap = buildToolDisplayMesh(cutting.mesh, 10.0, 10.0, 2.0, 5.0, 4.0);
+        CHECK_NEAR(overlap.boundingBox().max.z, cutting.bounds.max.z + 16.0, 1e-9);
     }
 
     return camx::test::reportAndExit();
