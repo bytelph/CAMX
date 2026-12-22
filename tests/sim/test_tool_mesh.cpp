@@ -96,17 +96,17 @@ int main() {
         for (const Vec3& v : display.vertices) maxR = std::max(maxR, std::hypot(v.x, v.y));
         CHECK(maxR > 3.0 * 2.0); // 刀柄半径 > 2 * 切削半径（3mm）
         CHECK(noDegenerate(display, 1e-9));
-        // 刀杆与切削部分同径(半径 = 切削最大半径 3mm)，刀杆顶点位于切削顶面之上。
-        bool shankTopAtAutoLen = false;
+        // 刀杆与切削部分同径(半径 = 切削最大半径 3mm)，默认长 50mm，位于切削顶面之上。
+        bool shankTopAtDefaultLen = false;
         for (const Vec3& v : display.vertices) {
-            if (std::fabs(v.z - (cutting.bounds.max.z + 20.0)) < 1e-6 &&
+            if (std::fabs(v.z - (cutting.bounds.max.z + 50.0)) < 1e-6 &&
                 std::fabs(std::hypot(v.x, v.y) - 3.0) < 0.05)
-                shankTopAtAutoLen = true;
+                shankTopAtDefaultLen = true;
         }
-        CHECK(shankTopAtAutoLen);
-        // 默认刀柄直径 50mm(半径25)、长度 80mm
-        CHECK_NEAR(maxR, 25.0, 1e-6);
-        CHECK_NEAR(b.max.z, cutting.bounds.max.z + 20.0 + 80.0, 1e-9);
+        CHECK(shankTopAtDefaultLen);
+        // 默认刀柄直径 45mm(半径22.5)、长度 60mm
+        CHECK_NEAR(maxR, 22.5, 1e-6);
+        CHECK_NEAR(b.max.z, cutting.bounds.max.z + 50.0 + 60.0, 1e-9);
         // 显式 0 刀杆、指定刀柄长度/半径
         const TriMesh noShank = buildToolDisplayMesh(cutting.mesh, 0.0, 10.0, 5.0);
         const Aabb b2 = noShank.boundingBox();

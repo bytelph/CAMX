@@ -9,13 +9,13 @@
 namespace camx::sim {
 
 // 返回 = 原切削部分网格 + 刀杆 + 刀柄（同一 TriMesh）。
-// shankLength < 0（默认）时按切削部分高度自动估算，=0 表示无刀杆；
-// holderLength <= 0 时默认 80 mm；
-// 刀柄默认：直径 50 mm（半径 25 mm）、长度 80 mm；
+// shankLength 默认 50 mm；< 0 时按切削部分高度自动估算，=0 表示无刀杆；
+// holderLength <= 0 时默认 60 mm；
+// 刀柄默认：直径 45 mm（半径 22.5 mm）、长度 60 mm；
 // 刀杆半径 = 切削部分最大半径 rCut；holderOverlap > 0 时刀柄底部向下
 // 覆盖刀杆/切削顶部一段（一般 0：刀柄直接位于刀杆上方）。
-TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength = -1.0,
-                             double holderLength = 80.0, double holderRadius = 25.0,
+TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength = 50.0,
+                             double holderLength = 60.0, double holderRadius = 22.5,
                              double holderOverlap = 0.0);
 
 } // namespace camx::sim

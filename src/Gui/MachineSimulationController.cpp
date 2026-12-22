@@ -205,8 +205,15 @@ void builtinDemoStockBox(int kind, double& xMax, double& yMax, double& zMax)
     }
 }
 
-constexpr double kHolderLength = 80.0; // 刀柄长度(mm)
-constexpr double kHolderRadius = 25.0; // 刀柄直径 50mm
+constexpr double kHolderLength = 60.0; // 刀柄长度(mm)
+constexpr double kHolderRadius = 22.5; // 刀柄直径 45mm
+constexpr double kShankLength = 50.0;  // 刀杆长度(mm，与切削部分同径)
+
+// 机床仿真显示的切削部分长度：约 2 倍刀径，限制在 [4, 0.4*L]（L 过小时保证区间有效）。
+double machineCuttingLength(double toolDiameter, double toolLength)
+{
+    return std::clamp(2.0 * toolDiameter, 4.0, std::max(4.0, 0.4 * toolLength));
+}
 
 QString builtinDemoLabel(int kind)
 {
@@ -572,8 +579,9 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         return;
     }
 
-    // 主轴到刀尖总长 = 刀柄长度(80) + 输入的刀具伸出长度(切削+刀杆)。
-    const double effectiveToolLength = toolLength + kHolderLength;
+    // 主轴到刀尖总长 = 刀柄(60) + 刀杆(50) + 切削部分长度。
+    const double cuttingLen = machineCuttingLength(toolDiameter, toolLength);
+    const double effectiveToolLength = kHolderLength + kShankLength + cuttingLen;
 
     // 毛坯:内置示例使用与既有案例一致的毛坯盒;NC 模式可选加载毛坯 STL。
     std::shared_ptr<const camx::sim::TriMesh> stock;
@@ -701,16 +709,14 @@ void MachineSimulationController::onTrajectoryFinished(
     emit scrubEnabledChanged();
 
     if (m_viewport) {
-        // 主轴基准系:刀柄顶端位于主轴坐标 z=0,向下延伸 80mm(D50);
-        // 刀柄下方为同径刀杆(非切削)与切削部分,总伸长为 toolLength-80。
-        const double protrudeLen = std::max(0.1, toolLength - kHolderLength);
+        // 主轴基准系:刀柄顶端位于主轴坐标 z=0,向下延伸 60mm(D45);
+        // 刀柄下方为同径刀杆(非切削,长 50mm)与切削部分,总伸长为 toolLength。
         const double cuttingLen =
-            std::clamp(2.0 * toolDiameter, 4.0, 0.4 * protrudeLen);
-        const double shankLen = std::max(0.0, protrudeLen - cuttingLen);
+            std::max(0.1, toolLength - kHolderLength - kShankLength);
         const camx::sim::TriMesh cutting =
             makeToolCylinderMesh(toolDiameter, cuttingLen, 24);
         camx::sim::TriMesh mesh = camx::sim::buildToolDisplayMesh(
-            cutting, shankLen, kHolderLength, kHolderRadius, 0.0);
+            cutting, kShankLength, kHolderLength, kHolderRadius, 0.0);
         for (camx::sim::Vec3& v : mesh.vertices) v.z -= toolLength;
         m_viewport->machineSetToolMesh(mesh);
         m_viewport->machineSetToolVisible(m_showTool);

@@ -73,8 +73,8 @@ TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength,
 
     const double shankLen =
         shankLength >= 0.0 ? shankLength : std::clamp(0.8 * zTop, 20.0, 60.0);
-    const double holderLen = holderLength > 0.0 ? holderLength : 80.0;
-    const double holderR = holderRadius > 0.0 ? holderRadius : 25.0;
+    const double holderLen = holderLength > 0.0 ? holderLength : 60.0;
+    const double holderR = holderRadius > 0.0 ? holderRadius : 22.5;
     const int seg = 32;
 
     // 刀杆：与切削部分同径的非切削圆柱，从切削顶面延伸到刀柄底部。
