@@ -30,6 +30,7 @@ struct NcMove {
     bool clockwise = false; // G2=true, G3=false
     bool helical = false;   // 圆弧中 Z 变化
     std::uint32_t line = 0; // 1-based 源文件行号
+    int tool = 1;           // 当前生效的刀具号（T 地址 + M06）
 };
 
 struct NcProgram {

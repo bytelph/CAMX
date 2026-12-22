@@ -163,7 +163,8 @@ bool nearestRoot(float roots[2], int cnt, float tGuess, out float t) {
     float best = 0.0;
     float bestD = 0.0;
     for (int i = 0; i < cnt; ++i) {
-        if (roots[i] < -1e-6) continue;
+        // t 是沿深度轴的世界坐标(射线起点深度分量为 0,方向 +轴),毛坯可位于
+        // 负坐标区域,不能丢弃负根。
         float d = abs(roots[i] - tGuess);
         if (!any || d < bestD) { any = true; best = roots[i]; bestD = d; }
     }
@@ -243,7 +244,6 @@ bool intersectArc(Segment s, vec3 O, vec3 D, float tGuess, out float t) {
         float Fp = 2.0 * dr * rhoP + 2.0 * dz * D.z;
         if (abs(Fp) < 1e-15) break;
         tt -= F / Fp;
-        if (tt < -1e-6) break;
     }
     float x = O.x + tt * D.x;
     float y = O.y + tt * D.y;
@@ -253,7 +253,7 @@ bool intersectArc(Segment s, vec3 O, vec3 D, float tGuess, out float t) {
     float dz = z - zc;
     float F = dr * dr + dz * dz - r * r;
     float phi = atan(dz, dr);
-    if (tt >= -1e-6 && abs(F) <= 1e-6 && phi >= phiLo - 1e-6 && phi <= phiHi + 1e-6) {
+    if (abs(F) <= 1e-6 && phi >= phiLo - 1e-6 && phi <= phiHi + 1e-6) {
         t = tt;
         return true;
     }
@@ -353,7 +353,8 @@ bool nearestRoot(float roots[2], int cnt, float tGuess, out float t) {
     float best = 0.0;
     float bestD = 0.0;
     for (int i = 0; i < cnt; ++i) {
-        if (roots[i] < -1e-6) continue;
+        // t 是沿深度轴的世界坐标(射线起点深度分量为 0,方向 +轴),毛坯可位于
+        // 负坐标区域,不能丢弃负根。
         float d = abs(roots[i] - tGuess);
         if (!any || d < bestD) { any = true; best = roots[i]; bestD = d; }
     }
@@ -433,7 +434,6 @@ bool intersectArc(Segment s, vec3 O, vec3 D, float tGuess, out float t) {
         float Fp = 2.0 * dr * rhoP + 2.0 * dz * D.z;
         if (abs(Fp) < 1e-15) break;
         tt -= F / Fp;
-        if (tt < -1e-6) break;
     }
     float x = O.x + tt * D.x;
     float y = O.y + tt * D.y;
@@ -443,7 +443,7 @@ bool intersectArc(Segment s, vec3 O, vec3 D, float tGuess, out float t) {
     float dz = z - zc;
     float F = dr * dr + dz * dz - r * r;
     float phi = atan(dz, dr);
-    if (tt >= -1e-6 && abs(F) <= 1e-6 && phi >= phiLo - 1e-6 && phi <= phiHi + 1e-6) {
+    if (abs(F) <= 1e-6 && phi >= phiLo - 1e-6 && phi <= phiHi + 1e-6) {
         t = tt;
         return true;
     }

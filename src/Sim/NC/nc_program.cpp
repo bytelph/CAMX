@@ -91,6 +91,8 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
     bool inch = false;
     int plane = 17;
     int modalMotion = -1; // 0=G0, 1=G1, 2=G2, 3=G3
+    int activeTool = 1;
+    int pendingTool = 1;
 
     std::istringstream in(text);
     std::string line;
@@ -108,6 +110,8 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
         bool hasX = false, hasY = false, hasZ = false;
         bool hasI = false, hasJ = false;
         double x = 0.0, y = 0.0, z = 0.0, i = 0.0, j = 0.0;
+        int lineTool = -1;
+        bool lineM06 = false;
 
         for (const Word& w : words) {
             if (w.letter == 'G' && w.hasValue) {
@@ -133,10 +137,17 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
                 }
             } else if (w.letter == 'A' || w.letter == 'C') {
                 if (w.hasValue && std::fabs(w.value) > 1e-9) program.hasRotaryMotion = true;
+            } else if (w.letter == 'T' && w.hasValue) {
+                const long id = std::lround(w.value);
+                if (id >= 1) lineTool = static_cast<int>(id);
+            } else if (w.letter == 'M' && w.hasValue && std::lround(w.value) == 6) {
+                lineM06 = true;
             }
         }
 
         if (motion >= 0) modalMotion = motion;
+        if (lineTool >= 1) pendingTool = lineTool;
+        if (lineM06) activeTool = pendingTool;
 
         hasX = axisValue(words, 'X', x);
         hasY = axisValue(words, 'Y', y);
@@ -183,6 +194,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             move.clockwise = (modalMotion == 2);
             move.helical = std::fabs(next.z - start.z) > 1e-12;
             move.line = lineNo;
+            move.tool = activeTool;
             program.moves.push_back(move);
         } else {
             const Vec3 delta = next - start;
@@ -192,6 +204,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             move.start = start;
             move.end = next;
             move.line = lineNo;
+            move.tool = activeTool;
             program.moves.push_back(move);
         }
     }

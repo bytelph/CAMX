@@ -719,7 +719,7 @@ private:
         this->eraseSimulationWorkpiece();
 
         const Quantity_Color stockColor = rgbColor(0x0A, 0xAE, 0xEE); // #0AAEEE 毛坯
-        const Quantity_Color cutColor = rgbColor(0x60, 0x83, 0xD6);   // #6083D6 切削面
+        const Quantity_Color cutColor = rgbColor(0x7C, 0x3A, 0xED);   // #7C3AED 紫色切削面
 
         if (!m_simStockBoundsValid) {
             m_simWorkpiece =
@@ -783,7 +783,7 @@ private:
         }
         page.stock = createSimulationShape(stockMesh, rgbColor(0x0A, 0xAE, 0xEE),
                                            m_simSmoothShading);
-        page.cut = createSimulationShape(cutMesh, rgbColor(0x60, 0x83, 0xD6),
+        page.cut = createSimulationShape(cutMesh, rgbColor(0x7C, 0x3A, 0xED),
                                          m_simSmoothShading);
     }
 

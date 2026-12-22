@@ -24,6 +24,7 @@ namespace camx::sim {
 class ChunkManager;
 class TaskPool;
 struct TriDexelModel;
+struct ZMapModel;
 
 struct RebuiltChunk {
     ChunkCoord coord;
@@ -48,12 +49,29 @@ public:
     std::vector<RebuiltChunk> collect(ChunkManager& chunks,
                                       std::map<ChunkCoord, ChunkMesh>& visible);
 
+    // 仿真线程：提交当前 dirty 并阻塞等待全部重建/发布完成（必要时重试 Stale/
+    // Failed），返回本次发生变化的 Chunk（按坐标去重）。用于动画帧：返回后 visible
+    // 即模型当前版本的完整显示状态，可与该帧刀具位姿一起原子提交。
+    std::vector<RebuiltChunk> settleDirty(const TriDexelModel& model, ChunkManager& chunks,
+                                          std::map<ChunkCoord, ChunkMesh>& visible);
+
+    // 三轴 Z-MAP 动画帧：按 XY tile 提交/等待重建，语义同上。
+    void submitDirty(const ZMapModel& model, ChunkManager& chunks);
+    std::vector<RebuiltChunk> settleDirty(const ZMapModel& model, ChunkManager& chunks,
+                                          std::map<ChunkCoord, ChunkMesh>& visible);
+
     std::size_t pending() const { return pending_.load(); }
     bool idle() const { return pending_.load() == 0; }
     void waitAll();
     void stop();
 
 private:
+    template <typename Model>
+    void submitDirtyImpl(const Model& model, ChunkManager& chunks);
+    template <typename Model>
+    std::vector<RebuiltChunk> settleDirtyImpl(const Model& model, ChunkManager& chunks,
+                                              std::map<ChunkCoord, ChunkMesh>& visible);
+
     TaskPool& pool_;
     RebuildFn rebuildFn_;
     std::size_t maxPending_;

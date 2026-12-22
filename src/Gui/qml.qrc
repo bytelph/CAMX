@@ -26,6 +26,8 @@
         <file>qml/DisplayModeSelector.qml</file>
         <file>qml/PickModeSelector.qml</file>
         <file>qml/DisplayToggles.qml</file>
+        <file>qml/AxisModelSelector.qml</file>
+        <file>qml/PlaybackSpeedSlider.qml</file>
         <file>qml/ResolutionSelector.qml</file>
         <file>qml/ResultModeToggle.qml</file>
         <file>qml/SweptVolumeToggle.qml</file>
@@ -33,6 +35,7 @@
         <file>qml/SmoothShadingToggle.qml</file>
         <file>qml/StatusBar.qml</file>
         <file>qml/ToolLibraryDialog.qml</file>
+        <file>qml/NcSimulationDialog.qml</file>
         <file>qml/ToolGlyph.qml</file>
         <file>qml/DialogButton.qml</file>
         <file>qml/FormRow.qml</file>

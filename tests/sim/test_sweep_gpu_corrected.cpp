@@ -213,5 +213,94 @@ int main() {
         CHECK(s.coverMismatch * 10 < s.bothCovered);
     }
 
+    // ================= 负坐标区域三向刀位(回归:深度负根被丢弃) =================
+    // 平底刀位于负 X/Y/Z 坐标区:解析求交的深度 t 等于世界坐标,负根同样是有效交点。
+    // 修复前 X/Y 向只保留正根,横扫采样在未切区域一侧丢失覆盖;这里逐向与 CPU 对照。
+    {
+        const ToolProfile profile = makeFlatEndProfile(10.0, 10.0);
+        const ToolMesh tool = revolveProfile(profile, 32, 8);
+        const std::vector<ToolPose> poses{makeToolPose({-10.0, -8.0, -6.0}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+
+        DexelGrid gx; // X-Dexel: u=Y, v=Z
+        gx.configure(13, 13, -14.0, -7.0, 1.0, 1.0);
+        DexelGrid gy; // Y-Dexel: u=X, v=Z
+        gy.configure(13, 13, -16.0, -7.0, 1.0, 1.0);
+        DexelGrid gz; // Z-Dexel: u=X, v=Y
+        gz.configure(13, 13, -16.0, -14.0, 1.0, 1.0);
+
+        struct Case {
+            DexelAxis axis;
+            const DexelGrid& grid;
+        };
+        const Case cases[3] = {{DexelAxis::X, gx}, {DexelAxis::Y, gy}, {DexelAxis::Z, gz}};
+        for (const Case& c : cases) {
+            const SweepDepthResult cRef =
+                cpu.sample(c.axis, c.grid, swept, profile, tool, poses);
+            const SweepDepthResult gRes =
+                gpu.sample(c.axis, c.grid, swept, profile, tool, poses);
+            const CompareStat s = compare(gRes, cRef);
+            std::printf("[neg axis=%d] max=%.3g med=%.3g p90=%.3g coverMismatch=%d bothCovered=%d\n",
+                        static_cast<int>(c.axis), s.maxDepthErr, s.medianDepthErr,
+                        s.p90DepthErr, s.coverMismatch, s.bothCovered);
+            CHECK(s.bothCovered > 0);
+            CHECK(s.maxDepthErr < 2e-3);
+            // 1mm 网格下圆柱投影边界像素受 GPU top-left 光栅规则影响较多,允许边缘差异。
+            CHECK(s.coverMismatch * 5 < s.bothCovered);
+        }
+    }
+
+    // ================= 负坐标区域球头刀(解析面深度的负根同样有效) =================
+    {
+        const ToolProfile profile = makeBallEndProfile(10.0, 10.0);
+        const ToolMesh tool = revolveProfile(profile, 64, 64);
+        const std::vector<ToolPose> poses{makeToolPose({-10.0, -8.0, -6.0}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+        // 球心 (-10,-8,-1),半径 5;z=-3 截面半径 sqrt(25-4)=sqrt(21)。
+        DexelGrid g; // X-Dexel: u=Y, v=Z
+        g.configure(13, 13, -14.0, -7.0, 1.0, 1.0);
+        const SweepDepthResult cRef = cpu.sample(DexelAxis::X, g, swept, profile, tool, poses);
+        const SweepDepthResult gRes = gpu.sample(DexelAxis::X, g, swept, profile, tool, poses);
+        const int ux = 6; // y = -8
+        const int vy = 4; // z = -3
+        const int idx = vy * cRef.width + ux;
+        const double half = std::sqrt(21.0);
+        const double expectB = -10.0 - half;
+        const double expectT = -10.0 + half;
+        std::printf("[neg ball] gpuRay=%zu cpuRay=%zu expect=[%.4f,%.4f]\n",
+                    gRes.rays[static_cast<std::size_t>(idx)].size(),
+                    cRef.rays[static_cast<std::size_t>(idx)].size(), expectB, expectT);
+        CHECK(gRes.rays[static_cast<std::size_t>(idx)].size() == 1);
+        CHECK(cRef.rays[static_cast<std::size_t>(idx)].size() == 1);
+        if (gRes.rays[static_cast<std::size_t>(idx)].size() == 1 &&
+            cRef.rays[static_cast<std::size_t>(idx)].size() == 1) {
+            CHECK(std::fabs(gRes.rays[static_cast<std::size_t>(idx)][0].begin - expectB) < 1e-3);
+            CHECK(std::fabs(gRes.rays[static_cast<std::size_t>(idx)][0].end - expectT) < 1e-3);
+            CHECK(std::fabs(cRef.rays[static_cast<std::size_t>(idx)][0].begin - expectB) < 1e-3);
+            CHECK(std::fabs(cRef.rays[static_cast<std::size_t>(idx)][0].end - expectT) < 1e-3);
+        }
+    }
+
+    // ================= 负坐标区域移动扫掠(三向覆盖一致) =================
+    {
+        const ToolProfile profile = makeFlatEndProfile(3.0, 10.0);
+        const ToolMesh tool = revolveProfile(profile, 32, 8);
+        const std::vector<ToolPose> poses{
+            makeToolPose({-12.0, -2.0, -4.75}, {0, 0, 1}),
+            makeToolPose({-6.0, 4.0, -4.75}, {0, 0, 1})};
+        const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
+        DexelGrid g;
+        g.configure(33, 25, -8.0, -6.0, 0.5, 0.5); // Y-Dexel plane X/Z
+        const SweepDepthResult cRef = cpu.sample(DexelAxis::Y, g, swept, profile, tool, poses);
+        const SweepDepthResult gRes = gpu.sample(DexelAxis::Y, g, swept, profile, tool, poses);
+        const CompareStat s = compare(gRes, cRef);
+        std::printf("[neg sweep Y] max=%.3g med=%.3g p90=%.3g coverMismatch=%d bothCovered=%d\n",
+                    s.maxDepthErr, s.medianDepthErr, s.p90DepthErr, s.coverMismatch,
+                    s.bothCovered);
+        CHECK(s.bothCovered > 0);
+        CHECK(s.maxDepthErr < 2e-3);
+        CHECK(s.coverMismatch * 10 < s.bothCovered);
+    }
+
     return camx::test::reportAndExit();
 }

@@ -137,6 +137,59 @@ int main() {
     CHECK(pipeline.idle());
     expectSameVisible(refVisible, pipeVisible);
 
+    // ---- 逐段同步：settleDirty 返回后该帧可见网格必须与串行重建一致 ----
+    // 动画帧与刀具位姿绑定显示，每段结束时不允许还有未完成的 Chunk 重建。
+    {
+        TriDexelModel syncRefModel = makeSolidStock(spec, 1.0);
+        ChunkManager syncRefChunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, 10.0, 1}, tol);
+        std::map<ChunkCoord, ChunkMesh> syncRefVisible;
+        syncRefChunks.markDirtyRegion(triDexelModelAabb(syncRefModel),
+                                      syncRefModel.version);
+        rebuildSerial(syncRefModel, syncRefChunks, syncRefVisible);
+
+        TriDexelModel syncModel = makeSolidStock(spec, 1.0);
+        ChunkManager syncChunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, 10.0, 1}, tol);
+        std::map<ChunkCoord, ChunkMesh> syncVisible;
+        TaskPool syncPool(4);
+        SegmentRebuildPipeline syncPipe(
+            syncPool,
+            [&syncChunks](const ChunkSnapshot& snap) { return syncChunks.rebuild(snap); },
+            32);
+        syncChunks.markDirtyRegion(triDexelModelAabb(syncModel), syncModel.version);
+        const std::vector<RebuiltChunk> initChanges =
+            syncPipe.settleDirty(syncModel, syncChunks, syncVisible);
+        CHECK(!initChanges.empty());
+        CHECK(syncChunks.dirtyCount() == 0);
+        CHECK(syncPipe.pending() == 0);
+        expectSameVisible(syncRefVisible, syncVisible);
+
+        MotionSegmentProcessor syncRefProc(tol, opts);
+        MotionSegmentProcessor syncProc(tol, opts);
+        std::uint64_t refSid = 0;
+        std::uint64_t sid = 0;
+        auto runStep = [&](const std::vector<ToolPose>& poses) {
+            for (std::size_t i = 0; i + 1 < poses.size(); ++i) {
+                syncRefProc.process(syncRefModel, profile, tool, poses[i], poses[i + 1],
+                                    ++refSid, &syncRefChunks);
+                rebuildSerial(syncRefModel, syncRefChunks, syncRefVisible);
+
+                CHECK(syncProc.process(syncModel, profile, tool, poses[i], poses[i + 1],
+                                       ++sid, &syncChunks)
+                          .status == MotionSegmentStatus::Applied);
+                const std::vector<RebuiltChunk> changes =
+                    syncPipe.settleDirty(syncModel, syncChunks, syncVisible);
+                CHECK(syncChunks.dirtyCount() == 0);
+                CHECK(syncPipe.pending() == 0);
+                for (const RebuiltChunk& rc : changes) {
+                    CHECK(syncVisible.find(rc.coord) != syncVisible.end());
+                }
+                expectSameVisible(syncRefVisible, syncVisible);
+            }
+        };
+        runStep(poses1);
+        runStep(poses2);
+    }
+
     // ---- stop 不挂起 ----
     {
         TaskPool stopPool(2);

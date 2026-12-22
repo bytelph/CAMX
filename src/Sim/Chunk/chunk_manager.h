@@ -59,6 +59,9 @@ public:
     // 由候选世界 AABB 粗标记 dirty(§10.4 布尔前候选 B_sweep ∩ B_workpiece)。
     void markDirtyRegion(const Aabb& roi, std::uint64_t version);
 
+    // Z-MAP 2.5D：按 XY 变化区域标记 chunk（key = {x, y, 0}，Z 方向整块高度场）。
+    void markDirtyZMap(const Aabb& xyRegion, std::uint64_t version);
+
     // 直接标记一组 Chunk(用于「只标记毛坯表面」的轻量初始化)。
     void markDirtyCoords(const std::vector<ChunkCoord>& coords, std::uint64_t version);
 
@@ -67,9 +70,12 @@ public:
 
     // 为某 chunk 创建 Halo 快照(供 Worker 线程)。model 为当前真值。
     ChunkSnapshot createSnapshot(const TriDexelModel& model, ChunkCoord coord) const;
+    // Z-MAP 2.5D 快照（coord.z 忽略，按 XY tile 生成带 halo 子高度场）。
+    ChunkSnapshot createSnapshot(const ZMapModel& model, ChunkCoord coord) const;
 
-    // 由快照重建(可在 Worker 线程调用,只读快照)。
-    ChunkMesh rebuild(const ChunkSnapshot& snap) const { return builder_.build(snap); }
+    // 由快照重建(可在 Worker 线程调用,只读快照)。按快照类型分派
+    // Tri-Dexel 边界重建或 Z-MAP 高度场表面构建。
+    ChunkMesh rebuild(const ChunkSnapshot& snap) const;
 
     // 发布:版本校验 + CPU front/back 交换(§15.2)。过期丢弃并重排;失败保留旧 front。
     PublishResult publish(ChunkCoord coord, const ChunkMesh& mesh, std::uint64_t sourceVersion);

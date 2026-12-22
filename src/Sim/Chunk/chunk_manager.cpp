@@ -1,6 +1,9 @@
 #include "Sim/Chunk/chunk_manager.h"
 
+#include "Sim/ZMap/zmap_surface.h"
+
 #include <algorithm>
+#include <cmath>
 
 namespace camx::sim {
 
@@ -47,6 +50,20 @@ void ChunkManager::markDirtyRegion(const Aabb& roi, std::uint64_t version) {
     tracker_.markAabb(roi, cfg_.origin, cfg_.chunkSize, version);
 }
 
+void ChunkManager::markDirtyZMap(const Aabb& xyRegion, std::uint64_t version) {
+    if (xyRegion.empty() || !(cfg_.chunkSize > 0.0)) return;
+    const int x0 = static_cast<int>(
+        std::floor((xyRegion.min.x - cfg_.origin.x) / cfg_.chunkSize));
+    const int x1 = static_cast<int>(
+        std::floor((xyRegion.max.x - cfg_.origin.x) / cfg_.chunkSize));
+    const int y0 = static_cast<int>(
+        std::floor((xyRegion.min.y - cfg_.origin.y) / cfg_.chunkSize));
+    const int y1 = static_cast<int>(
+        std::floor((xyRegion.max.y - cfg_.origin.y) / cfg_.chunkSize));
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) tracker_.mark({x, y, 0}, version);
+}
+
 void ChunkManager::markDirtyCoords(const std::vector<ChunkCoord>& coords,
                                    std::uint64_t version) {
     for (const ChunkCoord& c : coords) tracker_.mark(c, version);
@@ -82,6 +99,16 @@ std::vector<ChunkRebuildRequest> ChunkManager::consumeDirtyChunks() {
 
 ChunkSnapshot ChunkManager::createSnapshot(const TriDexelModel& model, ChunkCoord coord) const {
     return createChunkSnapshot(model, coord, cfg_.origin, cfg_.chunkSize, cfg_.haloCells);
+}
+
+ChunkSnapshot ChunkManager::createSnapshot(const ZMapModel& model, ChunkCoord coord) const {
+    return createZMapChunkSnapshot(model, coord, cfg_.origin, cfg_.chunkSize,
+                                   cfg_.haloCells);
+}
+
+ChunkMesh ChunkManager::rebuild(const ChunkSnapshot& snap) const {
+    if (snap.kind == ChunkSnapshotKind::ZMap) return buildZMapChunkMesh(snap);
+    return builder_.build(snap);
 }
 
 PublishResult ChunkManager::publish(ChunkCoord coord, const ChunkMesh& mesh,

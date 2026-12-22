@@ -9,17 +9,26 @@
 #include "Sim/Chunk/chunk_coord.h"
 #include "Sim/Common/sim_types.h"
 #include "Sim/Dexel/dexel_grid.h"
+#include "Sim/ZMap/zmap_model.h"
 
 #include <cstdint>
 
 namespace camx::sim {
 
+enum class ChunkSnapshotKind : std::uint8_t {
+    TriDexel, // 多轴 Tri-Dexel 真值（四轴/3+2/五轴）
+    ZMap,     // 三轴 Z-MAP 高度场真值（刀轴 +Z）
+};
+
 struct ChunkSnapshot {
     ChunkCoord coord;
     Aabb chunkWorldBounds;  // 该 chunk 的权威世界 AABB(不含 Halo),用于裁剪归属
     Aabb regionWorldBounds; // 含 Halo 的采样区域 AABB(诊断用)
-    TriDexelModel model;    // 含 Halo 的三向子网格(采样参数与全局一致)
-    std::uint64_t sourceVersion = 0; // 快照来源 triDexelVersion
+    ChunkSnapshotKind kind = ChunkSnapshotKind::TriDexel;
+    TriDexelModel model;    // Tri-Dexel 快照:含 Halo 的三向子网格
+    ZMapModel zmap;         // Z-MAP 快照:含 Halo 的 XY 子高度场
+    Aabb sourceModelBounds; // Z-MAP 全局毛坯范围(用于外边界墙/归属钳制)
+    std::uint64_t sourceVersion = 0; // 快照来源模型版本
 
     // 各方向子网格在全局索引中的起点与尺寸(便于反算全局坐标 / 诊断)。
     struct AxisRange {
@@ -32,5 +41,10 @@ struct ChunkSnapshot {
 // 创建某 chunk 的 Halo 快照(§10.6)。model 为当前 Tri-Dexel 真值(不被修改)。
 ChunkSnapshot createChunkSnapshot(const TriDexelModel& model, ChunkCoord coord,
                                   const Vec3& origin, double chunkSize, int haloCells);
+
+// Z-MAP 2.5D 分块快照：chunk.z 恒为 0，XY 覆盖 [origin + idx*chunkSize, ...]，
+// 子高度场带 halo；三角形按 XY 质心归属到唯一 chunk。
+ChunkSnapshot createZMapChunkSnapshot(const ZMapModel& model, ChunkCoord coord,
+                                      const Vec3& origin, double chunkSize, int haloCells);
 
 } // namespace camx::sim

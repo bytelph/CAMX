@@ -289,8 +289,9 @@ void run(double step, int maxWorkers, bool finalOnly) {
         chunkMarkMs += r.stats.chunkMarkMs;
         changedRays += r.stats.changedRayCount;
 
-        rebuild.submitDirty(model, chunks);
-        rebuiltChunks += rebuild.collect(chunks, visible).size();
+        // 与动画路径一致：每段等待 dirty Chunk 重建并发布后再进入下一段，
+        // 保证显示帧与刀具位姿同步（不再把重建延迟到后续段）。
+        rebuiltChunks += rebuild.settleDirty(model, chunks, visible).size();
         rebuildMs += msSince(t1);
     }
     for (;;) {

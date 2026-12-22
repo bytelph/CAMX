@@ -19,6 +19,17 @@ SegmentRebuildPipeline::~SegmentRebuildPipeline() { stop(); }
 
 void SegmentRebuildPipeline::submitDirty(const TriDexelModel& model,
                                          ChunkManager& chunks) {
+    submitDirtyImpl(model, chunks);
+}
+
+void SegmentRebuildPipeline::submitDirty(const ZMapModel& model,
+                                         ChunkManager& chunks) {
+    submitDirtyImpl(model, chunks);
+}
+
+template <typename Model>
+void SegmentRebuildPipeline::submitDirtyImpl(const Model& model,
+                                             ChunkManager& chunks) {
     if (stopping_.load()) return;
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
 
@@ -112,6 +123,45 @@ std::vector<RebuiltChunk> SegmentRebuildPipeline::collect(
     }
     return accepted;
 }
+
+std::vector<RebuiltChunk> SegmentRebuildPipeline::settleDirty(
+    const TriDexelModel& model, ChunkManager& chunks,
+    std::map<ChunkCoord, ChunkMesh>& visible) {
+    return settleDirtyImpl(model, chunks, visible);
+}
+
+std::vector<RebuiltChunk> SegmentRebuildPipeline::settleDirty(
+    const ZMapModel& model, ChunkManager& chunks,
+    std::map<ChunkCoord, ChunkMesh>& visible) {
+    return settleDirtyImpl(model, chunks, visible);
+}
+
+template <typename Model>
+std::vector<RebuiltChunk> SegmentRebuildPipeline::settleDirtyImpl(
+    const Model& model, ChunkManager& chunks,
+    std::map<ChunkCoord, ChunkMesh>& visible) {
+    std::map<ChunkCoord, RebuiltChunk> changed;
+    for (;;) {
+        submitDirty(model, chunks);
+        waitAll();
+        for (const RebuiltChunk& rc : collect(chunks, visible))
+            changed[rc.coord] = rc;
+        if (idle() && chunks.dirtyCount() == 0) break;
+    }
+    std::vector<RebuiltChunk> out;
+    out.reserve(changed.size());
+    for (const auto& kv : changed) out.push_back(kv.second);
+    return out;
+}
+
+template void SegmentRebuildPipeline::submitDirtyImpl<TriDexelModel>(
+    const TriDexelModel&, ChunkManager&);
+template void SegmentRebuildPipeline::submitDirtyImpl<ZMapModel>(
+    const ZMapModel&, ChunkManager&);
+template std::vector<RebuiltChunk> SegmentRebuildPipeline::settleDirtyImpl<TriDexelModel>(
+    const TriDexelModel&, ChunkManager&, std::map<ChunkCoord, ChunkMesh>&);
+template std::vector<RebuiltChunk> SegmentRebuildPipeline::settleDirtyImpl<ZMapModel>(
+    const ZMapModel&, ChunkManager&, std::map<ChunkCoord, ChunkMesh>&);
 
 void SegmentRebuildPipeline::waitAll() {
     std::unique_lock<std::mutex> lock(mu_);

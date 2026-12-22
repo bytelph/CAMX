@@ -113,4 +113,45 @@ ChunkSnapshot createChunkSnapshot(const TriDexelModel& model, ChunkCoord coord,
     return snap;
 }
 
+ChunkSnapshot createZMapChunkSnapshot(const ZMapModel& model, ChunkCoord coord,
+                                      const Vec3& origin, double chunkSize,
+                                      int haloCells) {
+    ChunkSnapshot snap;
+    snap.kind = ChunkSnapshotKind::ZMap;
+    snap.coord = coord;
+    snap.sourceVersion = model.version;
+    const Aabb modelBounds = model.bounds();
+    snap.sourceModelBounds = modelBounds;
+    if (!model.valid()) return snap;
+
+    const double x0 = origin.x + static_cast<double>(coord.x) * chunkSize;
+    const double y0 = origin.y + static_cast<double>(coord.y) * chunkSize;
+    snap.chunkWorldBounds = Aabb{{x0, y0, model.zBase},
+                                 {x0 + chunkSize, y0 + chunkSize, model.stockTop}};
+
+    // 覆盖 chunk XY 范围 + 边界单元 + halo 的节点范围。
+    const double mx0 = model.xMin;
+    const double my0 = model.yMin;
+    const double mx1 = model.xMin + static_cast<double>(model.nx - 1) * model.dx;
+    const double my1 = model.yMin + static_cast<double>(model.ny - 1) * model.dy;
+    const int u0 = static_cast<int>(std::floor((x0 - mx0) / model.dx)) - 1 - haloCells;
+    const int u1 = static_cast<int>(std::ceil((x0 + chunkSize - mx0) / model.dx)) + 1 +
+                   haloCells;
+    const int v0 = static_cast<int>(std::floor((y0 - my0) / model.dy)) - 1 - haloCells;
+    const int v1 = static_cast<int>(std::ceil((y0 + chunkSize - my0) / model.dy)) + 1 +
+                   haloCells;
+    const int cu0 = std::clamp(u0, 0, model.nx);
+    const int cu1 = std::clamp(u1 + 1, 0, model.nx);
+    const int cv0 = std::clamp(v0, 0, model.ny);
+    const int cv1 = std::clamp(v1 + 1, 0, model.ny);
+    if (cu1 > cu0 && cv1 > cv0) {
+        snap.zmap = model.copySubGrid(cu0, cv0, cu1, cv1);
+        snap.ranges[0] = {cu0, cv0, cu1 - cu0, cv1 - cv0};
+    }
+    (void)mx1;
+    (void)my1;
+    snap.regionWorldBounds = snap.chunkWorldBounds;
+    return snap;
+}
+
 } // namespace camx::sim

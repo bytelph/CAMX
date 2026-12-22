@@ -43,12 +43,14 @@ Item {
         width: group.widget === "displayMode" ? displayModeSelector.width
              : (group.widget === "pickMode" ? pickModeSelector.width
              : (group.widget === "display" ? displayToggles.width
+             : (group.widget === "simModel" ? axisModelSelector.width
+             : (group.widget === "simPlaybackSpeed" ? playbackSpeedSlider.width
              : (group.widget === "simResolution" ? resolutionSelector.width
              : (group.widget === "simResultMode" ? resultModeToggle.width
              : (group.widget === "simSweptVolume" ? sweptVolumeToggle.width
              : (group.widget === "simTool" ? toolVisibilityToggle.width
              : (group.widget === "simSmoothShading" ? smoothShadingToggle.width
-             : buttonsRow.width)))))))
+             : buttonsRow.width)))))))))
         anchors.left: divider.right
         anchors.leftMargin: group.showDivider ? 12 : 0
         anchors.top: parent.top
@@ -76,6 +78,32 @@ Item {
             visible: group.widget === "pickMode"
             viewport: group.viewport
             pickMode: group.viewport ? group.viewport.pickMode : 2
+        }
+
+        // 动画/面片更新播放速度滑块（不影响底层仿真）
+        PlaybackSpeedSlider {
+            id: playbackSpeedSlider
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simPlaybackSpeed"
+            target: group.host ? group.host.target : null
+            speed: (group.host && group.host.target)
+                   ? group.host.target.simulationPlaybackSpeed : 1.0
+        }
+
+        // 三轴仿真数据模型（2.5D Z-MAP / Tri-Dexel）
+        AxisModelSelector {
+            id: axisModelSelector
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: group.widget === "simModel"
+            target: group.host ? group.host.target : null
+            modelKind: (group.host && group.host.target)
+                       ? group.host.target.simulationThreeAxisModel : 0
+            running: (group.host && group.host.target)
+                     ? group.host.target.simulationRunning : false
         }
 
         // 仿真精度（Dexel 步长）

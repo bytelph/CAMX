@@ -192,6 +192,38 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
   8. GPU 提交侧：批量上下文、刀具模板缓存、PBO 48 槽/10 组滚动在飞；NC 200 块
      finalOnly sim 497→400 ms。0.5 mm 大案例实测 GPU 3D 仍约 23–27%，
      瓶颈是每运动块 3 个小 draw 的 CPU 提交/回读次数，不是 GPU 算力。
+  9. 动画帧同步：`SegmentRebuildPipeline::settleDirty` 让每段先等待 dirty Chunk
+     全部重建/发布，再把「页增量 + 刀具位姿（+ 换刀模板）」放在同一个 GUI 事件
+     原子提交。此前页增量与位姿是两个独立 queued invoke，渲染线程可能只消费其中
+     一个；且异步重建未完成时刀具已前进，出现切削面片落后/领先刀具。
+     S 1.0 mm 动画 387 ms、0.5 mm 1.07 s（60 段，含每段重建等待）；
+     换来的显示帧与刀具严格属于同一段，回放帧不再混入后续段网格。
+  10. 数据模型分层（2026-12-15）：
+      - **三轴（刀轴恒 +Z）**：`ZMapModel` Z-MAP 高度场（XY 网格每点存材料顶面 Z +
+        统一底面），`ZMapSweepProcessor` 用刀具母线解析下表面 `zLower(r)` 直接压低高度；
+        3 轴演示与三轴 NC 均切换到此模型；
+      - **四轴 / 3+2 / 五轴联动**：保留 `TriDexelModel` + 三向 Dexel 采样/布尔；
+        `SimulationController` 的 S 件和 `MotionSegmentProcessor` 不变；
+      - 模型选择统一由 `simulation_mode.h` 的 `simulationModelFor(Mode)` 决定；
+        Z-MAP 扫掠遇到非 +Z 刀轴直接 Rejected，防止多轴运动误入高度场；
+      - 显示复用现有分页管线：Z-MAP chunk key 为 `{x, y, 0}`（2.5D XY tile），
+        `ChunkSnapshot` 增加 ZMap 类型，`ChunkManager::rebuild` 分派到
+        `buildZMapChunkMesh`（顶面高度三角网 + 底面 + 外边界墙）；首帧毛坯仍由
+        STL 按 XY tile 直显；
+      - 实测 NC 200 块 1.0 mm：sim 400 ms（GPU 旧路径）→ **16 ms**，
+        rebuild 约 78 ms；全量单测 58/58 通过。
+  11. 仿真计算与视图更新解耦（2026-12-15）：
+      - worker 每帧先给扫掠计算 **8 ms 时间预算**，在预算内尽量多处理运动段/NC 块，
+        此阶段只改模型与标记 dirty Chunk（不触发网格重建）；
+      - 预算用尽（或全部完成）后帧末统一 `settleDirty` / `rebuildDirtyParallel`
+        **最多一次**，再把「页增量 + 最新刀具位姿」用 `postSimulationFrame`
+        一次性原子提交到视口；一帧跨越多段也只更新一次网格与一次刀位；
+      - 所有动画场景（S 件、3 轴双刀、球头下刀、铣圆/方/三角）与 Z-MAP NC 共用该
+        帧节奏；NC 运行中按 8 ms 帧片刷新预览，不再在每个 NC 块重建网格；
+      - 回放时间轴帧改为记录 `segmentStep`（帧结束时的累计段数），拖动时映射到
+        不晚于目标段号的最后一个显示帧，允许一个回放帧跨多段；
+      - NC 200 块 1.0 mm：sim 约 16–50 ms、rebuild 约 0.14–0.29 s；
+        每帧最多一次页更新，GUI 刷新次数随帧率而非 NC 块数增长。
 - `SweepMask` 默认预算 256 MB（实心毛坯模型内存太小，2× 模型不够物化掩码）；
   超限回退逐段应用。
 
@@ -204,3 +236,30 @@ U = Δ(内核+用户时间) / (Δ墙钟 × logicalProcessorCount)
 | GPU 与 CPU 结果不一致 | GPU 结果作废，CPU 重采样 |
 | 回放中间帧合并 | `CAMX_SYNC_REBUILD=1` 恢复逐段同步重建 |
 | 利用率不足 | 调整 Low 队列上限、批量段数；不改任务优先级语义 |
+  12. Z-MAP 槽壁重建：对高度台阶单元用 marching-squares 式高/低平台 + 竖直壁，
+      消除 1 mm 网格立铣槽壁的斜三角锯齿条纹（`test_flat_circle_demo` 回归）。
+  13. 三轴模型可选：Ribbon「模型」下拉框选择 `2.5D Z-MAP` 或 `Tri-Dexel`；
+      三轴演示与三轴 NC 按选择分派到对应引擎/数据模型，五轴 S 件固定 Tri-Dexel。
+  14. NC 大案例回放：只看结果不刷新中间网格，仅在全部运动完成后重建/提交最终结果
+      一次（初始毛坯显示后 1 次网格更新）；动画模式缓存分页时间轴，仿真完成后可按
+      0.5×–8× 速度播放并用进度条拖动控制。  16. 动画播放速度滑块位于 Ribbon「控制/重置」右侧（2%–100%，100%=最大速度），
+      只控制显示/回放节奏与面片刷新频率，不影响 Tri-Dexel/Z-MAP 底层仿真计算。
+  17. NC 多刀具与自适应网格：解析 T/M06 并按 T1/T2 刀表切换刀径；小刀具在节点预算内
+      自动细化采样网格，避免一格宽槽壁台阶（01_Depth T1 D3/T2 D2 → 约 0.2 mm）。
+  18. Tri-Dexel 负坐标解析求交修复（2026-12-15）：`AnalyticSweepDepthSampler`、GPU 修正
+      着色器（GL3.3/SSBO 两版）与 CPU `analytic_surface` 都把深度参数 `t` 当作必须
+      `t >= 0` 的射线参数过滤负根；而 `t` 实为射线起点深度分量 0 起算的世界坐标，
+      毛坯位于负 X/Y/Z 区时有效交点被丢弃。表现为 X/Y 向 Dexel 丢失一半扫掠覆盖，
+      统一边界重建在负坐标侧（01_Depth 的 A1/A2 腔）产生局部未铣/凸起与锯齿。
+      已移除负根过滤，GPU/CPU 解析修正均与连续圆柱/球面解析解一致；
+      `test_sweep_gpu_corrected` 增加负坐标三向平底刀、负坐标球头刀与移动扫掠回归
+      （302 checks 通过），全量 ctest 58/58 通过。
+  19. NC「只看结果」优化（2026-12-15）：取消 20/40/60/80/100% 五次里程碑重建/刷新，
+      `finalOnlyBatch=true` 时过程中只更新数据模型与 progress/刀位，不做网格重建与
+      预览提交；全部运动结束后收尾重建最终网格并提交一次（初始毛坯 + 最终结果）。
+      Z-MAP 与 Tri-Dexel 两分支同步调整，`test_sim_nc_milling_demo` 断言页回调为 2 次。
+  20. 三轴综合测试场景（2026-12-15）：`buildThreeAxisCombinedDemo()` 将两层圆环、
+      方环、三角环、平底/球头直线槽与球头竖直下刀放进同一块 150×80×20 毛坯
+      （6 工序、213 段，先平底刀后球头刀）；Ribbon「三轴切削」新增「3轴综合测试」，
+      Z-MAP/Tri-Dexel 两模式均支持；`test_three_axis_combined_demo` 逐特征探针与
+      互不干扰校验（274 checks）；全量 ctest 59/59。
