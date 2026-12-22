@@ -6,6 +6,7 @@
 
 #include "Sim/Common/sim_types.h"
 
+#include <filesystem>
 #include <string>
 
 namespace camx::sim {
@@ -17,5 +18,6 @@ struct StlReadResult {
 };
 
 StlReadResult readStlFile(const std::string& path);
+StlReadResult readStlFile(const std::filesystem::path& path);
 
 } // namespace camx::sim

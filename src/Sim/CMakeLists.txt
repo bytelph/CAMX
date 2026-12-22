@@ -25,6 +25,10 @@ add_library(camx_sim STATIC
     NC/tool_pose_interpolator.cpp
     NC/nc_program.h
     NC/nc_program.cpp
+    Machine/machine_definition.h
+    Machine/machine_definition.cpp
+    Machine/xml_lite.h
+    Machine/xml_lite.cpp
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h

@@ -109,17 +109,18 @@ StlReadResult parseAscii(const std::string& text) {
 
 } // namespace
 
-StlReadResult readStlFile(const std::string& path) {
+StlReadResult readStlFile(const std::filesystem::path& path) {
     StlReadResult result;
     std::ifstream file(path, std::ios::binary);
+    const std::string display = path.u8string();
     if (!file) {
-        result.error = "无法打开 STL 文件: " + path;
+        result.error = "无法打开 STL 文件: " + display;
         return result;
     }
     std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(file)),
                                      std::istreambuf_iterator<char>());
     if (bytes.empty()) {
-        result.error = "STL 文件为空: " + path;
+        result.error = "STL 文件为空: " + display;
         return result;
     }
 
@@ -134,6 +135,10 @@ StlReadResult readStlFile(const std::string& path) {
 
     const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     return parseAscii(text);
+}
+
+StlReadResult readStlFile(const std::string& path) {
+    return readStlFile(std::filesystem::path(path));
 }
 
 } // namespace camx::sim
