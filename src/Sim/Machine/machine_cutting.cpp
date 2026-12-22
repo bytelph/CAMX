@@ -171,8 +171,7 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
             if (it != tools.end()) return it->second;
             ToolRuntime rt;
             rt.profile = makeToolProfile(spec);
-            rt.mesh = revolveProfileWithTolerance(
-                rt.profile, std::clamp(job.dexelStep * 0.02, 0.005, 0.05));
+            rt.mesh = revolveProfileWithTolerance(rt.profile, 0.005);
             return tools.emplace(key, std::move(rt)).first->second;
         };
 
@@ -225,19 +224,43 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
             const InterpolationConfig adaptiveInterp = adaptiveInterpolationForTool(
                 std::max(1e-3, minD * 0.5), std::max(0.02, job.dexelStep * 0.1),
                 std::min(8.0, std::max(1e-3, minD * 0.25)), 0.05);
+            // 与普通仿真 S 件一致：连续扫掠几何（避免离散 GPU 路径在刀位之间
+            // 残留/漏切），ROI 快速路径关闭，连续扫掠网格预构建缓存。
             MotionSegmentOptions options;
             options.interpolation = adaptiveInterp;
             options.useGpu = true;
             options.preferAnalyticCorrection = true;
-            options.sweepGeometry = SweepGeometry::Discrete;
-            options.roiFastPath = true;
+            options.sweepGeometry = SweepGeometry::Continuous;
+            options.roiFastPath = false;
+            options.sweptVolume.chordTolerance =
+                std::clamp(job.dexelStep / 50.0, 0.002, 0.008);
 
             const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
             TaskPool pool(hc > 1 ? hc - 1 : 1, 64);
+            const std::size_t totalSegs = job.segments.size();
+            std::vector<SweptVolumeMesh> sweptMeshes(totalSegs);
+            pool.parallelFor(0, static_cast<int>(totalSegs), [&](int b, int e) {
+                for (int idx = b; idx < e; ++idx) {
+                    const MachineCutSegment& seg =
+                        job.segments[static_cast<std::size_t>(idx)];
+                    const ToolRuntime& rt = toolFor(seg.tool);
+                    const ToolPoseSet set = ToolPoseInterpolator::interpolate(
+                        seg.start, seg.end, options.interpolation);
+                    sweptMeshes[static_cast<std::size_t>(idx)] =
+                        SweptVolumeBuilder(options.sweptVolume).build(rt.profile, set.poses);
+                }
+            });
+            auto sweptCache =
+                std::make_shared<std::map<std::uint64_t, SweptVolumeMesh>>();
+            for (std::size_t idx = 0; idx < totalSegs; ++idx) {
+                SweptVolumeMesh& m = sweptMeshes[idx];
+                if (!m.fallbackRecommended && !m.mesh.triangles.empty())
+                    sweptCache->emplace(static_cast<std::uint64_t>(idx + 1), std::move(m));
+            }
             MotionSegmentProcessor proc(GeometryTolerance{}, options, &pool);
+            proc.setSweptMeshCache(sweptCache);
 
             std::size_t processed = 0;
-            std::uint64_t segmentId = 0;
             auto applyResult = [&](const MotionSegmentResult& r) {
                 if (r.status == MotionSegmentStatus::Applied ||
                     r.status == MotionSegmentStatus::NoInteraction) {
@@ -277,7 +300,8 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                     const MachineCutSegment& seg = job.segments[i];
                     const ToolRuntime& rt = toolFor(seg.tool);
                     const MotionSegmentResult r = proc.process(
-                        model, rt.profile, rt.mesh, seg.start, seg.end, ++segmentId, &chunks);
+                        model, rt.profile, rt.mesh, seg.start, seg.end,
+                        static_cast<std::uint64_t>(i) + 1, &chunks);
                     applyResult(r);
                     ++i;
                     processed = i;
