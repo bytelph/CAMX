@@ -78,8 +78,8 @@ TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength,
         std::max(holderRadiusScale * rCut, rCut + holderRadiusMargin);
     const int seg = 32;
 
-    // 刀杆：略细于切削部分的非切削圆柱，从切削顶面延伸到刀柄底部。
-    const double rShank = rCut * 0.85;
+    // 刀杆：与切削部分同径的非切削圆柱，从切削顶面延伸到刀柄底部。
+    const double rShank = rCut;
     double zHolderBottom = zTop;
     if (shankLen > 1e-9) {
         appendFrustumSide(out, rShank, zTop, rShank, zTop + shankLen, seg);

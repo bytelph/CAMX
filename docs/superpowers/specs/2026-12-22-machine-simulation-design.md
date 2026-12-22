@@ -544,8 +544,9 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
   `Enclosure` 及三个门部件由 6.2 规则归类，可隐藏；Hermle42 的 `.qmch` 未引用
   外壳/门模型，暂无此类部件。）
 - 刀具：独立显示对象表示当前刀具（切削部分 + 非切削刀杆 + 刀柄，由
-  `Sim/Tool/tool_display_mesh` 生成；主轴基准系内刀尖在 `(0,0,-L)`，刀杆/刀柄
-  沿 +Z 延伸），每帧直接由 `KinematicsState.toolFrame` 变换；开关同现有
+  `Sim/Tool/tool_display_mesh` 生成；主轴基准系内刀尖在 `(0,0,-L)`，刀杆与切削
+  部分同径，刀柄顶端位于主轴坐标 `z=0` 并向下延伸、不伸入主轴），每帧直接由
+  `KinematicsState.toolFrame` 变换；开关同现有
   `showTool`。普通仿真的刀具显示同样使用该完整刀具网格；**刀杆与刀柄仅用于
   显示，不参与扫掠体/材料去除**（扫掠体仍只用切削部分 profile/网格）。
 
