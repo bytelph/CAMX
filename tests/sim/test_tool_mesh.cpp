@@ -104,12 +104,15 @@ int main() {
                 shankTopAtAutoLen = true;
         }
         CHECK(shankTopAtAutoLen);
+        // 默认刀柄直径 100mm(半径50)、长度 120mm
+        CHECK_NEAR(maxR, 50.0, 1e-6);
+        CHECK_NEAR(b.max.z, cutting.bounds.max.z + 20.0 + 120.0, 1e-9);
         // 显式 0 刀杆、指定刀柄长度/半径
-        const TriMesh noShank = buildToolDisplayMesh(cutting.mesh, 0.0, 10.0, 2.0, 5.0);
+        const TriMesh noShank = buildToolDisplayMesh(cutting.mesh, 0.0, 10.0, 5.0);
         const Aabb b2 = noShank.boundingBox();
         CHECK_NEAR(b2.max.z, cutting.bounds.max.z + 10.0, 1e-9);
         // 刀柄向下覆盖(holderOverlap)会降低最高点
-        const TriMesh overlap = buildToolDisplayMesh(cutting.mesh, 10.0, 10.0, 2.0, 5.0, 4.0);
+        const TriMesh overlap = buildToolDisplayMesh(cutting.mesh, 10.0, 10.0, 8.0, 4.0);
         CHECK_NEAR(overlap.boundingBox().max.z, cutting.bounds.max.z + 16.0, 1e-9);
     }
 

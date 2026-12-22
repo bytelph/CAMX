@@ -205,6 +205,9 @@ void builtinDemoStockBox(int kind, double& xMax, double& yMax, double& zMax)
     }
 }
 
+constexpr double kHolderLength = 120.0; // 刀柄长度(mm)
+constexpr double kHolderRadius = 50.0;   // 刀柄直径 100mm
+
 QString builtinDemoLabel(int kind)
 {
     switch (kind) {
@@ -569,6 +572,9 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         return;
     }
 
+    // 主轴到刀尖总长 = 刀柄长度 + 输入的刀具伸出长度(切削+刀杆)。
+    const double effectiveToolLength = toolLength + kHolderLength;
+
     // 毛坯:内置示例使用与既有案例一致的毛坯盒;NC 模式可选加载毛坯 STL。
     std::shared_ptr<const camx::sim::TriMesh> stock;
     if (demoSource >= 0) {
@@ -608,12 +614,12 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
     std::shared_ptr<const camx::sim::MachineDefinition> def(
         m_import, &m_import->definition);
 
-    m_thread = std::thread([this, gen, demoSource, ncPath, def, toolLength, toolDiameter,
-                            offset]() {
+    m_thread = std::thread([this, gen, demoSource, ncPath, def, effectiveToolLength,
+                            toolDiameter, offset]() {
         camx::sim::MachineTrajectory traj;
         try {
             camx::sim::MachineTrajectoryOptions opts;
-            opts.toolLength = toolLength;
+            opts.toolLength = effectiveToolLength;
             opts.workpieceOffset = offset;
             opts.checkLimits = true;
             if (demoSource >= 0) {
@@ -657,10 +663,10 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         auto trajPtr = std::make_shared<camx::sim::MachineTrajectory>(std::move(traj));
         QMetaObject::invokeMethod(
             this,
-            [this, gen, trajPtr, toolLength, toolDiameter, offset]() {
+            [this, gen, trajPtr, effectiveToolLength, toolDiameter, offset]() {
                 if (gen != m_generation.load()) return;
-                onTrajectoryFinished(gen, std::move(*trajPtr), toolLength, toolDiameter,
-                                     offset);
+                onTrajectoryFinished(gen, std::move(*trajPtr), effectiveToolLength,
+                                     toolDiameter, offset);
             },
             Qt::QueuedConnection);
     });
@@ -695,17 +701,16 @@ void MachineSimulationController::onTrajectoryFinished(
     emit scrubEnabledChanged();
 
     if (m_viewport) {
-        // 主轴基准系:刀尖在 -L，刀柄顶端恰好位于主轴坐标 z=0 并向下延伸
-        // (不伸入主轴)；刀柄下方为同径刀杆(非切削)与切削部分。
+        // 主轴基准系:刀柄顶端位于主轴坐标 z=0,向下延伸 120mm(D100);
+        // 刀柄下方为同径刀杆(非切削)与切削部分,总伸长为 toolLength-120。
+        const double protrudeLen = std::max(0.1, toolLength - kHolderLength);
         const double cuttingLen =
-            std::clamp(2.0 * toolDiameter, 4.0, 0.4 * toolLength);
-        const double holderLen = std::min(20.0, 0.35 * toolLength);
-        const double shankLen =
-            std::max(0.0, toolLength - cuttingLen - holderLen);
+            std::clamp(2.0 * toolDiameter, 4.0, 0.4 * protrudeLen);
+        const double shankLen = std::max(0.0, protrudeLen - cuttingLen);
         const camx::sim::TriMesh cutting =
             makeToolCylinderMesh(toolDiameter, cuttingLen, 24);
         camx::sim::TriMesh mesh = camx::sim::buildToolDisplayMesh(
-            cutting, shankLen, holderLen, 2.4, 10.0, 0.0);
+            cutting, shankLen, kHolderLength, kHolderRadius, 0.0);
         for (camx::sim::Vec3& v : mesh.vertices) v.z -= toolLength;
         m_viewport->machineSetToolMesh(mesh);
         m_viewport->machineSetToolVisible(m_showTool);

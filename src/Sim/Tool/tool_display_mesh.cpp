@@ -56,8 +56,8 @@ void appendCap(TriMesh& mesh, double r, double z, int seg, int dirZ) {
 } // namespace
 
 TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength,
-                             double holderLength, double holderRadiusScale,
-                             double holderRadiusMargin, double holderOverlap) {
+                             double holderLength, double holderRadius,
+                             double holderOverlap) {
     TriMesh out = cuttingMesh;
     if (cuttingMesh.vertices.empty() || cuttingMesh.triangles.empty()) return out;
 
@@ -73,9 +73,8 @@ TriMesh buildToolDisplayMesh(const TriMesh& cuttingMesh, double shankLength,
 
     const double shankLen =
         shankLength >= 0.0 ? shankLength : std::clamp(0.8 * zTop, 20.0, 60.0);
-    const double holderLen = holderLength > 0.0 ? holderLength : 35.0;
-    const double holderR =
-        std::max(holderRadiusScale * rCut, rCut + holderRadiusMargin);
+    const double holderLen = holderLength > 0.0 ? holderLength : 120.0;
+    const double holderR = holderRadius > 0.0 ? holderRadius : 50.0;
     const int seg = 32;
 
     // 刀杆：与切削部分同径的非切削圆柱，从切削顶面延伸到刀柄底部。
