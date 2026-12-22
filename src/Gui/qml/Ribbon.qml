@@ -44,7 +44,7 @@ Rectangle {
         { title: "仿真", groups: [
             { name: "三轴切削", actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆", "平底刀铣方", "平底刀铣三角"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
-            { name: "实测案例", actions: ["NC 文件仿真…"] },
+            { name: "实测案例", actions: ["NC 文件仿真…", "机床仿真…"] },
             { name: "下刀", actions: ["球头竖直下刀"] },
             { name: "模型", widget: "simModel" },
             { name: "精度", widget: "simResolution" },
@@ -134,6 +134,7 @@ Rectangle {
         case "平底刀铣三角": return "play"
         case "球头竖直下刀": return "play"
         case "NC 文件仿真…": return "play"
+        case "机床仿真…": return "play"
         case "暂停":     return "pause"
         case "重置":     return "reset"
         case "导出毛坯 STL…": return "export"
@@ -193,6 +194,9 @@ Rectangle {
         } else if (text === "NC 文件仿真…") {
             if (ribbon.target && ribbon.target.openNcSimulationDialog)
                 ribbon.target.openNcSimulationDialog()
+        } else if (text === "机床仿真…") {
+            if (ribbon.target && ribbon.target.openMachineSimulationDialog)
+                ribbon.target.openMachineSimulationDialog()
         } else if (text === "暂停") {
             if (ribbon.target && ribbon.target.pauseSimulation)
                 ribbon.target.pauseSimulation()

@@ -36,6 +36,7 @@
         <file>qml/StatusBar.qml</file>
         <file>qml/ToolLibraryDialog.qml</file>
         <file>qml/NcSimulationDialog.qml</file>
+        <file>qml/MachineSimulationDialog.qml</file>
         <file>qml/ToolGlyph.qml</file>
         <file>qml/DialogButton.qml</file>
         <file>qml/FormRow.qml</file>

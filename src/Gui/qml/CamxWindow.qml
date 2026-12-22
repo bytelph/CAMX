@@ -89,6 +89,34 @@ ApplicationWindow {
     function openNcSimulationDialog() {
         ncSimulationDialog.open()
     }
+    // —— 「仿真 → 实测案例 → 机床仿真…」：转发给本窗口的 MachineSimulationController ——
+    function localFileUrl(p) {
+        if (!p) return ""
+        var s = p.toString()
+        if (s.indexOf("file:") === 0) return s
+        return "file:///" + s.replace(/\\/g, "/").replace(/^\/+/, "")
+    }
+    function openMachineSimulationDialog() { machineSimulationDialog.open() }
+    function machineFiles() { return machineSim.discoverMachineFiles() }
+    function loadMachineFile(path) { machineSim.loadMachine(localFileUrl(path)) }
+    function startMachineNc(ncUrl, toolLength, toolDiameter, ox, oy, oz) {
+        machineMode = true
+        machineSim.startNc(localFileUrl(ncUrl), toolLength, toolDiameter, ox, oy, oz)
+    }
+    function startMachineDemo(toolLength, toolDiameter, ox, oy, oz) {
+        machineMode = true
+        machineSim.startDemoPoses(toolLength, toolDiameter, ox, oy, oz)
+    }
+    function setMachineShowEnclosure(on) { machineSim.showEnclosure = on }
+    function setMachineShowTool(on) { machineSim.showTool = on }
+    function scrubSeek(step) {
+        if (machineMode) machineSim.seek(step)
+        else simulation.seek(step)
+    }
+    function toggleActivePlayback() {
+        if (machineMode) machineSim.togglePlayback()
+        else simulation.toggleTimelinePlayback()
+    }
     function runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                               toolCornerRadius, tool2Diameter, tool2Length,
                               tool2CornerRadius) {
@@ -97,10 +125,16 @@ ApplicationWindow {
                                     tool2CornerRadius)
     }
     function pauseSimulation() {
-        simulation.pause()
+        if (machineMode) machineSim.pause()
+        else simulation.pause()
     }
     function resetSimulation() {
-        simulation.reset()
+        if (machineMode) {
+            machineSim.reset()
+            machineMode = false
+        } else {
+            simulation.reset()
+        }
     }
     // 「仿真 → 导出 → 导出毛坯 STL…」：选择保存路径后交给控制器（后台简化/缓存）。
     function exportStockStl() {
@@ -148,6 +182,22 @@ ApplicationWindow {
     readonly property bool simulationSmoothShading: mainViewport.gfxViewport
                                                     ? mainViewport.gfxViewport.simulationSmoothShading
                                                     : false
+
+    // —— 机床仿真状态 ——
+    property bool machineMode: false
+    property string machineLoadText: machineSim.status
+    property string machineInfoText: machineSim.machineInfo
+    property string machineNameText: machineSim.machineName
+    readonly property var activeSim: root.machineMode ? machineSim : simulation
+    readonly property bool activeRunning: root.machineMode ? machineSim.busy : simulation.running
+    readonly property bool activeScrubEnabled: root.machineMode ? machineSim.scrubEnabled
+                                                               : simulation.scrubEnabled
+    readonly property bool activeTimelinePlaying: root.machineMode ? machineSim.timelinePlaying
+                                                                   : simulation.timelinePlaying
+    readonly property int activeDisplayStep: root.machineMode ? machineSim.displayStep
+                                                              : simulation.displayStep
+    readonly property int activeTotalSteps: root.machineMode ? machineSim.totalSteps
+                                                             : simulation.totalSteps
 
     // 主内容区：用显式锚点纵向堆叠（而非 ColumnLayout）。中央视口区直接锚在 ribbon 底部，
     // ribbon 收起/展开的高度动画会同步带动 3D 视口与项目树平滑向上填满 / 向下回缩，
@@ -239,7 +289,9 @@ ApplicationWindow {
         // 仿真状态浮层：视口左下角，显示当前段/总段与进度条。
         Rectangle {
             id: simOverlay
-            visible: simulation.running || simulation.status !== ""
+            visible: root.machineMode
+                     ? (machineSim.status !== "" || machineSim.totalSteps > 0)
+                     : (simulation.running || simulation.status !== "")
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             anchors.leftMargin: 12
@@ -259,7 +311,7 @@ ApplicationWindow {
 
                 Text {
                     width: parent.width
-                    text: simulation.status
+                    text: root.activeSim.status
                     color: Theme.text
                     font.pixelSize: 12
                     font.family: Theme.fontFamily
@@ -274,7 +326,7 @@ ApplicationWindow {
                     height: 18
 
                     readonly property real frac: Math.max(0, Math.min(1,
-                        simulation.displayStep / Math.max(1, simulation.totalSteps)))
+                        root.activeDisplayStep / Math.max(1, root.activeTotalSteps)))
 
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
@@ -310,16 +362,16 @@ ApplicationWindow {
                         anchors.bottomMargin: -6
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        enabled: simulation.scrubEnabled
+                        enabled: root.activeScrubEnabled
 
                         function stepAt(px) {
                             return Math.round(Math.max(0, Math.min(1, px / width))
-                                              * simulation.totalSteps)
+                                              * root.activeTotalSteps)
                         }
-                        onPressed: function(m) { simulation.seek(stepAt(m.x)) }
+                        onPressed: function(m) { root.scrubSeek(stepAt(m.x)) }
                         onPositionChanged: function(m) {
                             if (pressed)
-                                simulation.seek(stepAt(m.x))
+                                root.scrubSeek(stepAt(m.x))
                         }
                     }
                 }
@@ -327,7 +379,7 @@ ApplicationWindow {
                 // 回放控制：进度条可拖动；仿真完成后可播放/暂停缓存时间轴（速度由功能区滑块控制）。
                 Row {
                     id: playbackRow
-                    visible: simulation.scrubEnabled
+                    visible: root.activeScrubEnabled
                     spacing: 8
 
                     Rectangle {
@@ -335,16 +387,16 @@ ApplicationWindow {
                         height: 22
                         radius: 4
                         color: playMouse.pressed ? Theme.accent
-                                                 : (simulation.running ? Theme.borderLight
+                                                 : (root.activeRunning ? Theme.borderLight
                                                                        : Theme.bg)
                         border.color: Theme.accent
                         border.width: 1
-                        opacity: simulation.running ? 0.5 : 1.0
+                        opacity: root.activeRunning ? 0.5 : 1.0
 
                         Text {
                             anchors.centerIn: parent
-                            text: simulation.timelinePlaying ? "⏸ 暂停" : "▶ 播放"
-                            color: simulation.timelinePlaying ? "#ffffff" : Theme.text
+                            text: root.activeTimelinePlaying ? "⏸ 暂停" : "▶ 播放"
+                            color: root.activeTimelinePlaying ? "#ffffff" : Theme.text
                             font.pixelSize: 10
                             font.family: Theme.fontFamily
                         }
@@ -352,16 +404,16 @@ ApplicationWindow {
                         MouseArea {
                             id: playMouse
                             anchors.fill: parent
-                            enabled: !simulation.running
+                            enabled: !root.activeRunning
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: simulation.toggleTimelinePlayback()
+                            onClicked: root.toggleActivePlayback()
                         }
                     }
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: simulation.timelinePlaying ? "回放中"
-                              : (simulation.running ? "仿真中…" : "回放")
+                        text: root.activeTimelinePlaying ? "回放中"
+                              : (root.activeRunning ? "仿真中…" : "回放")
                         color: Theme.textDim
                         font.pixelSize: 10
                         font.family: Theme.fontFamily
@@ -371,6 +423,9 @@ ApplicationWindow {
                 Text {
                     width: parent.width
                     text: {
+                        if (root.machineMode) {
+                            return machineSim.displayStep + " / " + machineSim.totalSteps + " 步"
+                        }
                         var t = simulation.displayStep + " / " + simulation.totalSteps + " 段 · "
                               + simulation.dexelStep.toFixed(1) + " mm"
                         if (simulation.running || simulation.elapsedSeconds > 0)
@@ -394,6 +449,12 @@ ApplicationWindow {
         viewport: mainViewport.gfxViewport
     }
 
+    // 机床仿真控制器（每窗口一个）：加载 .qmch 机床、构建轨迹并驱动视口部件运动。
+    MachineSimulationController {
+        id: machineSim
+        viewport: mainViewport.gfxViewport
+    }
+
     // 仿真完成/失败 → 顶部 toast。
     Connections {
         target: simulation
@@ -402,6 +463,17 @@ ApplicationWindow {
         }
         function onSimulationFailed(message) {
             toastLayer.push("error", "仿真失败", message)
+        }
+    }
+
+    // 机床仿真错误 / 轨迹就绪 → toast 与状态同步。
+    Connections {
+        target: machineSim
+        function onErrorOccurred(message) {
+            toastLayer.push("error", "机床仿真失败", message)
+        }
+        function onTrajectoryReady() {
+            root.machineMode = true
         }
     }
 
@@ -448,6 +520,12 @@ ApplicationWindow {
     // —— NC 文件仿真：选择 NC 程序与毛坯 STL 后启动 ——
     NcSimulationDialog {
         id: ncSimulationDialog
+        ownerWindow: root
+    }
+
+    // —— 机床仿真：选择机床 / NC 程序或内置示例后启动 ——
+    MachineSimulationDialog {
+        id: machineSimulationDialog
         ownerWindow: root
     }
 
