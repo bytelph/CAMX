@@ -1132,8 +1132,11 @@ private:
                     // 三角网格面无非几何曲面，createDisplayObject 会转为 MeshVS_Mesh；
                     // 直接 new AIS_Shape(face) 无有效显示演示（部件不可见）。
                     entry.object = Mayo::createDisplayObject(shape);
-                    if (!entry.object.IsNull())
-                        configureMachineObject(entry.object, color, part.transparency);
+                    if (!entry.object.IsNull()) {
+                        configureMachineObject(entry.object, color, part.transparency,
+                                               part.ambient, part.diffuse, part.specular,
+                                               part.shininess, true);
+                    }
                     if (!entry.object.IsNull() && entry.visible)
                         m_scene->addObject(entry.object);
                 }
@@ -1143,16 +1146,35 @@ private:
         m_view->Invalidate();
     }
 
-    // 给机床部件网格对象设置颜色/透明度（MeshVS 走 drawer，AIS_Shape 走 SetColor）。
+    // 给机床部件网格对象设置颜色/透明度与材质（MeshVS 走 drawer，AIS_Shape 走 SetColor）。
+    // ambient/diffuse/specular/shininess 为 0..1 强度；smooth=true 时启用平滑法线着色。
     void configureMachineObject(const Mayo::GraphicsObjectPtr& object,
-                                const Quantity_Color& color, double transparency)
+                                const Quantity_Color& color, double transparency,
+                                float ambient = 0.25f, float diffuse = 0.80f,
+                                float specular = 0.45f, float shininess = 0.45f,
+                                bool smooth = false)
     {
         if (auto meshvs = Mayo::OccHandle<MeshVS_Mesh>::DownCast(object)) {
             meshvs->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, color);
+            meshvs->GetDrawer()->SetColor(MeshVS_DA_BackInteriorColor, color);
             meshvs->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
             meshvs->GetDrawer()->SetBoolean(MeshVS_DA_ShowEdges, false);
+            meshvs->GetDrawer()->SetBoolean(MeshVS_DA_SmoothShading, smooth);
+            const auto scaleColor = [](const Quantity_Color& c, float k) {
+                const double kd = static_cast<double>(k);
+                return Quantity_Color(
+                    std::clamp(static_cast<double>(c.Red()) * kd, 0.0, 1.0),
+                    std::clamp(static_cast<double>(c.Green()) * kd, 0.0, 1.0),
+                    std::clamp(static_cast<double>(c.Blue()) * kd, 0.0, 1.0),
+                    Quantity_TOC_RGB);
+            };
             Graphic3d_MaterialAspect mat(Graphic3d_NOM_PLASTER);
-            mat.SetColor(color);
+            mat.SetAmbientColor(scaleColor(color, ambient));
+            mat.SetDiffuseColor(scaleColor(color, diffuse));
+            const double sp = std::clamp(static_cast<double>(specular), 0.0, 1.0);
+            mat.SetSpecularColor(Quantity_Color(sp, sp, sp, Quantity_TOC_RGB));
+            mat.SetShininess(static_cast<Standard_ShortReal>(
+                std::clamp(static_cast<double>(shininess), 0.0, 1.0)));
             if (transparency > 1e-9)
                 mat.SetTransparency(static_cast<Standard_ShortReal>(transparency));
             meshvs->GetDrawer()->SetMaterial(MeshVS_DA_FrontMaterial, mat);

@@ -15,6 +15,7 @@
 #include <MeshVS_DataSource.hxx>
 #include <MeshVS_EntityType.hxx>
 #include <Poly_Triangulation.hxx>
+#include <TColStd_HArray1OfReal.hxx>
 #include <TColStd_PackedMapOfInteger.hxx>
 
 namespace Mayo {
@@ -30,6 +31,11 @@ public:
     const TColStd_PackedMapOfInteger& GetAllNodes() const override { return m_nodes; }
     const TColStd_PackedMapOfInteger& GetAllElements() const override { return m_elements; }
     bool GetNormal(const int Id, const int Max, double& nx, double& ny, double& nz) const override;
+    // 平滑着色：按焊接位置平均相邻面法线（超过折痕角的硬边保持分离）。
+    bool GetNodeNormal(const int ranknode, const int ElementId, double& nx, double& ny,
+                       double& nz) const override;
+    bool GetNormalsByElement(const int Id, const bool IsNodal, const int MaxNodes,
+                             Handle(TColStd_HArray1OfReal)& Normals) const override;
 
 private:
   OccHandle<Poly_Triangulation> m_mesh;
@@ -38,6 +44,8 @@ private:
   OccHandle<NCollection_HArray2OfInteger> m_elemNodes;
   OccHandle<NCollection_HArray2OfReal> m_nodeCoords;
   OccHandle<NCollection_HArray2OfReal> m_elemNormals;
+  // 每三角形 3 个角点的平滑法线（[elem][corner*3 + xyz]，1 基）。
+  OccHandle<NCollection_HArray2OfReal> m_cornerNormals;
 };
 
 } // namespace Mayo

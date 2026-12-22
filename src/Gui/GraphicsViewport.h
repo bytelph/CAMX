@@ -30,6 +30,11 @@ struct MachinePartMesh {
     camx::sim::TriMesh mesh;         // 部件局部网格（已烘焙 STL ModelMatrix）
     float r = 0.7f, g = 0.7f, b = 0.7f;
     double transparency = 0.0;       // >0 时 SetTransparency
+    // 材质：环境/漫反射/高光强度(0..1)与光泽度(0..1)。
+    float ambient = 0.22f;
+    float diffuse = 0.80f;
+    float specular = 0.45f;
+    float shininess = 0.45f;
     bool visible = true;
 };
 

@@ -22,6 +22,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <exception>
 #include <filesystem>
@@ -243,6 +244,109 @@ double machineCuttingLength(double toolDiameter, double toolLength)
     const double lo = std::max(4.0, 0.5 * toolDiameter);
     const double hi = std::max(lo, 0.4 * toolLength);
     return std::clamp(2.0 * toolDiameter, lo, hi);
+}
+
+struct MachinePaint {
+    float r = 0.45f, g = 0.55f, b = 0.65f;
+    double transparency = 0.0;
+    float ambient = 0.20f, diffuse = 0.80f, specular = 0.55f, shininess = 0.50f;
+};
+
+std::string lowerCopy(std::string s)
+{
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool containsLower(const std::string& text, const std::string& needle)
+{
+    return text.find(needle) != std::string::npos;
+}
+
+bool isHermleMachine(const camx::sim::MachineDefinition& def)
+{
+    const std::string name = lowerCopy(def.name);
+    const std::string src = lowerCopy(def.sourcePath);
+    return containsLower(name, "hermle") || containsLower(name, "c42") ||
+           containsLower(src, "hermle");
+}
+
+// 机床部件配色/材质：参考 Hermle C42 实机（深灰机身、蓝灰钣金、银色工作台、
+// 红色标识）并整体提高与浅灰视口背景的对比度；其他机床按 qmch 颜色映射并
+// 自动避开近背景色。
+MachinePaint machinePaintFor(const camx::sim::MachineDefinition& def,
+                             const camx::sim::MachineComponent& comp)
+{
+    using camx::sim::MachineComponentType;
+    MachinePaint paint;
+    const std::string name = lowerCopy(comp.name);
+
+    if (isHermleMachine(def)) {
+        paint.transparency = 0.0;
+        if (name == "base") {
+            paint = {0.22f, 0.27f, 0.34f, 0.0, 0.18f, 0.78f, 0.55f, 0.42f};
+        } else if (name == "y") {
+            paint = {0.52f, 0.62f, 0.73f, 0.0, 0.22f, 0.80f, 0.72f, 0.58f};
+        } else if (name == "x") {
+            paint = {0.30f, 0.47f, 0.64f, 0.0, 0.19f, 0.78f, 0.68f, 0.55f};
+        } else if (name == "z") {
+            paint = {0.58f, 0.67f, 0.77f, 0.0, 0.22f, 0.80f, 0.80f, 0.68f};
+        } else if (containsLower(name, "spindle")) {
+            paint = {0.18f, 0.22f, 0.28f, 0.0, 0.16f, 0.70f, 0.86f, 0.82f};
+        } else if (name == "a") {
+            paint = {0.28f, 0.35f, 0.44f, 0.0, 0.19f, 0.78f, 0.65f, 0.55f};
+        } else if (name == "c") {
+            paint = {0.68f, 0.76f, 0.84f, 0.0, 0.24f, 0.82f, 0.92f, 0.82f};
+        } else if (name == "attachment" || name == "tool") {
+            paint = {0.85f, 0.20f, 0.16f, 0.0, 0.22f, 0.80f, 0.55f, 0.55f};
+        } else if (containsLower(name, "turret")) {
+            paint = {0.30f, 0.37f, 0.45f, 0.0, 0.18f, 0.78f, 0.62f, 0.52f};
+        } else {
+            paint = {0.30f, 0.39f, 0.50f, 0.0, 0.18f, 0.78f, 0.58f, 0.48f};
+        }
+        return paint;
+    }
+
+    // 通用机床：沿用 qmch 颜色，但压低与背景接近的浅灰/白色并区分材质。
+    float r = comp.appearance.r, g = comp.appearance.g, b = comp.appearance.b;
+    const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    const float mx = std::max({r, g, b}), mn = std::min({r, g, b});
+    const float sat = mx > 1e-6f ? (mx - mn) / mx : 0.0f;
+    if (lum > 0.62f && sat < 0.20f) {
+        // 近白/浅灰：改为冷调工业蓝灰，避免与视口浅灰背景混在一起。
+        r = 0.30f; g = 0.40f; b = 0.52f;
+    } else if (lum > 0.78f) {
+        r *= 0.72f; g *= 0.72f; b *= 0.72f;
+    }
+    paint.r = r; paint.g = g; paint.b = b;
+    const bool outer = comp.type == MachineComponentType::Enclosure ||
+                       comp.type == MachineComponentType::Door;
+    paint.transparency =
+        (comp.draw == camx::sim::DrawStyle::Translucent && outer) ? 0.55 : 0.0;
+
+    switch (comp.type) {
+    case MachineComponentType::Base:
+        paint.ambient = 0.20f; paint.diffuse = 0.78f; paint.specular = 0.48f;
+        paint.shininess = 0.38f;
+        break;
+    case MachineComponentType::Linear:
+        paint.ambient = 0.18f; paint.diffuse = 0.78f; paint.specular = 0.62f;
+        paint.shininess = 0.55f;
+        break;
+    case MachineComponentType::Rotary:
+        paint.ambient = 0.22f; paint.diffuse = 0.80f; paint.specular = 0.80f;
+        paint.shininess = 0.72f;
+        break;
+    case MachineComponentType::Spindle:
+        paint.ambient = 0.16f; paint.diffuse = 0.70f; paint.specular = 0.80f;
+        paint.shininess = 0.75f;
+        break;
+    default:
+        paint.ambient = 0.22f; paint.diffuse = 0.80f; paint.specular = 0.45f;
+        paint.shininess = 0.42f;
+        break;
+    }
+    return paint;
 }
 
 QString builtinDemoLabel(int kind)
@@ -592,11 +696,15 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
         MachinePartMesh part;
         part.id = static_cast<int>(i);
         part.mesh = mesh;
-        part.r = comp.appearance.r;
-        part.g = comp.appearance.g;
-        part.b = comp.appearance.b;
-        part.transparency =
-            comp.draw == camx::sim::DrawStyle::Translucent ? 0.65 : 0.0;
+        const MachinePaint paint = machinePaintFor(def, comp);
+        part.r = paint.r;
+        part.g = paint.g;
+        part.b = paint.b;
+        part.transparency = paint.transparency;
+        part.ambient = paint.ambient;
+        part.diffuse = paint.diffuse;
+        part.specular = paint.specular;
+        part.shininess = paint.shininess;
         part.visible = false; // 由 applyEnclosureVisibility 统一设置
         parts.push_back(std::move(part));
         partIndices.push_back(static_cast<int>(i));
