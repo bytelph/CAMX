@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Sim/Common/mat4.h"
 #include "Sim/Common/sim_types.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Render/chunk_page.h"
@@ -21,6 +22,16 @@ class QMouseEvent;
 class QWheelEvent;
 class QHoverEvent;
 class GraphicsViewportRenderer;
+
+// 机床部件显示网格（由 MachineSimulationController 在 GUI 线程提供）：
+// 部件/组件局部网格（已烘焙 STL ModelMatrix）+ 颜色/透明度/可见性。
+struct MachinePartMesh {
+    int id = 0;                      // 部件/组件下标
+    camx::sim::TriMesh mesh;         // 部件局部网格（已烘焙 STL ModelMatrix）
+    float r = 0.7f, g = 0.7f, b = 0.7f;
+    double transparency = 0.0;       // >0 时 SetTransparency
+    bool visible = true;
+};
 
 // 中央 3D 视口：以 QQuickFramebufferObject 承载 OpenCASCADE AIS 渲染
 // OCCT 的驱动 / 场景 / 视图等对象全部封装在 GraphicsViewportRenderer（.cpp）中，
@@ -163,6 +174,17 @@ public:
     void simulationClearSweptVolume();
     void simulationClear();
 
+    // —— 机床部件/刀具显示（由 MachineSimulationController 在 GUI 线程调用）——
+    // 独立的 AIS 对象，与导入模型 / 仿真工件 / 显示模式解耦，仅由 machineClear 清除。
+    void machineSetParts(std::vector<MachinePartMesh> parts); // 清旧建新
+    void machineSetPartTransforms(const std::vector<camx::sim::Mat4>& worlds); // 与 parts 同序
+    void machineSetVisibility(const std::vector<bool>& visible);              // 与 parts 同序
+    void machineSetToolMesh(const camx::sim::TriMesh& mesh);   // 主轴基准系内网格
+    void machineSetToolPose(const camx::sim::Mat4& spindleWorld);
+    void machineSetToolVisible(bool on);
+    void machineClear();
+    void machineFitAll();
+
 signals:
     void cursorCoordinatesChanged();
     void importStatusChanged();
@@ -224,6 +246,15 @@ private:
         bool pendingSimSweptClear = false;                        // 待清除扫掠体
         bool pendingSimFit = false;                              // 首个仿真帧是否 FitAll
         bool pendingSimClear = false;                            // 待清除仿真显示对象
+        // 机床部件/刀具显示（GUI 线程写入，渲染线程消费后清空）
+        std::shared_ptr<std::vector<MachinePartMesh>> pendingMachineParts;
+        std::shared_ptr<std::vector<camx::sim::Mat4>> pendingMachineTransforms;
+        std::shared_ptr<std::vector<bool>> pendingMachineVisibility;
+        std::shared_ptr<camx::sim::TriMesh> pendingMachineToolMesh;
+        std::shared_ptr<camx::sim::Mat4> pendingMachineToolPose;
+        int pendingMachineToolVisible = -1;
+        bool pendingMachineClear = false;
+        bool pendingMachineFit = false;
     };
 
     std::unique_ptr<Input> m_input;

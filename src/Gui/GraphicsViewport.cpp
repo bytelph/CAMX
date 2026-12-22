@@ -116,6 +116,17 @@ Quantity_Color rgbColor(int r, int g, int b)
     return Quantity_Color(r / 255.0, g / 255.0, b / 255.0, Quantity_TOC_RGB);
 }
 
+// 列主序 Mat4（m[row + col*4]）→ gp_Trsf（仅旋转 + 平移，无缩放）。
+gp_Trsf gpTrsfFromMat4(const camx::sim::Mat4& m)
+{
+    gp_Trsf trsf;
+    trsf.SetValues(m.m[0], m.m[4], m.m[8],
+                   m.m[1], m.m[5], m.m[9],
+                   m.m[2], m.m[6], m.m[10],
+                   m.m[12], m.m[13], m.m[14]);
+    return trsf;
+}
+
 // 把仿真工件拆成「原始毛坯表面」与「切削后新表面」两组三角形：三顶点都落在初始毛坯
 // 包围盒 6 个表面平面上的面视为毛坯表面，其余（槽壁/槽底等）视为切削表面。
 void splitStockAndCutTris(const camx::sim::TriMesh& mesh, const camx::sim::Aabb& stockBox,
@@ -213,6 +224,11 @@ public:
         Mayo::GraphicsObjectPtr cut;   // 切削面显示对象（GPU 驻留）
         std::uint64_t lastSeenFrame = 0;
     };
+    struct MachinePartEntry {
+        int id = 0;
+        Mayo::GraphicsObjectPtr object;
+        bool visible = true;
+    };
     static constexpr std::size_t kMaxResidentSimPages = 512; // 页对象数上限
 
     QOpenGLFramebufferObject* createFramebufferObject(const QSize& size) override
@@ -260,6 +276,15 @@ public:
         viewport->m_input->pendingSimSweptClear = false;
         viewport->m_input->pendingSimFit = false;
         viewport->m_input->pendingSimClear = false;
+        // 机床部件/刀具待处理字段同样已拷贝进 m_input，清空源侧
+        viewport->m_input->pendingMachineParts.reset();
+        viewport->m_input->pendingMachineTransforms.reset();
+        viewport->m_input->pendingMachineVisibility.reset();
+        viewport->m_input->pendingMachineToolMesh.reset();
+        viewport->m_input->pendingMachineToolPose.reset();
+        viewport->m_input->pendingMachineToolVisible = -1;
+        viewport->m_input->pendingMachineClear = false;
+        viewport->m_input->pendingMachineFit = false;
     }
 
     void render() override
@@ -373,6 +398,42 @@ public:
                 m_input.pendingSimFit = false;
             }
             m_input.pendingSimWorkpiece.reset();
+        }
+
+        // 机床部件/刀具显示（独立于仿真工件，仅由 pendingMachineClear 清除）
+        if (m_input.pendingMachineClear) {
+            this->clearMachine();
+            m_input.pendingMachineClear = false;
+        }
+        if (m_input.pendingMachineParts) {
+            this->applyMachineParts(*m_input.pendingMachineParts);
+            m_input.pendingMachineParts.reset();
+        }
+        if (m_input.pendingMachineTransforms) {
+            this->applyMachinePartTransforms(*m_input.pendingMachineTransforms);
+            m_input.pendingMachineTransforms.reset();
+        }
+        if (m_input.pendingMachineVisibility) {
+            this->applyMachineVisibility(*m_input.pendingMachineVisibility);
+            m_input.pendingMachineVisibility.reset();
+        }
+        if (m_input.pendingMachineToolMesh) {
+            this->setMachineTool(*m_input.pendingMachineToolMesh);
+            m_input.pendingMachineToolMesh.reset();
+        }
+        if (m_input.pendingMachineToolPose) {
+            this->setMachineToolPose(*m_input.pendingMachineToolPose);
+            m_input.pendingMachineToolPose.reset();
+        }
+        if (m_input.pendingMachineToolVisible >= 0) {
+            this->applyMachineToolVisibility(m_input.pendingMachineToolVisible != 0);
+            m_input.pendingMachineToolVisible = -1;
+        }
+        if (m_input.pendingMachineFit) {
+            m_view->FitAll(0.1, false);
+            m_view->ZFitAll();
+            m_input.pendingMachineFit = false;
+            m_view->Invalidate();
         }
 
         this->applyNavigation();
@@ -935,6 +996,131 @@ private:
             m_scene->eraseObject(m_simTool);
             m_simTool = Mayo::GraphicsObjectPtr();
         }
+        m_view->Invalidate();
+    }
+
+    // —— 机床部件/刀具显示（独立于仿真对象与导入模型）——
+    // 清掉旧部件对象，按传入顺序重建：空网格保留 null 占位，保持与 transforms/visibility 下标对齐。
+    void applyMachineParts(const std::vector<MachinePartMesh>& parts)
+    {
+        for (auto& entry : m_machineParts) {
+            if (!entry.object.IsNull())
+                m_scene->eraseObject(entry.object);
+        }
+        m_machineParts.clear();
+        m_machineParts.reserve(parts.size());
+        for (const MachinePartMesh& part : parts) {
+            MachinePartEntry entry;
+            entry.id = part.id;
+            entry.visible = part.visible;
+            if (!part.mesh.triangles.empty()) {
+                const TopoDS_Shape shape = Mayo::shapeFromTriMesh(part.mesh);
+                if (!shape.IsNull()) {
+                    Mayo::OccHandle<AIS_Shape> ais = new AIS_Shape(shape);
+                    ais->SetColor(Quantity_Color(part.r, part.g, part.b, Quantity_TOC_RGB));
+                    ais->SetDisplayMode(AIS_Shaded);
+                    if (part.transparency > 1e-9)
+                        ais->SetTransparency(part.transparency);
+                    entry.object = ais;
+                    if (entry.visible)
+                        m_scene->addObject(entry.object);
+                }
+            }
+            m_machineParts.push_back(std::move(entry));
+        }
+        m_view->Invalidate();
+    }
+
+    void applyMachinePartTransforms(const std::vector<camx::sim::Mat4>& worlds)
+    {
+        const std::size_t n = std::min(worlds.size(), m_machineParts.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            MachinePartEntry& entry = m_machineParts[i];
+            if (entry.object.IsNull())
+                continue;
+            m_scene->setObjectTransformation(entry.object, gpTrsfFromMat4(worlds[i]));
+        }
+        m_view->Invalidate();
+    }
+
+    void applyMachineVisibility(const std::vector<bool>& visible)
+    {
+        const std::size_t n = std::min(visible.size(), m_machineParts.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            MachinePartEntry& entry = m_machineParts[i];
+            const bool v = visible[i];
+            if (entry.visible == v)
+                continue;
+            entry.visible = v;
+            if (entry.object.IsNull())
+                continue;
+            if (v)
+                m_scene->addObject(entry.object);
+            else
+                m_scene->eraseObject(entry.object);
+        }
+        m_view->Invalidate();
+    }
+
+    // 重建独立的机床刀具显示对象（橙色，跟随主轴位姿）。
+    void setMachineTool(const camx::sim::TriMesh& mesh)
+    {
+        if (!m_machineTool.IsNull()) {
+            m_scene->eraseObject(m_machineTool);
+            m_machineTool = Mayo::GraphicsObjectPtr();
+        }
+        if (mesh.triangles.empty()) {
+            m_view->Invalidate();
+            return;
+        }
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
+            return;
+        }
+        Mayo::OccHandle<AIS_Shape> ais = new AIS_Shape(shape);
+        ais->SetColor(Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB));
+        ais->SetDisplayMode(AIS_Shaded);
+        m_machineTool = ais;
+        if (m_machineToolVisible)
+            m_scene->addObject(m_machineTool);
+        m_view->Invalidate();
+    }
+
+    void setMachineToolPose(const camx::sim::Mat4& spindleWorld)
+    {
+        if (m_machineTool.IsNull())
+            return;
+        m_scene->setObjectTransformation(m_machineTool, gpTrsfFromMat4(spindleWorld));
+        m_view->Invalidate();
+    }
+
+    void applyMachineToolVisibility(bool on)
+    {
+        if (m_machineToolVisible == on)
+            return;
+        m_machineToolVisible = on;
+        if (!m_machineTool.IsNull()) {
+            if (on)
+                m_scene->addObject(m_machineTool);
+            else
+                m_scene->eraseObject(m_machineTool);
+        }
+        m_view->Invalidate();
+    }
+
+    void clearMachine()
+    {
+        for (auto& entry : m_machineParts) {
+            if (!entry.object.IsNull())
+                m_scene->eraseObject(entry.object);
+        }
+        m_machineParts.clear();
+        if (!m_machineTool.IsNull()) {
+            m_scene->eraseObject(m_machineTool);
+            m_machineTool = Mayo::GraphicsObjectPtr();
+        }
+        m_machineToolVisible = true;
         m_view->Invalidate();
     }
 
@@ -1647,6 +1833,9 @@ private:
     bool m_simStockBoundsValid = false;
     std::shared_ptr<const camx::sim::TriMesh> m_lastSimWorkpiece; // 最近一帧网格（切着色模式用）
     bool m_simSmoothShading = false;                              // 当前毛坯着色模式（默认哑光）
+    std::vector<MachinePartEntry> m_machineParts;                 // 机床部件（独立于仿真对象）
+    Mayo::GraphicsObjectPtr m_machineTool;                        // 机床刀具（独立于仿真刀具）
+    bool m_machineToolVisible = true;                             // 机床刀具是否显示
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
@@ -1943,6 +2132,65 @@ void GraphicsViewport::simulationClear()
     m_input->pendingSimPageUpserts.clear();
     m_input->pendingSimPageRemovals.clear();
     m_input->pendingSimPageFit = false;
+    update();
+}
+
+void GraphicsViewport::machineSetParts(std::vector<MachinePartMesh> parts)
+{
+    m_input->pendingMachineParts =
+        std::make_shared<std::vector<MachinePartMesh>>(std::move(parts));
+    update();
+}
+
+void GraphicsViewport::machineSetPartTransforms(const std::vector<camx::sim::Mat4>& worlds)
+{
+    m_input->pendingMachineTransforms =
+        std::make_shared<std::vector<camx::sim::Mat4>>(worlds);
+    update();
+}
+
+void GraphicsViewport::machineSetVisibility(const std::vector<bool>& visible)
+{
+    m_input->pendingMachineVisibility =
+        std::make_shared<std::vector<bool>>(visible);
+    update();
+}
+
+void GraphicsViewport::machineSetToolMesh(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingMachineToolMesh = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::machineSetToolPose(const camx::sim::Mat4& spindleWorld)
+{
+    m_input->pendingMachineToolPose =
+        std::make_shared<camx::sim::Mat4>(spindleWorld);
+    update();
+}
+
+void GraphicsViewport::machineSetToolVisible(bool on)
+{
+    m_input->pendingMachineToolVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::machineClear()
+{
+    m_input->pendingMachineClear = true;
+    m_input->pendingMachineParts.reset();
+    m_input->pendingMachineTransforms.reset();
+    m_input->pendingMachineVisibility.reset();
+    m_input->pendingMachineToolMesh.reset();
+    m_input->pendingMachineToolPose.reset();
+    m_input->pendingMachineToolVisible = -1;
+    m_input->pendingMachineFit = false;
+    update();
+}
+
+void GraphicsViewport::machineFitAll()
+{
+    m_input->pendingMachineFit = true;
     update();
 }
 
