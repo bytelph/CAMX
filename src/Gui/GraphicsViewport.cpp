@@ -120,10 +120,11 @@ Quantity_Color rgbColor(int r, int g, int b)
 gp_Trsf gpTrsfFromMat4(const camx::sim::Mat4& m)
 {
     gp_Trsf trsf;
-    trsf.SetValues(m.m[0], m.m[4], m.m[8],
-                   m.m[1], m.m[5], m.m[9],
-                   m.m[2], m.m[6], m.m[10],
-                   m.m[12], m.m[13], m.m[14]);
+    // gp_Trsf::SetValues 为 3x4 行主序: a11 a12 a13 a14, a21 a22 a23 a24,
+    // a31 a32 a33 a34（平移分量在每行最后一列）。Mat4 为列主序 m[row + col*4]。
+    trsf.SetValues(m.m[0], m.m[4], m.m[8], m.m[12],
+                   m.m[1], m.m[5], m.m[9], m.m[13],
+                   m.m[2], m.m[6], m.m[10], m.m[14]);
     return trsf;
 }
 
@@ -1016,19 +1017,42 @@ private:
             if (!part.mesh.triangles.empty()) {
                 const TopoDS_Shape shape = Mayo::shapeFromTriMesh(part.mesh);
                 if (!shape.IsNull()) {
-                    Mayo::OccHandle<AIS_Shape> ais = new AIS_Shape(shape);
-                    ais->SetColor(Quantity_Color(part.r, part.g, part.b, Quantity_TOC_RGB));
-                    ais->SetDisplayMode(AIS_Shaded);
-                    if (part.transparency > 1e-9)
-                        ais->SetTransparency(part.transparency);
-                    entry.object = ais;
-                    if (entry.visible)
+                    const Quantity_Color color(part.r, part.g, part.b, Quantity_TOC_RGB);
+                    // 三角网格面无非几何曲面，createDisplayObject 会转为 MeshVS_Mesh；
+                    // 直接 new AIS_Shape(face) 无有效显示演示（部件不可见）。
+                    entry.object = Mayo::createDisplayObject(shape);
+                    if (!entry.object.IsNull())
+                        configureMachineObject(entry.object, color, part.transparency);
+                    if (!entry.object.IsNull() && entry.visible)
                         m_scene->addObject(entry.object);
                 }
             }
             m_machineParts.push_back(std::move(entry));
         }
         m_view->Invalidate();
+    }
+
+    // 给机床部件网格对象设置颜色/透明度（MeshVS 走 drawer，AIS_Shape 走 SetColor）。
+    void configureMachineObject(const Mayo::GraphicsObjectPtr& object,
+                                const Quantity_Color& color, double transparency)
+    {
+        if (auto meshvs = Mayo::OccHandle<MeshVS_Mesh>::DownCast(object)) {
+            meshvs->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, color);
+            meshvs->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
+            meshvs->GetDrawer()->SetBoolean(MeshVS_DA_ShowEdges, false);
+            Graphic3d_MaterialAspect mat(Graphic3d_NOM_PLASTER);
+            mat.SetColor(color);
+            if (transparency > 1e-9)
+                mat.SetTransparency(static_cast<Standard_ShortReal>(transparency));
+            meshvs->GetDrawer()->SetMaterial(MeshVS_DA_FrontMaterial, mat);
+            meshvs->GetDrawer()->SetMaterial(MeshVS_DA_BackMaterial, mat);
+            meshvs->GetDrawer()->SetBoolean(MeshVS_DA_ColorReflection, true);
+        } else if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(object)) {
+            ais->SetColor(color);
+            ais->SetDisplayMode(AIS_Shaded);
+            if (transparency > 1e-9)
+                ais->SetTransparency(transparency);
+        }
     }
 
     void applyMachinePartTransforms(const std::vector<camx::sim::Mat4>& worlds)
@@ -1078,12 +1102,13 @@ private:
             m_view->Invalidate();
             return;
         }
-        Mayo::OccHandle<AIS_Shape> ais = new AIS_Shape(shape);
-        ais->SetColor(Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB));
-        ais->SetDisplayMode(AIS_Shaded);
-        m_machineTool = ais;
-        if (m_machineToolVisible)
-            m_scene->addObject(m_machineTool);
+        m_machineTool = Mayo::createDisplayObject(shape);
+        if (!m_machineTool.IsNull()) {
+            configureMachineObject(m_machineTool,
+                                   Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
+            if (m_machineToolVisible)
+                m_scene->addObject(m_machineTool);
+        }
         m_view->Invalidate();
     }
 

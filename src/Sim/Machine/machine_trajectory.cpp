@@ -394,7 +394,8 @@ std::vector<ToolpathPoseSample> makeDemoToolpathPoses(int segments) {
         const Vec3 tip{20.0 + 160.0 * t,
                        40.0 + 15.0 * std::sin(2.0 * kPi * t),
                        35.0};
-        const double tilt = 25.0 * degToRad * std::sin(2.0 * kPi * t);
+        // 倾角保持在 5°..25°:既演示五轴摆动又避开刀轴竖直时的 C 轴奇异点。
+        const double tilt = (15.0 + 10.0 * std::sin(2.0 * kPi * t)) * degToRad;
         const double az = 2.0 * kPi * t;
         const Vec3 toolAxis{std::sin(tilt) * std::cos(az),
                             std::sin(tilt) * std::sin(az),
