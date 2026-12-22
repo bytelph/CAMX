@@ -52,10 +52,14 @@ int main() {
             CHECK(p.blocks[4].workOffset == 54 && p.blocks[4].word[0] == 10.0);
         }
         CHECK(p.unsupported == 1);
-        auto q = parseMachineNcText("G90 G17 G2 X10 Y0 I-5 J0\n");
-        CHECK(q.blocks.size() == 1);
+        auto q = parseMachineNcText("G90 G17 G2 X10 Y0 I-5 J0\nG3 X0 Y10 I-10 J0\n");
+        CHECK(q.blocks.size() == 2);
         CHECK(q.blocks[0].kind == MachineMoveKind::Arc && q.blocks[0].hasI && q.blocks[0].hasJ);
         CHECK(q.blocks[0].i == -5.0 && q.blocks[0].j == 0.0);
+        CHECK(q.blocks[0].clockwise);
+        if (q.blocks.size() == 2) {
+            CHECK(q.blocks[1].kind == MachineMoveKind::Arc && !q.blocks[1].clockwise);
+        }
     }
     // 仅旋转词在有模态运动时生成块
     {

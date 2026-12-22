@@ -136,6 +136,7 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
         const double scale = inch ? 25.4 : 1.0;
         MachineNcBlock block;
         block.kind = kind;
+        block.clockwise = (kind == MachineMoveKind::Arc && modalMotion == 2);
         block.plane = plane;
         block.line = lineNo;
         for (int k = 0; k < 6; ++k) {

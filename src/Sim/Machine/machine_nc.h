@@ -26,6 +26,7 @@ struct MachineNcBlock {
     std::uint32_t line = 0;
     bool hasWord[6] = {false, false, false, false, false, false}; // X,Y,Z,A,B,C 顺序
     double word[6] = {0, 0, 0, 0, 0, 0}; // 原始数值(已按 inch 缩放 X/Y/Z; 角度不缩放)
+    bool clockwise = false;     // Arc 块:G2=true, G3=false
     bool hasI = false, hasJ = false, hasK = false;
     double i = 0, j = 0, k = 0;
     bool incremental = false;   // G91
