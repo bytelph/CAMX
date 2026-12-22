@@ -8,7 +8,7 @@
 //     角度 A/B/C 不缩放;模态解释(增量/工件偏移/RTCP 刀尖)留待轨迹构建;
 //   - 只有含至少一个 X/Y/Z/A/B/C 轴词的行才生成块;纯 G/T/F/M 行只更新模态;
 //   - 有轴词但运动模态未定(且非 G53)计入 skipped;G53 无模态时按 Rapid;
-//   - G17 平面圆弧需 I/J,否则 G2/G3(或非 XY 平面)计入 unsupported。
+//   - G17 平面圆弧需 I/J 至少一个(缺省按 0),否则 G2/G3(或非 XY 平面)计入 unsupported。
 
 #include <cstddef>
 #include <cstdint>

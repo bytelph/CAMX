@@ -39,4 +39,8 @@ SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& comma
 SolveResult solveWorkpiecePose(const MachineDefinition& def, const WorkpiecePose& pose,
                                const SolveOptions& opts);
 
+// 收集 axes 中超出机床配置限位的轴警告(不夹限制、不修改 axes)。
+void appendAxisLimitWarnings(const MachineDefinition& def, const AxisValues& axes,
+                             std::vector<std::string>& warnings);
+
 } // namespace camx::sim

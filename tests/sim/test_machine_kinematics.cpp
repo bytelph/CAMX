@@ -9,6 +9,13 @@ static std::filesystem::path sourcePath(const char* rel) {
     return std::filesystem::path(std::filesystem::u8path(CAMX_SOURCE_DIR)) /
            std::filesystem::u8path(rel);
 }
+// 真实机床库文件缺失时打印跳过信息并返回 false(不视为失败)。
+static bool libraryFilePresent(const std::filesystem::path& p, const char* label) {
+    std::error_code ec;
+    if (std::filesystem::exists(p, ec)) return true;
+    std::printf("SKIP: library/machine missing %s\n", label);
+    return false;
+}
 static camx::sim::Vec3 toWpTip(const camx::sim::MachineDefinition& def, const camx::sim::AxisValues& ax,
                                const camx::sim::KinematicsOptions& o, const camx::sim::Vec3& worldTip) {
     return camx::sim::evaluateKinematics(def, ax, o).worldToWorkpiece().transformPoint(worldTip);
@@ -32,17 +39,45 @@ int main() {
     CHECK(classifyTopology(MachineDefinition::presetXyzAC()) == MachineTopology::XyzAC);
     CHECK(classifyTopology(MachineDefinition::presetXyzBC()) == MachineTopology::XyzBC);
     // 真实机床拓扑
-    auto herme = importQmch(sourcePath("library/machine/Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch"));
-    auto dmu = importQmch(sourcePath("library/machine/Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch"));
-    auto mikron = importQmch(sourcePath("library/machine/Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch"));
-    auto lathe = importQmch(sourcePath("library/machine/Lathe_3Axis_M08SY/Lathe_3Axis_M08SY.qmch"));
-    CHECK(herme.ok && dmu.ok && mikron.ok && lathe.ok);
-    CHECK(classifyTopology(herme.definition) == MachineTopology::XyzAC);
-    CHECK(classifyTopology(dmu.definition) == MachineTopology::XyzBC);
-    CHECK(classifyTopology(mikron.definition) == MachineTopology::Xyz);
-    CHECK(classifyTopology(lathe.definition) == MachineTopology::Unsupported);
+    const auto hermePath =
+        sourcePath("library/machine/Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch");
+    const auto dmuPath =
+        sourcePath("library/machine/Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch");
+    const auto mikronPath =
+        sourcePath("library/machine/Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch");
+    const auto lathePath =
+        sourcePath("library/machine/Lathe_3Axis_M08SY/Lathe_3Axis_M08SY.qmch");
+    const bool hasHermle =
+        libraryFilePresent(hermePath, "Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch");
+    const bool hasDmu =
+        libraryFilePresent(dmuPath, "Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch");
+    const bool hasMikron =
+        libraryFilePresent(mikronPath, "Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch");
+    const bool hasLathe =
+        libraryFilePresent(lathePath, "Lathe_3Axis_M08SY/Lathe_3Axis_M08SY.qmch");
+    QmchImportResult herme, dmu, mikron, lathe;
+    if (hasHermle) herme = importQmch(hermePath);
+    if (hasDmu) dmu = importQmch(dmuPath);
+    if (hasMikron) mikron = importQmch(mikronPath);
+    if (hasLathe) lathe = importQmch(lathePath);
+    if (hasHermle) {
+        CHECK(herme.ok);
+        CHECK(classifyTopology(herme.definition) == MachineTopology::XyzAC);
+    }
+    if (hasDmu) {
+        CHECK(dmu.ok);
+        CHECK(classifyTopology(dmu.definition) == MachineTopology::XyzBC);
+    }
+    if (hasMikron) {
+        CHECK(mikron.ok);
+        CHECK(classifyTopology(mikron.definition) == MachineTopology::Xyz);
+    }
+    if (hasLathe) {
+        CHECK(lathe.ok);
+        CHECK(classifyTopology(lathe.definition) == MachineTopology::Unsupported);
+    }
     // Hermle 初始姿态: X=340, Y=370, Z=220, 主轴原点 (340,370,220), 刀轴 +Z
-    {
+    if (hasHermle) {
         AxisValues ax = initialAxisValues(herme.definition);
         CHECK_NEAR(ax.x, 340.0, 1e-9); CHECK_NEAR(ax.y, 370.0, 1e-9); CHECK_NEAR(ax.z, 220.0, 1e-9);
         KinematicsOptions o; o.toolLength = 100.0;
@@ -60,7 +95,7 @@ int main() {
         CHECK_NEAR(wp.z, 120.0 + 150.0 - 30.0, 1e-6);
     }
     // DMU 初始: 刀轴仍竖直 +Z（B 的 +45 与 Spindle -45 抵消），刀尖高度约 597.3
-    {
+    if (hasDmu) {
         AxisValues ax = initialAxisValues(dmu.definition);
         KinematicsOptions o; o.toolLength = 100.0;
         KinematicsState s = evaluateKinematics(dmu.definition, ax, o);
@@ -69,7 +104,7 @@ int main() {
         CHECK_NEAR(s.toolTip.z, 497.3, 0.5); // 主轴原点约 z=597.3，减刀长 100
     }
     // 旋转轴改变部件矩阵（Hermle A=90 时 C 转台位置/朝向变化、刀轴不变）
-    {
+    if (hasHermle) {
         AxisValues ax = initialAxisValues(herme.definition);
         int ic = herme.definition.findByRegister(AxisRegister::C);
         KinematicsOptions o;
@@ -117,22 +152,44 @@ int main() {
     {
         SolveOptions o; o.toolLength = 100.0;
         KinematicsOptions ko; ko.toolLength = 100.0;
-        AxisValues rot; rot.a = 20; rot.c = 30;
-        Vec3 target{10, 20, 30};
-        auto r = solveRtcpBlock(herme.definition, rot, target, o);
-        CHECK(r.ok); CHECK_NEAR(r.axes.a, 20.0, 1e-9); CHECK_NEAR(r.axes.c, 30.0, 1e-9);
-        KinematicsState s = evaluateKinematics(herme.definition, r.axes, ko);
-        Vec3 tipWp = s.worldToWorkpiece().transformPoint(s.toolTip);
-        CHECK_NEAR((tipWp - target).length(), 0.0, 1e-5);
-        AxisValues rot2; rot2.b = 15; rot2.c = 20;
-        auto r2 = solveRtcpBlock(dmu.definition, rot2, {5, -5, 20}, o);
-        CHECK(r2.ok);
-        KinematicsState s2 = evaluateKinematics(dmu.definition, r2.axes, ko);
-        Vec3 tip2 = s2.worldToWorkpiece().transformPoint(s2.toolTip);
-        CHECK_NEAR((tip2 - Vec3{5, -5, 20}).length(), 0.0, 1e-5);
+        if (hasHermle) {
+            AxisValues rot; rot.a = 20; rot.c = 30;
+            Vec3 target{10, 20, 30};
+            auto r = solveRtcpBlock(herme.definition, rot, target, o);
+            CHECK(r.ok); CHECK_NEAR(r.axes.a, 20.0, 1e-9); CHECK_NEAR(r.axes.c, 30.0, 1e-9);
+            KinematicsState s = evaluateKinematics(herme.definition, r.axes, ko);
+            Vec3 tipWp = s.worldToWorkpiece().transformPoint(s.toolTip);
+            CHECK_NEAR((tipWp - target).length(), 0.0, 1e-5);
+        }
+        if (hasDmu) {
+            AxisValues rot2; rot2.b = 15; rot2.c = 20;
+            auto r2 = solveRtcpBlock(dmu.definition, rot2, {5, -5, 20}, o);
+            CHECK(r2.ok);
+            KinematicsState s2 = evaluateKinematics(dmu.definition, r2.axes, ko);
+            Vec3 tip2 = s2.worldToWorkpiece().transformPoint(s2.toolTip);
+            CHECK_NEAR((tip2 - Vec3{5, -5, 20}).length(), 0.0, 1e-5);
+        }
         // 不支持 RTCP 的拓扑
         CHECK(!solveRtcpBlock(MachineDefinition::presetXyz(), {}, {0,0,0}, o).ok);
         CHECK(!solveRtcpBlock(MachineDefinition::presetXyzC(), {}, {0,0,0}, o).ok);
+    }
+    // 分支选择使用环绕角差：previous 接近 ±180° 时选最短旋转而非未环绕差值
+    {
+        MachineDefinition d = MachineDefinition::presetXyzAC();
+        WorkpiecePose p;
+        p.tip = {0, 0, 0};
+        p.toolAxis = Vec3{1, 0, 0};
+        SolveOptions so;
+        so.toolLength = 50.0;
+        so.previous.a = -170.0;
+        so.previous.c = 100.0;
+        auto r = solveWorkpiecePose(d, p, so);
+        CHECK(r.ok);
+        if (r.ok) {
+            // 两候选为 (A=90,C=90) 与 (A=-90,C=-90)：环绕角差分别 ~(-100,-10) 与 (80,170)
+            CHECK_NEAR(r.axes.a, 90.0, 1e-6);
+            CHECK_NEAR(r.axes.c, 90.0, 1e-6);
+        }
     }
     // 奇异与限位警告 + 倾斜刀轴拒绝
     {

@@ -151,25 +151,6 @@ bool axisInLimits(const MachineDefinition& def, const AxisValues& axes) {
     return true;
 }
 
-void appendLimitWarnings(const MachineDefinition& def, const AxisValues& axes,
-                         std::vector<std::string>& warnings) {
-    const AxisRegister regs[6] = {AxisRegister::X, AxisRegister::Y, AxisRegister::Z,
-                                  AxisRegister::A, AxisRegister::B, AxisRegister::C};
-    for (AxisRegister r : regs) {
-        const int i = def.findByRegister(r);
-        if (i < 0) continue;
-        const AxisLink& link = def.components[static_cast<std::size_t>(i)].link;
-        if (!link.finiteLimits()) continue;
-        const double v = axes[r];
-        if (v < link.minValue || v > link.maxValue) {
-            warnings.push_back("轴 " + axisRegisterName(r) + " 超程: 当前值 " +
-                               std::to_string(v) + " 不在限位 [" +
-                               std::to_string(link.minValue) + ", " +
-                               std::to_string(link.maxValue) + "] 内");
-        }
-    }
-}
-
 // FK 正向验证:tipWp 误差 < 1e-5 mm,toolAxisWp 误差 < 1e-7。
 bool validPose(const MachineDefinition& def, const AxisValues& axes, const Vec3& targetTip,
                const Vec3& targetAxis, const KinematicsOptions& ko) {
@@ -357,6 +338,25 @@ std::vector<RotaryCandidate> solveBcAngles(const MachineDefinition& def,
 
 } // namespace
 
+void appendAxisLimitWarnings(const MachineDefinition& def, const AxisValues& axes,
+                             std::vector<std::string>& warnings) {
+    const AxisRegister regs[6] = {AxisRegister::X, AxisRegister::Y, AxisRegister::Z,
+                                  AxisRegister::A, AxisRegister::B, AxisRegister::C};
+    for (AxisRegister r : regs) {
+        const int i = def.findByRegister(r);
+        if (i < 0) continue;
+        const AxisLink& link = def.components[static_cast<std::size_t>(i)].link;
+        if (!link.finiteLimits()) continue;
+        const double v = axes[r];
+        if (v < link.minValue || v > link.maxValue) {
+            warnings.push_back("轴 " + axisRegisterName(r) + " 超程: 当前值 " +
+                               std::to_string(v) + " 不在限位 [" +
+                               std::to_string(link.minValue) + ", " +
+                               std::to_string(link.maxValue) + "] 内");
+        }
+    }
+}
+
 SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& commandedRotary,
                            const Vec3& targetTipWp, const SolveOptions& opts) {
     SolveResult result;
@@ -404,7 +404,7 @@ SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& comma
         return result;
     }
 
-    if (opts.checkLimits) appendLimitWarnings(def, axes, result.warnings);
+    if (opts.checkLimits) appendAxisLimitWarnings(def, axes, result.warnings);
     result.axes = axes;
     result.ok = true;
     return result;
@@ -458,7 +458,7 @@ SolveResult solveWorkpiecePose(const MachineDefinition& def, const WorkpiecePose
             result.error = "逆解失败：目标位姿不可达";
             return result;
         }
-        if (opts.checkLimits) appendLimitWarnings(def, axes, result.warnings);
+        if (opts.checkLimits) appendAxisLimitWarnings(def, axes, result.warnings);
         result.axes = axes;
         result.ok = true;
         return result;
@@ -492,8 +492,10 @@ SolveResult solveWorkpiecePose(const MachineDefinition& def, const WorkpiecePose
         cand.axes = axes;
         cand.inLimits = axisInLimits(def, axes);
         cand.cost = (topology == MachineTopology::XyzAC)
-                        ? square(cand.a - opts.previous.a) + square(cand.c - opts.previous.c)
-                        : square(cand.b - opts.previous.b) + square(cand.c - opts.previous.c);
+                        ? square(normalizeDeg(cand.a - opts.previous.a)) +
+                              square(normalizeDeg(cand.c - opts.previous.c))
+                        : square(normalizeDeg(cand.b - opts.previous.b)) +
+                              square(normalizeDeg(cand.c - opts.previous.c));
         valid.push_back(cand);
     }
 
@@ -516,7 +518,7 @@ SolveResult solveWorkpiecePose(const MachineDefinition& def, const WorkpiecePose
 
     result.axes = best->axes;
     if (best->singular) result.warnings.push_back(best->singularWarning);
-    if (opts.checkLimits) appendLimitWarnings(def, result.axes, result.warnings);
+    if (opts.checkLimits) appendAxisLimitWarnings(def, result.axes, result.warnings);
     result.ok = true;
     return result;
 }

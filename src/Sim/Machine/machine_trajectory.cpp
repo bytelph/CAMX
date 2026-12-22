@@ -84,6 +84,12 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
     result.samples.push_back(MachineTrajectorySample{axes, 0, 0.0});
     result.ok = true;
 
+    if (program.skipped > 0 || program.unsupported > 0) {
+        addWarning(result, "NC 中有未生成轨迹的块：跳过 " +
+                               std::to_string(program.skipped) + "，不支持 " +
+                               std::to_string(program.unsupported));
+    }
+
     AxisValues rotaryModal = axes;   // RTCP 转轴模态
     Vec3 tipModalWp{0, 0, 0};        // RTCP 工件坐标刀尖模态
     bool inRtcp = false;
@@ -116,7 +122,13 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
                 next[reg] = block.incremental ? axes[reg] + block.word[i] : block.word[i];
             }
 
-            if (block.kind == MachineMoveKind::Arc && block.hasI && block.hasJ) {
+            if (opts.checkLimits) {
+                std::vector<std::string> limitWarnings;
+                appendAxisLimitWarnings(def, next, limitWarnings);
+                for (const std::string& w : limitWarnings) addWarning(result, prefix + w);
+            }
+
+            if (block.kind == MachineMoveKind::Arc && (block.hasI || block.hasJ)) {
                 NcMove move;
                 move.kind = NcMoveKind::Arc;
                 move.start = Vec3{axes.x, axes.y, axes.z};
@@ -216,7 +228,7 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
         rotaryModal = nextRot;
 
         std::vector<Vec3> path;
-        if (block.kind == MachineMoveKind::Arc && block.hasI && block.hasJ) {
+        if (block.kind == MachineMoveKind::Arc && (block.hasI || block.hasJ)) {
             NcMove move;
             move.kind = NcMoveKind::Arc;
             move.start = startTip;

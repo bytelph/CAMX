@@ -22,6 +22,14 @@ static std::filesystem::path writeTempFile(const std::string& name, const std::s
     return p;
 }
 
+// 真实机床库文件缺失时打印跳过信息并返回 false(不视为失败)。
+static bool libraryFilePresent(const std::filesystem::path& p, const char* label) {
+    std::error_code ec;
+    if (std::filesystem::exists(p, ec)) return true;
+    std::printf("SKIP: library/machine missing %s\n", label);
+    return false;
+}
+
 int main() {
     using namespace camx::sim;
     // xml_lite
@@ -72,71 +80,90 @@ int main() {
     }
     // 中文文件名 STL 用 filesystem::path 重载
     {
-        StlReadResult r = readStlFile(sourcePath("library/machine/Composite_StarSR20/主轴.stl"));
-        CHECK(r.ok);
-        CHECK(!r.mesh.triangles.empty());
+        const auto stlPath = sourcePath("library/machine/Composite_StarSR20/主轴.stl");
+        if (libraryFilePresent(stlPath, "Composite_StarSR20/主轴.stl")) {
+            StlReadResult r = readStlFile(stlPath);
+            CHECK(r.ok);
+            CHECK(!r.mesh.triangles.empty());
+        }
     }
     // 真实 Hermle42
     {
-        auto r = importQmch(sourcePath("library/machine/Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch"));
-        CHECK(r.ok); CHECK(r.error.empty());
-        CHECK(r.definition.name == "Mill_5Axis_AC_Hermle42");
-        CHECK(r.definition.machineType == "Mill");
-        CHECK(r.definition.components.size() == 10);
-        CHECK(r.componentMeshes.size() == r.definition.components.size());
-        int ia = r.definition.findByRegister(AxisRegister::A);
-        int ic = r.definition.findByRegister(AxisRegister::C);
-        CHECK(ia >= 0 && ic >= 0);
-        CHECK(r.definition.components[ia].link.axisDir.x == 1.0);
-        CHECK(r.definition.components[ia].link.axisLetter == 'X');
-        CHECK(r.definition.components[ia].link.finiteLimits());
-        CHECK(r.definition.components[ia].link.minValue == -90.0);
-        CHECK(r.definition.components[ia].link.maxValue == 90.0);
-        CHECK(r.definition.components[ic].parent == ia);
-        CHECK(r.definition.components[ic].link.axisDir.z == 1.0);
-        int iatt = r.definition.findWorkpieceAttach();
-        CHECK(r.definition.components[iatt].type == MachineComponentType::Attach);
-        CHECK(r.definition.components[iatt].parent == ic);
-        int ibase = 0;
-        CHECK(!r.componentMeshes[ibase].triangles.empty());
-        // 基座含 base + a_cover 两个 STL：三角形数 2540 + 3926
-        CHECK(r.componentMeshes[ibase].triangles.size() == 2540u + 3926u);
+        const auto qmchPath =
+            sourcePath("library/machine/Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch");
+        if (libraryFilePresent(qmchPath, "Mill_5Axis_AC_Hermle42/Mill_5Axis_AC_Hermle42.qmch")) {
+            auto r = importQmch(qmchPath);
+            CHECK(r.ok); CHECK(r.error.empty());
+            CHECK(r.definition.name == "Mill_5Axis_AC_Hermle42");
+            CHECK(r.definition.machineType == "Mill");
+            CHECK(r.definition.components.size() == 10);
+            CHECK(r.componentMeshes.size() == r.definition.components.size());
+            int ia = r.definition.findByRegister(AxisRegister::A);
+            int ic = r.definition.findByRegister(AxisRegister::C);
+            CHECK(ia >= 0 && ic >= 0);
+            CHECK(r.definition.components[ia].link.axisDir.x == 1.0);
+            CHECK(r.definition.components[ia].link.axisLetter == 'X');
+            CHECK(r.definition.components[ia].link.finiteLimits());
+            CHECK(r.definition.components[ia].link.minValue == -90.0);
+            CHECK(r.definition.components[ia].link.maxValue == 90.0);
+            CHECK(r.definition.components[ic].parent == ia);
+            CHECK(r.definition.components[ic].link.axisDir.z == 1.0);
+            int iatt = r.definition.findWorkpieceAttach();
+            CHECK(r.definition.components[iatt].type == MachineComponentType::Attach);
+            CHECK(r.definition.components[iatt].parent == ic);
+            int ibase = 0;
+            CHECK(!r.componentMeshes[ibase].triangles.empty());
+            // 基座含 base + a_cover 两个 STL：三角形数 2540 + 3926
+            CHECK(r.componentMeshes[ibase].triangles.size() == 2540u + 3926u);
+        }
     }
     // 真实 DMU80P（B 旋转 45° 与 Spindle -45°、门归类）
     {
-        auto r = importQmch(sourcePath("library/machine/Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch"));
-        CHECK(r.ok);
-        CHECK(r.definition.components.size() == 14);
-        bool sawEnclosure = false;
-        int doorN = 0;
-        for (auto& c : r.definition.components) {
-            if (c.type == MachineComponentType::Enclosure) sawEnclosure = true;
-            if (c.type == MachineComponentType::Door) ++doorN;
-            if (c.name == "B") { CHECK_NEAR(c.rotationDeg.x, 45.0, 1e-9); CHECK(c.link.reg == AxisRegister::B); }
-            if (c.name == "Spindle") { CHECK_NEAR(c.rotationDeg.x, -45.0, 1e-9); }
+        const auto qmchPath =
+            sourcePath("library/machine/Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch");
+        if (libraryFilePresent(qmchPath, "Mill_5Axis_BC_DMU80P/Mill_5Axis_BC_DMU80P.qmch")) {
+            auto r = importQmch(qmchPath);
+            CHECK(r.ok);
+            CHECK(r.definition.components.size() == 14);
+            bool sawEnclosure = false;
+            int doorN = 0;
+            for (auto& c : r.definition.components) {
+                if (c.type == MachineComponentType::Enclosure) sawEnclosure = true;
+                if (c.type == MachineComponentType::Door) ++doorN;
+                if (c.name == "B") { CHECK_NEAR(c.rotationDeg.x, 45.0, 1e-9); CHECK(c.link.reg == AxisRegister::B); }
+                if (c.name == "Spindle") { CHECK_NEAR(c.rotationDeg.x, -45.0, 1e-9); }
+            }
+            CHECK(sawEnclosure); CHECK(doorN == 3); // Tool Changer Door / Side Door / Front Door
         }
-        CHECK(sawEnclosure); CHECK(doorN == 3); // Tool Changer Door / Side Door / Front Door
     }
     // Mikron 三轴
     {
-        auto r = importQmch(sourcePath("library/machine/Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch"));
-        CHECK(r.ok);
-        CHECK(r.definition.findByRegister(AxisRegister::X) >= 0);
-        CHECK(r.definition.findByRegister(AxisRegister::Y) >= 0);
-        CHECK(r.definition.findByRegister(AxisRegister::Z) >= 0);
+        const auto qmchPath =
+            sourcePath("library/machine/Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch");
+        if (libraryFilePresent(qmchPath, "Mill_3Axis_MikronHEM800/Mill_3Axis_MikronHEM800.qmch")) {
+            auto r = importQmch(qmchPath);
+            CHECK(r.ok);
+            CHECK(r.definition.findByRegister(AxisRegister::X) >= 0);
+            CHECK(r.definition.findByRegister(AxisRegister::Y) >= 0);
+            CHECK(r.definition.findByRegister(AxisRegister::Z) >= 0);
+        }
     }
     // 车床：中文 STL、-Z/-Y 有符号轴、重复 Register 仅 warning
     {
-        auto r = importQmch(sourcePath("library/machine/Composite_StarSR20/Composite_StarSR20.qmch"));
-        CHECK(r.ok);
-        CHECK(!r.warnings.empty());
-        bool sawNegZ = false;
-        for (auto& c : r.definition.components)
-            if (c.link.reg == AxisRegister::Z && c.link.axisSign == -1) sawNegZ = true;
-        CHECK(sawNegZ);
-        bool hasChineseMesh = false;
-        for (auto& m : r.componentMeshes) hasChineseMesh |= !m.triangles.empty();
-        CHECK(hasChineseMesh);
+        const auto qmchPath =
+            sourcePath("library/machine/Composite_StarSR20/Composite_StarSR20.qmch");
+        if (libraryFilePresent(qmchPath, "Composite_StarSR20/Composite_StarSR20.qmch")) {
+            auto r = importQmch(qmchPath);
+            CHECK(r.ok);
+            CHECK(!r.warnings.empty());
+            bool sawNegZ = false;
+            for (auto& c : r.definition.components)
+                if (c.link.reg == AxisRegister::Z && c.link.axisSign == -1) sawNegZ = true;
+            CHECK(sawNegZ);
+            bool hasChineseMesh = false;
+            for (auto& m : r.componentMeshes) hasChineseMesh |= !m.triangles.empty();
+            CHECK(hasChineseMesh);
+        }
     }
     // 错误路径
     {

@@ -102,6 +102,7 @@ signals:
 
 private:
     void applyEnclosureVisibility();
+    void applyAxes(const camx::sim::AxisValues& axes);
     void applySample(int index);
     void startTrajectory(bool demoPoses, const QString& ncPath, double toolLength,
                          double toolDiameter, const camx::sim::Vec3& offset);

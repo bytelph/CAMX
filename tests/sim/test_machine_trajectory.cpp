@@ -140,6 +140,47 @@ int main() {
         CHECK(nearDiag);
         CHECK(tr.samples.size() > 4);
     }
+    // G17 圆弧省略零 J：I 单独给出按 J=0，终点精确；无 I/J 计入 unsupported 并出警告
+    {
+        auto nc = parseMachineNcText("G90 G21\nG1 X10 Y0 Z0\nG3 X0 Y10 Z0 I-10\n");
+        CHECK(nc.ok && nc.blocks.size() == 2);
+        if (nc.blocks.size() == 2) {
+            CHECK(nc.blocks[1].kind == MachineMoveKind::Arc);
+            CHECK(nc.blocks[1].hasI && !nc.blocks[1].hasJ);
+            CHECK_NEAR(nc.blocks[1].j, 0.0, 1e-12);
+        }
+        MachineTrajectoryOptions o; o.maxLinearStepMm = 2.0;
+        auto tr = buildTrajectoryFromNc(MachineDefinition::presetXyz(), nc, o);
+        CHECK(tr.ok);
+        const auto& last = tr.samples.back();
+        CHECK_NEAR(last.axes.x, 0.0, 1e-9);
+        CHECK_NEAR(last.axes.y, 10.0, 1e-9);
+        CHECK_NEAR(last.axes.z, 0.0, 1e-9);
+
+        auto ncNoIJ = parseMachineNcText("G90 G21\nG1 X1 Y0 Z0\nG2 X0 Y1 Z0\n");
+        CHECK(ncNoIJ.blocks.size() == 1 && ncNoIJ.unsupported == 1);
+        auto trNoIJ = buildTrajectoryFromNc(MachineDefinition::presetXyz(), ncNoIJ, o);
+        CHECK(trNoIJ.ok);
+        bool sawUnsupported = false;
+        for (const auto& w : trNoIJ.warnings)
+            sawUnsupported |= w.find("不支持") != std::string::npos;
+        CHECK(sawUnsupported);
+    }
+    // 轴坐标模式限位检查：A ±20 下 G1 A30 仍 ok + 含 A 的警告，且不夹限
+    {
+        MachineDefinition dl = MachineDefinition::presetXyzAC();
+        dl.components[dl.findByRegister(AxisRegister::A)].link.minValue = -20.0;
+        dl.components[dl.findByRegister(AxisRegister::A)].link.maxValue = 20.0;
+        auto nc = parseMachineNcText("G90 G21\nG1 A30\n");
+        MachineTrajectoryOptions o;
+        auto tr = buildTrajectoryFromNc(dl, nc, o);
+        CHECK(tr.ok);
+        CHECK(!tr.warnings.empty());
+        bool warnA = false;
+        for (const auto& w : tr.warnings) warnA |= w.find("轴 A") != std::string::npos;
+        CHECK(warnA);
+        CHECK_NEAR(tr.samples.back().axes.a, 30.0, 1e-9);
+    }
     // 空程序 / 不支持拓扑
     {
         MachineTrajectoryOptions o;

@@ -242,8 +242,16 @@ void MachineSimulationController::loadMachine(const QUrl& qmchUrl)
 
     const std::wstring wpath = path.toStdWString();
     m_thread = std::thread([this, gen, wpath]() {
-        camx::sim::QmchImportResult res =
-            camx::sim::importQmch(std::filesystem::path(wpath));
+        camx::sim::QmchImportResult res;
+        try {
+            res = camx::sim::importQmch(std::filesystem::path(wpath));
+        } catch (const std::exception& e) {
+            res.ok = false;
+            res.error = std::string("导入异常：") + e.what();
+        } catch (...) {
+            res.ok = false;
+            res.error = "导入异常：未知错误";
+        }
         if (m_cancel.load()) return;
         auto resPtr = std::make_shared<camx::sim::QmchImportResult>(std::move(res));
         QMetaObject::invokeMethod(
@@ -303,10 +311,15 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
     m_import = imported;
     m_partComponentIndex = std::move(partIndices);
     m_topology = camx::sim::classifyTopology(def);
+    m_toolLength = 0.0;
+    m_toolDiameter = 12.0;
+    m_workpieceOffset = camx::sim::Vec3{0, 0, 0};
 
     if (m_viewport) {
         m_viewport->machineClear();
         m_viewport->machineSetParts(std::move(parts));
+        // 应用部件初始姿态(Position/Rotation/InitValue 正向运动学),再显示/适配。
+        applyAxes(camx::sim::initialAxisValues(def));
         applyEnclosureVisibility();
         m_viewport->machineFitAll();
     }
@@ -547,14 +560,12 @@ void MachineSimulationController::applyEnclosureVisibility()
     m_viewport->machineSetVisibility(visible);
 }
 
-void MachineSimulationController::applySample(int index)
+void MachineSimulationController::applyAxes(const camx::sim::AxisValues& axes)
 {
     if (!m_viewport || !m_import) return;
-    if (index < 0 || index >= static_cast<int>(m_samples.size())) return;
     const camx::sim::MachineDefinition& def = m_import->definition;
     const camx::sim::KinematicsState state = camx::sim::evaluateKinematics(
-        def, m_samples[static_cast<std::size_t>(index)].axes,
-        camx::sim::KinematicsOptions{m_toolLength, m_workpieceOffset});
+        def, axes, camx::sim::KinematicsOptions{m_toolLength, m_workpieceOffset});
 
     std::vector<camx::sim::Mat4> worlds;
     worlds.reserve(m_partComponentIndex.size());
@@ -566,6 +577,13 @@ void MachineSimulationController::applySample(int index)
     }
     m_viewport->machineSetPartTransforms(worlds);
     m_viewport->machineSetToolPose(state.toolFrame);
+}
+
+void MachineSimulationController::applySample(int index)
+{
+    if (!m_viewport || !m_import) return;
+    if (index < 0 || index >= static_cast<int>(m_samples.size())) return;
+    applyAxes(m_samples[static_cast<std::size_t>(index)].axes);
 }
 
 void MachineSimulationController::clearTrajectory()

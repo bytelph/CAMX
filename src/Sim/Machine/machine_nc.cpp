@@ -127,7 +127,7 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
         }
 
         if (kind == MachineMoveKind::Arc) {
-            if (plane != MachinePlane::XY || !hasI || !hasJ) {
+            if (plane != MachinePlane::XY || (!hasI && !hasJ)) {
                 ++program.unsupported;
                 continue;
             }

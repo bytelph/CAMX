@@ -66,7 +66,7 @@ ApplicationWindow {
     // 启动非机床仿真前退出机床模式，避免播放条仍绑定到机床仿真控制器。
     function leaveMachineMode() {
         if (!machineMode) return
-        machineSim.pause()
+        machineSim.reset()
         machineMode = false
     }
     // —— 「仿真」页动作：转发给本窗口的 SimulationController ——

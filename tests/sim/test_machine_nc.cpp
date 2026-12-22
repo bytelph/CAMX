@@ -61,6 +61,31 @@ int main() {
             CHECK(q.blocks[1].kind == MachineMoveKind::Arc && !q.blocks[1].clockwise);
         }
     }
+    // G17 圆弧省略零 I/J：缺省按 0 视为有效圆弧；两者皆无仍 unsupported
+    {
+        auto p = parseMachineNcText("G90 G17 G2 X0 Y10 I-10\n");
+        CHECK(p.ok);
+        CHECK(p.blocks.size() == 1);
+        if (!p.blocks.empty()) {
+            CHECK(p.blocks[0].kind == MachineMoveKind::Arc);
+            CHECK(p.blocks[0].clockwise);
+            CHECK(p.blocks[0].hasI && !p.blocks[0].hasJ);
+            CHECK_NEAR(p.blocks[0].i, -10.0, 1e-12);
+            CHECK_NEAR(p.blocks[0].j, 0.0, 1e-12);
+        }
+        auto q = parseMachineNcText("G90 G17 G3 X10 Y0 J5\n");
+        CHECK(q.blocks.size() == 1);
+        if (!q.blocks.empty()) {
+            CHECK(q.blocks[0].kind == MachineMoveKind::Arc);
+            CHECK(!q.blocks[0].clockwise);
+            CHECK(!q.blocks[0].hasI && q.blocks[0].hasJ);
+            CHECK_NEAR(q.blocks[0].i, 0.0, 1e-12);
+            CHECK_NEAR(q.blocks[0].j, 5.0, 1e-12);
+        }
+        auto none = parseMachineNcText("G90 G17 G2 X0 Y10\n");
+        CHECK(none.blocks.empty());
+        CHECK(none.unsupported == 1);
+    }
     // 仅旋转词在有模态运动时生成块
     {
         auto p = parseMachineNcText("G1\nA90\n");
