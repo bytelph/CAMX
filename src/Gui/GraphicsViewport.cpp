@@ -482,12 +482,8 @@ public:
             this->applyMachineStockVisibility(m_input.pendingMachineStockVisible != 0);
             m_input.pendingMachineStockVisible = -1;
         }
-        if (m_input.pendingMachineFit) {
-            m_view->FitAll(0.1, false);
-            m_view->ZFitAll();
-            m_input.pendingMachineFit = false;
-            m_view->Invalidate();
-        }
+        const bool fitAfterResize = m_input.pendingMachineFit;
+        m_input.pendingMachineFit = false;
 
         this->applyNavigation();
 
@@ -500,6 +496,13 @@ public:
             m_fbo->bind();
 
         Mayo::QtOpenGlUtils::initializeGlFramebufferObject(m_view);
+        // 视图尺寸可能在本次 render 中随 FBO 大小刚更新；FitAll 放在尺寸同步之后，
+        // 保证切换视图/分屏后机床与毛坯按新视口比例居中适配。
+        if (fitAfterResize) {
+            m_view->FitAll(0.1, false);
+            m_view->ZFitAll();
+            m_view->Invalidate();
+        }
         Mayo::QtOpenGlUtils::resetGlStateBeforeOcct(m_view);
 
         // 视图切换相机动画（Mayo 式：Graphic3d_CameraLerp + OutExpo 缓动），
@@ -2152,6 +2155,25 @@ void GraphicsViewport::startCameraAnimation()
     m_cameraAnim.stop();
     m_input->cameraAnimProgress = 0.0;
     m_cameraAnim.start();
+}
+
+void GraphicsViewport::requestRender()
+{
+    update();
+}
+
+void GraphicsViewport::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)
+{
+    QQuickFramebufferObject::geometryChange(newGeometry, oldGeometry);
+    // 分屏/单视图切换会改变视口尺寸；主动请求重绘，避免 FBO 内容为空或停留在旧画面。
+    update();
+}
+
+void GraphicsViewport::itemChange(ItemChange change, const ItemChangeData& value)
+{
+    QQuickFramebufferObject::itemChange(change, value);
+    if (change == ItemVisibleHasChanged && value.boolValue)
+        update();
 }
 
 void GraphicsViewport::setCursorCoordinates(const QString& coords)

@@ -197,6 +197,8 @@ public:
     void machineSetStockVisible(bool on);
     void machineClear();
     Q_INVOKABLE void machineFitAll();
+    // 请求重绘一帧（布局/可见性变化后强制渲染线程刷新 FBO 内容）。
+    Q_INVOKABLE void requestRender();
 
 signals:
     void cursorCoordinatesChanged();
@@ -211,6 +213,8 @@ signals:
     void simulationSmoothShadingChanged();
 
 protected:
+    void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;

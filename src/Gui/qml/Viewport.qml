@@ -75,6 +75,16 @@ Rectangle {
             loader.item.setOriginVisible(on)
     }
 
+    // 请求底层 OCCT 视口重绘一帧（布局/显隐变化后使用）。
+    function requestRender() {
+        if (loader.item && loader.item.requestRender)
+            loader.item.requestRender()
+    }
+
+    onWidthChanged: requestRender()
+    onHeightChanged: requestRender()
+    onVisibleChanged: if (visible) requestRender()
+
     Loader {
         id: loader
         anchors.fill: parent

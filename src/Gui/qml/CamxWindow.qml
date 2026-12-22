@@ -81,17 +81,26 @@ ApplicationWindow {
         if (mode === 0) {
             viewMode = 0
             machineSim.machineVisible = false
-            if (mainViewport.gfxViewport) mainViewport.gfxViewport.machineFitAll()
         } else {
             viewMode = mode
             machineSim.machineVisible = true
             ensureMachineForView()
-            if (machineSim.machineName !== "") {
-                if (mainViewport.gfxViewport) mainViewport.gfxViewport.machineFitAll()
-                if (mode === 2 && normalViewport.gfxViewport)
-                    normalViewport.gfxViewport.machineFitAll()
-            }
         }
+        // 布局/视口尺寸与显隐在本轮事件后生效；延迟到尺寸更新后再适配相机并强制重绘，
+        // 避免切换后出现黑框或机床未居中（直到鼠标移入才刷新）。
+        Qt.callLater(function() {
+            if (mainViewport.gfxViewport) {
+                if (mode !== 1 || machineSim.machineName !== "")
+                    mainViewport.gfxViewport.machineFitAll()
+                mainViewport.gfxViewport.requestRender()
+            }
+            if (normalViewport.gfxViewport) {
+                if (mode === 2)
+                    normalViewport.gfxViewport.machineFitAll()
+                if (mode === 2)
+                    normalViewport.gfxViewport.requestRender()
+            }
+        })
     }
     function setSimulationMachineMode(on) { setSimulationViewMode(on ? 1 : 0) }
     function leaveMachineMode() { setSimulationViewMode(0) }
