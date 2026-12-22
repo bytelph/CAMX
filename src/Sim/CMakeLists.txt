@@ -33,6 +33,8 @@ add_library(camx_sim STATIC
     Machine/qmch_importer.cpp
     Machine/kinematics.h
     Machine/kinematics.cpp
+    Machine/machine_ik.h
+    Machine/machine_ik.cpp
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h
