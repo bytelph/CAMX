@@ -261,4 +261,138 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
     return result;
 }
 
+MachineTrajectory buildTrajectoryFromPoses(const MachineDefinition& def,
+                                           const std::vector<ToolpathPoseSample>& poses,
+                                           const MachineTrajectoryOptions& opts) {
+    MachineTrajectory result;
+    result.topology = classifyTopology(def);
+    if (result.topology == MachineTopology::Unsupported) {
+        result.error = "不支持的机床拓扑（首期仅支持铣削）";
+        return result;
+    }
+    if (poses.empty()) {
+        result.error = "没有刀路位姿";
+        return result;
+    }
+
+    const double degToRad = kPi / 180.0;
+    AxisValues prevAxes = initialAxisValues(def);
+
+    auto makeSolveOptions = [&](const AxisValues& previous) {
+        SolveOptions so;
+        so.toolLength = opts.toolLength;
+        so.workpieceOffset = opts.workpieceOffset;
+        so.previous = previous;
+        so.checkLimits = opts.checkLimits;
+        return so;
+    };
+
+    // 首样本直接取第一个位姿解出的轴值。
+    {
+        WorkpiecePose wp;
+        wp.tip = poses[0].pose.tipPosition;
+        wp.toolAxis = poses[0].pose.toolAxis;
+        wp.hasHint = poses[0].hasAxisHint;
+        if (poses[0].hasAxisHint) wp.rotationHint = poses[0].axisHint;
+        const SolveResult sr = solveWorkpiecePose(def, wp, makeSolveOptions(prevAxes));
+        if (!sr.ok) {
+            result.error = "首样本逆解失败: " + sr.error;
+            return result;
+        }
+        for (const std::string& w : sr.warnings) addWarning(result, w);
+        prevAxes = sr.axes;
+        result.samples.push_back(MachineTrajectorySample{prevAxes, 1, 0.0});
+    }
+
+    for (std::size_t i = 1; i < poses.size(); ++i) {
+        const ToolPose& prevPose = poses[i - 1].pose;
+        const ToolPose& curPose = poses[i].pose;
+        const Vec3 tipPrev = prevPose.tipPosition;
+        const Vec3 tipCur = curPose.tipPosition;
+        const Vec3 axisPrev = prevPose.toolAxis.normalized();
+        const Vec3 axisCur = curPose.toolAxis.normalized();
+        const Vec3 deltaTip = tipCur - tipPrev;
+        const double linearDelta = deltaTip.length();
+        const double angularDeltaDeg =
+            std::acos(std::clamp(axisPrev.dot(axisCur), -1.0, 1.0)) / degToRad;
+        const Quat deltaQuat = Quat::fromTwoVectors(axisPrev, axisCur);
+        const int steps = stepsFor(linearDelta, angularDeltaDeg, opts);
+
+        const AxisValues segStartAxes = prevAxes;   // 提示插值的起点(上一段末解出的轴值)
+        const AxisValues hintTarget = poses[i].axisHint;
+        const bool hasHint = poses[i].hasAxisHint;
+        const std::uint32_t sourceBlock = static_cast<std::uint32_t>(i + 1);
+
+        for (int k = 1; k <= steps; ++k) {
+            const double t = static_cast<double>(k) / static_cast<double>(steps);
+            const bool isFinal = (k == steps);
+
+            WorkpiecePose wp;
+            wp.tip = isFinal ? tipCur : tipPrev + deltaTip * t;
+            wp.toolAxis = isFinal
+                              ? axisCur
+                              : Quat::slerp(Quat::identity(), deltaQuat, t)
+                                    .rotate(axisPrev)
+                                    .normalized();
+            if (hasHint) {
+                wp.hasHint = true;
+                wp.rotationHint.a = segStartAxes.a + (hintTarget.a - segStartAxes.a) * t;
+                wp.rotationHint.b = segStartAxes.b + (hintTarget.b - segStartAxes.b) * t;
+                wp.rotationHint.c = segStartAxes.c + (hintTarget.c - segStartAxes.c) * t;
+            } else {
+                wp.hasHint = false;
+            }
+
+            const SolveResult sr = solveWorkpiecePose(def, wp, makeSolveOptions(prevAxes));
+            if (!sr.ok) {
+                result.ok = false;
+                result.error = "段 " + std::to_string(i) + " 逆解失败: " + sr.error;
+                return result;
+            }
+            for (const std::string& w : sr.warnings) addWarning(result, w);
+            prevAxes = sr.axes;
+            result.samples.push_back(MachineTrajectorySample{prevAxes, sourceBlock, t});
+        }
+    }
+
+    if (result.topology == MachineTopology::XyzC) {
+        bool anyAxisHint = false;
+        for (const ToolpathPoseSample& p : poses) {
+            if (p.hasAxisHint) {
+                anyAxisHint = true;
+                break;
+            }
+        }
+        if (!anyAxisHint) {
+            addWarning(result, "XYZ-C 拓扑刀轴竖直，位姿流未提供 C 轴提示，C 角保持上一值");
+        }
+    }
+
+    result.ok = true;
+    return result;
+}
+
+std::vector<ToolpathPoseSample> makeDemoToolpathPoses(int segments) {
+    std::vector<ToolpathPoseSample> poses;
+    if (segments <= 0) return poses;
+    poses.reserve(static_cast<std::size_t>(segments) + 1);
+    const double degToRad = kPi / 180.0;
+    for (int i = 0; i <= segments; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(segments);
+        const Vec3 tip{20.0 + 160.0 * t,
+                       40.0 + 15.0 * std::sin(2.0 * kPi * t),
+                       35.0};
+        const double tilt = 25.0 * degToRad * std::sin(2.0 * kPi * t);
+        const double az = 2.0 * kPi * t;
+        const Vec3 toolAxis{std::sin(tilt) * std::cos(az),
+                            std::sin(tilt) * std::sin(az),
+                            std::cos(tilt)};
+        ToolpathPoseSample sample;
+        sample.pose = makeToolPose(tip, toolAxis);
+        sample.hasAxisHint = false;
+        poses.push_back(sample);
+    }
+    return poses;
+}
+
 } // namespace camx::sim

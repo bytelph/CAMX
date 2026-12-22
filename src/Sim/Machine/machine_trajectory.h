@@ -14,6 +14,7 @@
 #include "Sim/Machine/machine_definition.h"
 #include "Sim/Machine/machine_nc.h"
 #include "Sim/NC/nc_program.h"
+#include "Sim/NC/tool_pose.h"
 
 #include <cstdint>
 #include <string>
@@ -47,5 +48,19 @@ struct MachineTrajectory {
 MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
                                         const MachineNcProgram& program,
                                         const MachineTrajectoryOptions& opts);
+
+// 位姿流入口:工件坐标刀尖 + 刀轴序列(如 CAM 刀路输出),按 opts 步长离散并逆解为轴值。
+struct ToolpathPoseSample {
+    ToolPose pose;                 // 工件坐标刀尖 + 刀轴
+    bool hasAxisHint = false;
+    AxisValues axisHint;           // 可选:显式转轴值(如 XYZ-C 的 C / 奇异点)
+};
+
+MachineTrajectory buildTrajectoryFromPoses(const MachineDefinition& def,
+                                           const std::vector<ToolpathPoseSample>& poses,
+                                           const MachineTrajectoryOptions& opts);
+
+// 内置五轴示例刀路位姿(segments+1 个样本),适配 XYZ-AC 与 XYZ-BC。
+std::vector<ToolpathPoseSample> makeDemoToolpathPoses(int segments = 60);
 
 } // namespace camx::sim

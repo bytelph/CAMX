@@ -152,5 +152,82 @@ int main() {
         auto tr1 = buildTrajectoryFromNc(bad, nc, o);
         CHECK(!tr1.ok); CHECK(!tr1.error.empty());
     }
+    // 位姿流：预设 XYZ-AC 与 XYZ-BC 上按关键点往返验证
+    {
+        auto poses = makeDemoToolpathPoses(30);
+        CHECK(poses.size() == 31u);
+        for (auto& p : poses) {
+            CHECK_NEAR(p.pose.toolAxis.length(), 1.0, 1e-9);
+            CHECK(std::fabs(p.pose.tipPosition.x - 20.0) <= 160.0 + 1e-9);
+        }
+        for (MachineDefinition def : {MachineDefinition::presetXyzAC(), MachineDefinition::presetXyzBC()}) {
+            MachineTrajectoryOptions o; o.toolLength = 50.0; o.maxLinearStepMm = 2.0; o.maxAngularStepDeg = 2.0;
+            auto tr = buildTrajectoryFromPoses(def, poses, o);
+            CHECK(tr.ok);
+            CHECK(!tr.samples.empty());
+            if (tr.samples.empty()) continue;
+            const auto& first = tr.samples.front();
+            CHECK(first.sourceBlock == 1);
+            auto k0 = evaluateKinematics(def, first.axes, {50.0, {0,0,0}});
+            Vec3 tip0 = k0.worldToWorkpiece().transformPoint(k0.toolTip);
+            Vec3 ax0 = k0.worldToWorkpiece().transformDirection(k0.toolAxis).normalized();
+            CHECK_NEAR((tip0 - poses[0].pose.tipPosition).length(), 0.0, 1e-5);
+            CHECK_NEAR((ax0 - poses[0].pose.toolAxis).length(), 0.0, 1e-6);
+            const auto& last = tr.samples.back();
+            auto k1 = evaluateKinematics(def, last.axes, {50.0, {0,0,0}});
+            Vec3 tip1 = k1.worldToWorkpiece().transformPoint(k1.toolTip);
+            Vec3 ax1 = k1.worldToWorkpiece().transformDirection(k1.toolAxis).normalized();
+            CHECK_NEAR((tip1 - poses.back().pose.tipPosition).length(), 0.0, 1e-5);
+            CHECK_NEAR((ax1 - poses.back().pose.toolAxis).length(), 0.0, 1e-6);
+            // 每段终点都对应该段输入位姿
+            for (const auto& s : tr.samples) {
+                if (s.sourceBlock < 1 || s.sourceBlock > poses.size()) continue;
+                if (s.segmentProgress < 1.0 - 1e-12) continue;
+                const auto& target = poses[s.sourceBlock - 1].pose;
+                auto ks = evaluateKinematics(def, s.axes, {50.0, {0,0,0}});
+                Vec3 tp = ks.worldToWorkpiece().transformPoint(ks.toolTip);
+                Vec3 axp = ks.worldToWorkpiece().transformDirection(ks.toolAxis).normalized();
+                CHECK_NEAR((tp - target.tipPosition).length(), 0.0, 1e-5);
+                CHECK_NEAR((axp - target.toolAxis).length(), 0.0, 1e-6);
+                CHECK(std::isfinite(s.axes.a) && std::isfinite(s.axes.c));
+            }
+        }
+    }
+    // XYZ-C：自带 C hint；无 hint 时保持 previous 并警告一次；倾斜刀轴失败
+    {
+        std::vector<ToolpathPoseSample> ps(3);
+        for (int i = 0; i < 3; ++i) {
+            ps[i].pose = makeToolPose({10.0 * i, 0, 0}, {0, 0, 1});
+            ps[i].hasAxisHint = true;
+            ps[i].axisHint.c = 45.0 + 15.0 * i;
+        }
+        MachineTrajectoryOptions o;
+        auto tr = buildTrajectoryFromPoses(MachineDefinition::presetXyzC(), ps, o);
+        CHECK(tr.ok);
+        CHECK_NEAR(tr.samples.back().axes.c, 75.0, 1e-9);
+        {
+            auto k = evaluateKinematics(MachineDefinition::presetXyzC(),
+                                        tr.samples.back().axes, {0.0, {0,0,0}});
+            Vec3 tipWp = k.worldToWorkpiece().transformPoint(k.toolTip);
+            CHECK_NEAR((tipWp - Vec3{20.0, 0.0, 0.0}).length(), 0.0, 1e-5);
+        }
+        for (auto& p : ps) p.hasAxisHint = false;
+        auto trNoHint = buildTrajectoryFromPoses(MachineDefinition::presetXyzC(), ps, o);
+        CHECK(trNoHint.ok);
+        CHECK_NEAR(trNoHint.samples.back().axes.c, 0.0, 1e-9);
+        {
+            auto k = evaluateKinematics(MachineDefinition::presetXyzC(),
+                                        trNoHint.samples.back().axes, {0.0, {0,0,0}});
+            Vec3 tipWp = k.worldToWorkpiece().transformPoint(k.toolTip);
+            CHECK_NEAR((tipWp - Vec3{20.0, 0.0, 0.0}).length(), 0.0, 1e-5);
+        }
+        std::vector<ToolpathPoseSample> bad(2);
+        bad[0].pose = makeToolPose({0,0,0}, {0.2, 0, 0.98});
+        bad[1] = bad[0];
+        auto trBad = buildTrajectoryFromPoses(MachineDefinition::presetXyzC(), bad, o);
+        CHECK(!trBad.ok);
+        auto trEmpty = buildTrajectoryFromPoses(MachineDefinition::presetXyzAC(), {}, o);
+        CHECK(!trEmpty.ok && !trEmpty.error.empty());
+    }
     return camx::test::reportAndExit();
 }
