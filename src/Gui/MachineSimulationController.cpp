@@ -2,6 +2,7 @@
 
 #include "Gui/GraphicsViewport.h"
 
+#include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Machine/machine_nc.h"
 
 #include <QByteArray>
@@ -367,7 +368,7 @@ void MachineSimulationController::startNc(const QUrl& ncUrl, double toolLength,
         reportError(QStringLiteral("请选择 NC 程序文件"));
         return;
     }
-    startTrajectory(false, path, toolLength, toolDiameter,
+    startTrajectory(0, path, toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
@@ -382,11 +383,28 @@ void MachineSimulationController::startDemoPoses(double toolLength, double toolD
         reportError(QStringLiteral("正在处理中，请稍候"));
         return;
     }
-    startTrajectory(true, QString(), toolLength, toolDiameter,
+    startTrajectory(1, QString(), toolLength, toolDiameter,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
-void MachineSimulationController::startTrajectory(bool demoPoses, const QString& ncPath,
+void MachineSimulationController::startThreeAxisDemoPoses(double toolLength,
+                                                          double toolDiameter,
+                                                          double offsetX, double offsetY,
+                                                          double offsetZ)
+{
+    if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
+        reportError(QStringLiteral("请先加载机床"));
+        return;
+    }
+    if (m_busy) {
+        reportError(QStringLiteral("正在处理中，请稍候"));
+        return;
+    }
+    startTrajectory(2, QString(), toolLength, toolDiameter,
+                    camx::sim::Vec3{offsetX, offsetY, offsetZ});
+}
+
+void MachineSimulationController::startTrajectory(int demoSource, const QString& ncPath,
                                                   double toolLength, double toolDiameter,
                                                   const camx::sim::Vec3& offset)
 {
@@ -404,7 +422,7 @@ void MachineSimulationController::startTrajectory(bool demoPoses, const QString&
         reportError(QStringLiteral("刀具参数非法：需满足刀长 L>0、直径 D>0、偏置为有限数"));
         return;
     }
-    if (!demoPoses && ncPath.isEmpty()) {
+    if (demoSource == 0 && ncPath.isEmpty()) {
         reportError(QStringLiteral("请选择 NC 程序文件"));
         return;
     }
@@ -417,15 +435,17 @@ void MachineSimulationController::startTrajectory(bool demoPoses, const QString&
     setBusy(true);
     clearTrajectory();
     if (m_viewport) m_viewport->simulationClear();
-    setStatus(demoPoses
+    setStatus(demoSource == 1
                   ? QStringLiteral("正在准备内置五轴刀路示例…")
-                  : QStringLiteral("正在解析 NC 并构建轨迹：%1 …")
-                        .arg(QFileInfo(ncPath).fileName()));
+                  : (demoSource == 2
+                         ? QStringLiteral("正在准备内置三轴综合刀路示例…")
+                         : QStringLiteral("正在解析 NC 并构建轨迹：%1 …")
+                               .arg(QFileInfo(ncPath).fileName())));
 
     std::shared_ptr<const camx::sim::MachineDefinition> def(
         m_import, &m_import->definition);
 
-    m_thread = std::thread([this, gen, demoPoses, ncPath, def, toolLength, toolDiameter,
+    m_thread = std::thread([this, gen, demoSource, ncPath, def, toolLength, toolDiameter,
                             offset]() {
         camx::sim::MachineTrajectory traj;
         try {
@@ -433,10 +453,27 @@ void MachineSimulationController::startTrajectory(bool demoPoses, const QString&
             opts.toolLength = toolLength;
             opts.workpieceOffset = offset;
             opts.checkLimits = true;
-            if (demoPoses) {
+            if (demoSource == 1) {
                 if (!m_cancel.load()) {
                     traj = camx::sim::buildTrajectoryFromPoses(
                         *def, camx::sim::makeDemoToolpathPoses(60), opts);
+                }
+            } else if (demoSource == 2) {
+                if (!m_cancel.load()) {
+                    const camx::sim::ThreeAxisCombinedDemo demo =
+                        camx::sim::buildThreeAxisCombinedDemo(1.0);
+                    std::vector<camx::sim::ToolpathPoseSample> poses;
+                    const camx::sim::DemoOperation* ops[] = {
+                        &demo.circleOp,     &demo.squareOp,   &demo.triangleOp,
+                        &demo.flatLineOp,   &demo.ballLineOp, &demo.ballHoleOp};
+                    for (const camx::sim::DemoOperation* op : ops) {
+                        for (const camx::sim::ToolPose& p : op->poses) {
+                            camx::sim::ToolpathPoseSample sample;
+                            sample.pose = p;
+                            poses.push_back(sample);
+                        }
+                    }
+                    traj = camx::sim::buildTrajectoryFromPoses(*def, poses, opts);
                 }
             } else {
                 QFile file(ncPath);

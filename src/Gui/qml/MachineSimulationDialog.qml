@@ -115,8 +115,10 @@ Window {
         var oz = parseFloat(offsetZField.text)
         if (sourceMode === 0)
             ownerWindow.startMachineNc(ncUrl.toString(), l, d, ox, oy, oz)
-        else
+        else if (sourceMode === 1)
             ownerWindow.startMachineDemo(l, d, ox, oy, oz)
+        else
+            ownerWindow.startMachineThreeAxisDemo(l, d, ox, oy, oz)
         close()
     }
 
@@ -295,6 +297,14 @@ Window {
                 font.family: Theme.fontFamily
                 onClicked: dlg.sourceMode = 1
             }
+            RadioButton {
+                id: demo3AxisRadio
+                text: "内置三轴综合刀路示例"
+                checked: dlg.sourceMode === 2
+                font.pixelSize: 12
+                font.family: Theme.fontFamily
+                onClicked: dlg.sourceMode = 2
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -329,8 +339,10 @@ Window {
         }
         Text {
             Layout.fillWidth: true
-            visible: dlg.sourceMode === 1
-            text: "使用内置五轴联动位姿流驱动机床运动，无需 NC 文件。"
+            visible: dlg.sourceMode !== 0
+            text: dlg.sourceMode === 2
+                  ? "复用既有三轴综合测试刀路（圆/方/三角/直线/下刀），刀尖按工件坐标系驱动机床。"
+                  : "使用内置五轴联动位姿流驱动机床运动，无需 NC 文件。"
             color: dlg.mutedColor
             font.pixelSize: 11
             font.family: Theme.fontFamily

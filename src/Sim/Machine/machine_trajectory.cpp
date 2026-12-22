@@ -90,9 +90,9 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
                                std::to_string(program.unsupported));
     }
 
-    AxisValues rotaryModal = axes;   // RTCP 转轴模态
-    Vec3 tipModalWp{0, 0, 0};        // RTCP 工件坐标刀尖模态
-    bool inRtcp = false;
+    AxisValues rotaryModal = axes;   // 工件坐标模式转轴模态
+    Vec3 tipModalWp{0, 0, 0};        // 工件坐标刀尖模态
+    bool inWorkpieceMode = false;
 
     for (std::size_t bi = 0; bi < program.blocks.size(); ++bi) {
         const MachineNcBlock& block = program.blocks[bi];
@@ -105,11 +105,9 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
             return result;
         }
 
-        const bool rtcpMode = block.rtcp && !block.machineCoords;
-        if (!rtcpMode) {
-            // 轴坐标模式(含 G53)。G53 不改变 inRtcp/tipModalWp 模态。
-            if (!block.machineCoords && inRtcp) inRtcp = false;
-
+        if (block.machineCoords) {
+            // G53:直接按机床轴坐标执行,不改变工件坐标模态(G53 之后的非 G53 块
+            // 仍回到原工件坐标模态)。
             AxisValues next = axes;
             for (int i = 0; i < 6; ++i) {
                 if (!block.hasWord[i]) continue;
@@ -194,13 +192,15 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
             continue;
         }
 
-        // RTCP 模式。
-        if (!inRtcp) {
+        // 工件坐标模式:非 G53 块的 X/Y/Z 为工件坐标刀尖(G54/装夹系由
+        // workpieceOffset 决定),A/B/C 为转轴指令角度;与材料去除仿真保持同一
+        // 刀尖路径。首次进入时用当前轴位姿 FK 得到工件坐标刀尖初值。
+        if (!inWorkpieceMode) {
             const KinematicsState ks = evaluateKinematics(
                 def, axes, KinematicsOptions{opts.toolLength, opts.workpieceOffset});
             tipModalWp = ks.worldToWorkpiece().transformPoint(ks.toolTip);
             rotaryModal = axes;
-            inRtcp = true;
+            inWorkpieceMode = true;
         }
 
         const Vec3 startTip = tipModalWp;
@@ -258,10 +258,10 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
             solveOpts.workpieceOffset = opts.workpieceOffset;
             solveOpts.previous = axes;
             solveOpts.checkLimits = opts.checkLimits;
-            const SolveResult sr = solveRtcpBlock(def, interpRot, interpTip, solveOpts);
+            const SolveResult sr = solveLinearForTip(def, interpRot, interpTip, solveOpts);
             if (!sr.ok) {
                 result.ok = false;
-                result.error = prefix + "RTCP 求解失败: " + sr.error;
+                result.error = prefix + "刀位求解失败: " + sr.error;
                 return result;
             }
             for (const std::string& w : sr.warnings) addWarning(result, prefix + w);

@@ -120,6 +120,10 @@ ApplicationWindow {
         machineMode = true
         machineSim.startDemoPoses(toolLength, toolDiameter, ox, oy, oz)
     }
+    function startMachineThreeAxisDemo(toolLength, toolDiameter, ox, oy, oz) {
+        machineMode = true
+        machineSim.startThreeAxisDemoPoses(toolLength, toolDiameter, ox, oy, oz)
+    }
     function setMachineShowEnclosure(on) { machineSim.showEnclosure = on }
     function setMachineShowTool(on) { machineSim.showTool = on }
     function scrubSeek(step) {

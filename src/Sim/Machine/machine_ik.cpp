@@ -357,16 +357,12 @@ void appendAxisLimitWarnings(const MachineDefinition& def, const AxisValues& axe
     }
 }
 
-SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& commandedRotary,
-                           const Vec3& targetTipWp, const SolveOptions& opts) {
+SolveResult solveLinearForTip(const MachineDefinition& def, const AxisValues& commandedRotary,
+                              const Vec3& targetTipWp, const SolveOptions& opts) {
     SolveResult result;
     const MachineTopology topology = classifyTopology(def);
     if (topology == MachineTopology::Unsupported) {
         result.error = "不支持的机床拓扑";
-        return result;
-    }
-    if (topology != MachineTopology::XyzAC && topology != MachineTopology::XyzBC) {
-        result.error = "拓扑不支持 RTCP: " + toString(topology);
         return result;
     }
     if (!isFiniteVec(targetTipWp)) {
@@ -374,13 +370,11 @@ SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& comma
         return result;
     }
 
+    // 只取机床实际配置的旋转轴指令值(未配置的轴字段保持 0)。
     AxisValues axes;
-    if (topology == MachineTopology::XyzAC) {
-        axes.a = commandedRotary.a;
-        axes.c = commandedRotary.c;
-    } else {
-        axes.b = commandedRotary.b;
-        axes.c = commandedRotary.c;
+    const AxisRegister rotaryRegs[3] = {AxisRegister::A, AxisRegister::B, AxisRegister::C};
+    for (AxisRegister r : rotaryRegs) {
+        if (def.findByRegister(r) >= 0) axes[r] = commandedRotary[r];
     }
     if (!allFinite(axes)) {
         result.error = "逆解失败：目标位姿不可达";
@@ -408,6 +402,21 @@ SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& comma
     result.axes = axes;
     result.ok = true;
     return result;
+}
+
+SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& commandedRotary,
+                           const Vec3& targetTipWp, const SolveOptions& opts) {
+    SolveResult result;
+    const MachineTopology topology = classifyTopology(def);
+    if (topology == MachineTopology::Unsupported) {
+        result.error = "不支持的机床拓扑";
+        return result;
+    }
+    if (topology != MachineTopology::XyzAC && topology != MachineTopology::XyzBC) {
+        result.error = "拓扑不支持 RTCP: " + toString(topology);
+        return result;
+    }
+    return solveLinearForTip(def, commandedRotary, targetTipWp, opts);
 }
 
 SolveResult solveWorkpiecePose(const MachineDefinition& def, const WorkpiecePose& pose,

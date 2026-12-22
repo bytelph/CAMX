@@ -11,7 +11,7 @@ int main() {
     // 三轴：样本数确定性 + 端点
     {
         auto nc = parseMachineNcText("G90 G21\nG0 X0 Y0 Z10\nG1 X10 Y0 Z10\nG1 X10 Y10 Z10\n");
-        MachineTrajectoryOptions o; o.maxLinearStepMm = 5.0;
+        MachineTrajectoryOptions o; o.maxLinearStepMm = 5.0; o.toolLength = 100.0;
         auto tr = buildTrajectoryFromNc(MachineDefinition::presetXyz(), nc, o);
         CHECK(tr.ok);
         CHECK(tr.topology == MachineTopology::Xyz);
@@ -29,14 +29,17 @@ int main() {
             CHECK_NEAR(tr.samples[6].segmentProgress, 1.0, 1e-12);
         }
     }
-    // XYZ-C：轴坐标模式直接映射 C；倾斜不支持由 IK 路径覆盖
+    // XYZ-C：X/Y/Z 为工件坐标刀尖，C 为转轴指令；先解 C 再解线性轴
     {
         auto nc = parseMachineNcText("G90 G1 X10 Y0 Z0 C90\n");
-        MachineTrajectoryOptions o;
-        auto tr = buildTrajectoryFromNc(MachineDefinition::presetXyzC(), nc, o);
+        MachineTrajectoryOptions o; o.toolLength = 100.0;
+        const MachineDefinition def = MachineDefinition::presetXyzC();
+        auto tr = buildTrajectoryFromNc(def, nc, o);
         CHECK(tr.ok);
-        CHECK_NEAR(tr.samples.back().axes.x, 10.0, 1e-9);
         CHECK_NEAR(tr.samples.back().axes.c, 90.0, 1e-9);
+        auto k = evaluateKinematics(def, tr.samples.back().axes, {100.0, {0,0,0}});
+        Vec3 tipWp = k.worldToWorkpiece().transformPoint(k.toolTip);
+        CHECK_NEAR((tipWp - Vec3{10.0, 0.0, 0.0}).length(), 0.0, 1e-5);
     }
     // XYZ-AC RTCP 五轴联动：首块 G43.4 A/C 不跳刀；刀尖在工件坐标沿直线
     {
@@ -108,14 +111,16 @@ int main() {
             Vec3 tipWp = k.worldToWorkpiece().transformPoint(k.toolTip);
             CHECK_NEAR((tipWp - Vec3{10,0,0}).length(), 0.0, 1e-5);
         }
-        // G49 后轴坐标块直接到达 X20,Y0,Z0,A30,C45
+        // G49 后仍按工件坐标解释：刀尖在工件坐标到达 (20,0,0)，A/C 为指令转轴
         const MachineTrajectorySample* endAxis = nullptr;
         for (const auto& s : tr.samples)
             if (s.sourceBlock == 3 && s.segmentProgress >= 1.0 - 1e-12) endAxis = &s;
         CHECK(endAxis != nullptr);
         if (endAxis) {
-            CHECK_NEAR(endAxis->axes.x, 20.0, 1e-9); CHECK_NEAR(endAxis->axes.a, 30.0, 1e-9);
-            CHECK_NEAR(endAxis->axes.c, 45.0, 1e-9);
+            CHECK_NEAR(endAxis->axes.a, 30.0, 1e-9); CHECK_NEAR(endAxis->axes.c, 45.0, 1e-9);
+            auto k = evaluateKinematics(def, endAxis->axes, ko);
+            Vec3 tipWp = k.worldToWorkpiece().transformPoint(k.toolTip);
+            CHECK_NEAR((tipWp - Vec3{20.0, 0.0, 0.0}).length(), 0.0, 1e-5);
         }
         // G53 块到达机床轴坐标 X100,Z50
         const MachineTrajectorySample* endG53 = nullptr;
@@ -129,7 +134,7 @@ int main() {
     // 圆弧 G17
     {
         auto nc = parseMachineNcText("G90 G21\nG1 X10 Y0 Z0\nG3 X0 Y10 Z0 I-10 J0\n");
-        MachineTrajectoryOptions o; o.maxLinearStepMm = 2.0;
+        MachineTrajectoryOptions o; o.maxLinearStepMm = 2.0; o.toolLength = 100.0;
         auto tr = buildTrajectoryFromNc(MachineDefinition::presetXyz(), nc, o);
         CHECK(tr.ok);
         const auto& last = tr.samples.back();
@@ -149,7 +154,7 @@ int main() {
             CHECK(nc.blocks[1].hasI && !nc.blocks[1].hasJ);
             CHECK_NEAR(nc.blocks[1].j, 0.0, 1e-12);
         }
-        MachineTrajectoryOptions o; o.maxLinearStepMm = 2.0;
+        MachineTrajectoryOptions o; o.maxLinearStepMm = 2.0; o.toolLength = 100.0;
         auto tr = buildTrajectoryFromNc(MachineDefinition::presetXyz(), nc, o);
         CHECK(tr.ok);
         const auto& last = tr.samples.back();

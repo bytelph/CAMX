@@ -36,6 +36,10 @@ struct SolveResult {
 
 SolveResult solveRtcpBlock(const MachineDefinition& def, const AxisValues& commandedRotary,
                            const Vec3& targetTipWp, const SolveOptions& opts);
+// 已知旋转轴指令(模态轴值) + 工件坐标目标刀尖,解线性轴;支持全部铣削拓扑
+// (Xyz/XyzC/XyzAC/XyzBC),用于普通 G 代码的工件坐标解释(不要求 G43.4)。
+SolveResult solveLinearForTip(const MachineDefinition& def, const AxisValues& commandedRotary,
+                              const Vec3& targetTipWp, const SolveOptions& opts);
 SolveResult solveWorkpiecePose(const MachineDefinition& def, const WorkpiecePose& pose,
                                const SolveOptions& opts);
 

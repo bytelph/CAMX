@@ -76,6 +76,9 @@ public:
                              double offsetX, double offsetY, double offsetZ);
     Q_INVOKABLE void startDemoPoses(double toolLength, double toolDiameter,
                                     double offsetX, double offsetY, double offsetZ);
+    // 内置三轴综合刀路示例（复用既有三轴综合测试的圆/方/三角/直线/下刀刀路）。
+    Q_INVOKABLE void startThreeAxisDemoPoses(double toolLength, double toolDiameter,
+                                             double offsetX, double offsetY, double offsetZ);
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayback();
@@ -104,7 +107,7 @@ private:
     void applyEnclosureVisibility();
     void applyAxes(const camx::sim::AxisValues& axes);
     void applySample(int index);
-    void startTrajectory(bool demoPoses, const QString& ncPath, double toolLength,
+    void startTrajectory(int demoSource, const QString& ncPath, double toolLength,
                          double toolDiameter, const camx::sim::Vec3& offset);
     void onMachineImported(std::uint64_t generation, camx::sim::QmchImportResult result);
     void onTrajectoryFinished(std::uint64_t generation, camx::sim::MachineTrajectory trajectory,
