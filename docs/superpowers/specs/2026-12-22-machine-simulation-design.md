@@ -543,9 +543,11 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
   或 `Door` 的部件及其所有后代子树置为不可见，其余部件可见。（DMU80P 的
   `Enclosure` 及三个门部件由 6.2 规则归类，可隐藏；Hermle42 的 `.qmch` 未引用
   外壳/门模型，暂无此类部件。）
-- 刀具：独立 `AIS_Shape` 表示当前刀具（简化圆柱网格，在主轴基准系内生成：
-  圆柱沿 Z 从 `z=-L` 到 `z=0`，半径 `D/2`，刀尖在 `(0,0,-L)`），每帧直接由
-  `KinematicsState.toolFrame` 变换；开关同现有 `showTool`。
+- 刀具：独立显示对象表示当前刀具（切削部分 + 非切削刀杆 + 刀柄，由
+  `Sim/Tool/tool_display_mesh` 生成；主轴基准系内刀尖在 `(0,0,-L)`，刀杆/刀柄
+  沿 +Z 延伸），每帧直接由 `KinematicsState.toolFrame` 变换；开关同现有
+  `showTool`。普通仿真的刀具显示同样使用该完整刀具网格；**刀杆与刀柄仅用于
+  显示，不参与扫掠体/材料去除**（扫掠体仍只用切削部分 profile/网格）。
 
 **控制器（`MachineSimulationController`，QObject，QML 注册 `CAMX.Simulation`）**
 

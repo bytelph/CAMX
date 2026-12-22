@@ -5,6 +5,7 @@
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Machine/machine_nc.h"
 #include "Sim/Stock/stl_reader.h"
+#include "Sim/Tool/tool_display_mesh.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -62,14 +63,15 @@ QString localPathFromUrl(const QUrl& url)
     return {};
 }
 
-// 主轴基准系简化刀具圆柱:Z 轴,z ∈ [-length, 0],半径 diameter/2,两端封口。
+// 刀尖在原点、刀轴 +Z 的切削圆柱(z ∈ [0, length],半径 diameter/2,两端封口)。
+// 之后由 buildToolDisplayMesh 追加刀杆/刀柄,再整体平移到主轴基准系(刀尖 z=-toolLength)。
 camx::sim::TriMesh makeToolCylinderMesh(double diameter, double length, int seg = 24)
 {
     using namespace camx::sim;
     const int n = std::max(3, seg);
     const double radius = diameter * 0.5;
-    const double zBottom = -length;
-    const double zTop = 0.0;
+    const double zBottom = 0.0;
+    const double zTop = length;
 
     TriMesh mesh;
     mesh.vertices.reserve(static_cast<std::size_t>(2 * n + 2));
@@ -693,7 +695,13 @@ void MachineSimulationController::onTrajectoryFinished(
     emit scrubEnabledChanged();
 
     if (m_viewport) {
-        const camx::sim::TriMesh mesh = makeToolCylinderMesh(toolDiameter, toolLength, 24);
+        const double cuttingLen =
+            std::min(toolLength, std::max(2.0 * toolDiameter, 8.0));
+        const camx::sim::TriMesh cutting =
+            makeToolCylinderMesh(toolDiameter, cuttingLen, 24);
+        camx::sim::TriMesh mesh = camx::sim::buildToolDisplayMesh(
+            cutting, std::max(0.0, toolLength - cuttingLen), 35.0);
+        for (camx::sim::Vec3& v : mesh.vertices) v.z -= toolLength;
         m_viewport->machineSetToolMesh(mesh);
         m_viewport->machineSetToolVisible(m_showTool);
         if (m_pendingStock) {

@@ -21,6 +21,7 @@
 #include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Sweep/gl_wgl.h"
 #include "Sim/Sweep/swept_volume_builder.h"
+#include "Sim/Tool/tool_display_mesh.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "Sim/ZMap/zmap_sweep.h"
@@ -1707,7 +1708,8 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
 
         const ToolProfile profile = makeBallEndProfile(6.0, 20.0);
         const ToolMesh tool = revolveProfileWithTolerance(profile, 0.005);
-        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+        const auto toolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(tool.mesh));
         const std::vector<ToolPose> poses = makeSPoses(kSegments);
         // 5 轴：按刀半径与弦高自适应，姿态变化细、长直线粗。
         const InterpolationConfig sInterp = adaptiveInterpolationForTool(
@@ -1914,7 +1916,8 @@ void SimulationController::runWorkerTriDexelDemo(std::uint64_t generation,
         toolPtrs.reserve(cfg.ops.size());
         for (const DemoOperation& op : cfg.ops) {
             tools.push_back(revolveProfileWithTolerance(op.profile, 0.005));
-            toolPtrs.push_back(std::make_shared<const TriMesh>(tools.back().mesh));
+            toolPtrs.push_back(
+                std::make_shared<const TriMesh>(buildToolDisplayMesh(tools.back().mesh)));
         }
 
         if (!finalOnly) {
@@ -2079,8 +2082,10 @@ void SimulationController::runWorker3Axis(std::uint64_t generation, double dexel
 
         const ToolMesh flatTool = revolveProfileWithTolerance(demo.flatOp.profile, 0.005);
         const ToolMesh ballTool = revolveProfileWithTolerance(demo.ballOp.profile, 0.005);
-        const auto flatToolPtr = std::make_shared<const TriMesh>(flatTool.mesh);
-        const auto ballToolPtr = std::make_shared<const TriMesh>(ballTool.mesh);
+        const auto flatToolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(flatTool.mesh));
+        const auto ballToolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(ballTool.mesh));
 
         // 两把刀的扫掠包络合并为一个网格,并记录每个三角形的出现步序(平底刀 1..10,
         // 球头刀 11..20),供动画/回放按帧截取前段。
@@ -2300,7 +2305,8 @@ void SimulationController::runWorkerBallHole(std::uint64_t generation, double de
 
         const ToolMesh tool =
             revolveProfileWithTolerance(demo.op.profile, 0.005);
-        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+        const auto toolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(tool.mesh));
 
         // 连续扫掠体:螺旋轨迹用高斯映射连续包络,避免离散位姿残留。
         TriMesh sweptMesh;
@@ -2471,7 +2477,8 @@ void SimulationController::runWorkerFlatCircle(std::uint64_t generation, double 
             buildStockTileMeshes(makeBoxStockMesh(stockAabb), stockAabb, kChunkSize);
 
         const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
-        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+        const auto toolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(tool.mesh));
 
         // 连续扫掠体：两层整圆分别生成连续包络再合并（层间竖直下刀体积已被第二层圆柱覆盖）。
         TriMesh sweptMesh;
@@ -2650,7 +2657,8 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
             buildStockTileMeshes(makeBoxStockMesh(stockAabb), stockAabb, kChunkSize);
 
         const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
-        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+        const auto toolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(tool.mesh));
 
         // 分边构建连续扫掠包络:90° 转角不参与单条边的包络,避免整条路径回退离散。
         TriMesh sweptMesh;
@@ -2835,7 +2843,8 @@ void SimulationController::runWorkerTriangleRing(std::uint64_t generation, doubl
             buildStockTileMeshes(makeBoxStockMesh(stockAabb), stockAabb, kChunkSize);
 
         const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
-        const auto toolPtr = std::make_shared<const TriMesh>(tool.mesh);
+        const auto toolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(tool.mesh));
 
         // 分边构建连续扫掠包络:60° 转角不参与单条边的包络,避免整条路径回退离散。
         TriMesh sweptMesh;
@@ -3031,8 +3040,10 @@ void SimulationController::runWorkerCombined(std::uint64_t generation, double de
             revolveProfileWithTolerance(demo.circleOp.profile, 0.005);
         const ToolMesh ballTool =
             revolveProfileWithTolerance(demo.ballLineOp.profile, 0.005);
-        const auto flatToolPtr = std::make_shared<const TriMesh>(flatTool.mesh);
-        const auto ballToolPtr = std::make_shared<const TriMesh>(ballTool.mesh);
+        const auto flatToolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(flatTool.mesh));
+        const auto ballToolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(ballTool.mesh));
         std::vector<std::shared_ptr<const TriMesh>> toolPtrs;
         toolPtrs.reserve(ops.size());
         for (const DemoOperation& op : ops) {
@@ -3359,7 +3370,8 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
             return !m_cancel.load();
         };
         cb.onToolMesh = [&pendingToolMesh, &currentToolMesh](const TriMesh& mesh) {
-            auto ptr = std::make_shared<const TriMesh>(mesh);
+            auto ptr =
+                std::make_shared<const TriMesh>(buildToolDisplayMesh(mesh));
             pendingToolMesh = ptr;
             currentToolMesh = ptr;
         };

@@ -50,6 +50,8 @@ add_library(camx_sim STATIC
     Tool/tool_factory.cpp
     Tool/tool_mesh.h
     Tool/tool_mesh.cpp
+    Tool/tool_display_mesh.h
+    Tool/tool_display_mesh.cpp
     Tool/analytic_surface.h
     Tool/analytic_surface.cpp
     Sweep/dexel_projection.h

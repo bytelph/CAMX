@@ -666,10 +666,8 @@ private:
         }
         m_simTool = Mayo::createDisplayObject(shape);
         if (!m_simTool.IsNull()) {
-            if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(m_simTool)) {
-                ais->SetColor(Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB));
-                ais->SetDisplayMode(AIS_Shaded);
-            }
+            configureMachineObject(m_simTool,
+                                   Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
             if (m_simToolVisible)
                 m_scene->addObject(m_simTool);
         }

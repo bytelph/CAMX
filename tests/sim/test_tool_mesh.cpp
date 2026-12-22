@@ -4,6 +4,7 @@
 #include "Sim/Common/geometry_tolerance.h"
 #include "Sim/Tool/revolved_profile.h"
 #include "Sim/Tool/tool_factory.h"
+#include "Sim/Tool/tool_display_mesh.h"
 #include "Sim/Tool/tool_mesh.h"
 #include "test_runner.h"
 
@@ -72,6 +73,33 @@ int main() {
         std::uint32_t mx = 0;
         for (auto s : m.vertexSegmentId) { CHECK(s <= 3); mx = s > mx ? s : mx; }
         CHECK(mx == 3);
+    }
+
+    // ---- 刀具显示网格：切削部分 + 非切削刀杆 + 刀柄 ----
+    {
+        const ToolProfile p = makeCornerRadiusProfile(6.0, 1.0, 20.0);
+        const ToolMesh cutting = revolveProfileWithTolerance(p, 0.01);
+        const TriMesh display = buildToolDisplayMesh(cutting.mesh);
+        // 原切削部分三角形原样保留
+        CHECK(display.triangles.size() > cutting.mesh.triangles.size());
+        CHECK(display.vertices.size() > cutting.mesh.vertices.size());
+        bool cuttingPreserved = true;
+        for (std::size_t i = 0; i < cutting.mesh.triangles.size(); ++i) {
+            if (display.triangles[i] != cutting.mesh.triangles[i]) { cuttingPreserved = false; break; }
+        }
+        CHECK(cuttingPreserved);
+        // 刀杆/刀柄向上延伸且刀柄半径大于切削半径
+        const Aabb b = display.boundingBox();
+        CHECK(b.max.z > cutting.bounds.max.z + 30.0);
+        CHECK_NEAR(b.min.z, cutting.bounds.min.z, 1e-9);
+        double maxR = 0.0;
+        for (const Vec3& v : display.vertices) maxR = std::max(maxR, std::hypot(v.x, v.y));
+        CHECK(maxR > 3.0 * 2.0); // 刀柄半径 > 2 * 切削半径（3mm）
+        CHECK(noDegenerate(display, 1e-9));
+        // 显式 0 刀杆、指定刀柄长度/半径
+        const TriMesh noShank = buildToolDisplayMesh(cutting.mesh, 0.0, 10.0, 2.0, 5.0);
+        const Aabb b2 = noShank.boundingBox();
+        CHECK_NEAR(b2.max.z, cutting.bounds.max.z + 10.0, 1e-9);
     }
 
     return camx::test::reportAndExit();
