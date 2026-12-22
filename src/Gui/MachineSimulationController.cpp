@@ -237,13 +237,12 @@ constexpr double kHolderLength = 60.0; // 刀柄长度(mm)
 constexpr double kHolderRadius = 22.5; // 刀柄直径 45mm
 constexpr double kShankLength = 50.0;  // 刀杆长度(mm，与切削部分同径)
 
-// 机床仿真显示的切削部分长度：约 2 倍刀径，限制在 [max(4, D/2), max(4, 0.4*L)]
-// （下界不小于刀具半径，保证球头刀半球完整；L 过小时保证 clamp 区间有效）。
-double machineCuttingLength(double toolDiameter, double toolLength)
+// 刀具切削部分长度：直接使用输入 L（与普通 NC 实测案例一致的刀具有效切削长度）；
+// 若圆角半径大于 L（球头刀半径），至少取半径以保证半球完整。
+double machineCuttingLength(double toolDiameter, double toolLength, double cornerRadius)
 {
-    const double lo = std::max(4.0, 0.5 * toolDiameter);
-    const double hi = std::max(lo, 0.4 * toolLength);
-    return std::clamp(2.0 * toolDiameter, lo, hi);
+    (void)toolDiameter;
+    return std::max({0.1, toolLength, cornerRadius});
 }
 
 struct MachinePaint {
@@ -769,13 +768,13 @@ void MachineSimulationController::startNc(const QUrl& ncUrl, double toolLength,
                                           double toolDiameter, double offsetX, double offsetY,
                                           double offsetZ)
 {
-    startNcWithBlank(ncUrl, QUrl(), toolLength, toolDiameter, offsetX, offsetY, offsetZ);
+    startNcWithBlank(ncUrl, QUrl(), toolLength, toolDiameter, 0.0, offsetX, offsetY, offsetZ);
 }
 
 void MachineSimulationController::startNcWithBlank(const QUrl& ncUrl, const QUrl& blankUrl,
                                                    double toolLength, double toolDiameter,
-                                                   double offsetX, double offsetY,
-                                                   double offsetZ)
+                                                   double toolCornerRadius, double offsetX,
+                                                   double offsetY, double offsetZ)
 {
     if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
         reportError(QStringLiteral("请先加载机床"));
@@ -791,7 +790,7 @@ void MachineSimulationController::startNcWithBlank(const QUrl& ncUrl, const QUrl
         return;
     }
     const QString blankPath = localPathFromUrl(blankUrl);
-    startTrajectory(-1, path, blankPath, toolLength, toolDiameter,
+    startTrajectory(-1, path, blankPath, toolLength, toolDiameter, toolCornerRadius,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
@@ -825,13 +824,14 @@ void MachineSimulationController::startBuiltinDemo(int kind, double toolLength,
         reportError(QStringLiteral("未知的内置示例"));
         return;
     }
-    startTrajectory(kind, QString(), QString(), toolLength, toolDiameter,
+    startTrajectory(kind, QString(), QString(), toolLength, toolDiameter, 0.0,
                     camx::sim::Vec3{offsetX, offsetY, offsetZ});
 }
 
 void MachineSimulationController::startTrajectory(int demoSource, const QString& ncPath,
                                                   const QString& blankPath,
                                                   double toolLength, double toolDiameter,
+                                                  double toolCornerRadius,
                                                   const camx::sim::Vec3& offset)
 {
     if (!m_import || !m_import->ok || m_import->definition.components.empty()) {
@@ -843,9 +843,12 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         return;
     }
     if (!(toolLength > 0.0) || !std::isfinite(toolLength) || !(toolDiameter > 0.0) ||
-        !std::isfinite(toolDiameter) || !std::isfinite(offset.x) ||
+        !std::isfinite(toolDiameter) || !std::isfinite(toolCornerRadius) ||
+        toolCornerRadius < 0.0 ||
+        toolCornerRadius > toolDiameter * 0.5 + 1e-6 || !std::isfinite(offset.x) ||
         !std::isfinite(offset.y) || !std::isfinite(offset.z)) {
-        reportError(QStringLiteral("刀具参数非法：需满足刀长 L>0、直径 D>0、偏置为有限数"));
+        reportError(QStringLiteral(
+            "刀具参数非法：需满足 L>0、D>0、0≤R≤D/2，且偏置为有限数"));
         return;
     }
     if (demoSource < 0 && ncPath.isEmpty()) {
@@ -854,7 +857,7 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
     }
 
     // 主轴到刀尖总长 = 刀柄(60) + 刀杆(50) + 切削部分长度。
-    const double cuttingLen = machineCuttingLength(toolDiameter, toolLength);
+    const double cuttingLen = machineCuttingLength(toolDiameter, toolLength, toolCornerRadius);
     const double effectiveToolLength = kHolderLength + kShankLength + cuttingLen;
 
     // 毛坯:内置示例使用与既有案例一致的毛坯盒;NC 模式可选加载毛坯 STL。
@@ -905,7 +908,7 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         m_import, &m_import->definition);
 
     m_thread = std::thread([this, gen, demoSource, ncPath, def, effectiveToolLength,
-                            toolDiameter, offset]() {
+                            toolDiameter, toolCornerRadius, offset]() {
         camx::sim::MachineTrajectory traj;
         auto poseCorner = std::make_shared<std::vector<double>>();
         auto poseStartsOp = std::make_shared<std::vector<bool>>();
@@ -957,11 +960,12 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         auto trajPtr = std::make_shared<camx::sim::MachineTrajectory>(std::move(traj));
         QMetaObject::invokeMethod(
             this,
-            [this, gen, trajPtr, effectiveToolLength, toolDiameter, offset, poseCorner,
-             poseStartsOp]() {
+            [this, gen, trajPtr, effectiveToolLength, toolDiameter, toolCornerRadius,
+             offset, poseCorner, poseStartsOp]() {
                 if (gen != m_generation.load()) return;
                 onTrajectoryFinished(gen, std::move(*trajPtr), effectiveToolLength,
-                                     toolDiameter, offset, poseCorner, poseStartsOp);
+                                     toolDiameter, toolCornerRadius, offset, poseCorner,
+                                     poseStartsOp);
             },
             Qt::QueuedConnection);
     });
@@ -996,7 +1000,7 @@ void MachineSimulationController::refreshToolMesh(double cornerRadius)
 
 void MachineSimulationController::onTrajectoryFinished(
     std::uint64_t generation, camx::sim::MachineTrajectory trajectory, double toolLength,
-    double toolDiameter, const camx::sim::Vec3& offset,
+    double toolDiameter, double toolCornerRadius, const camx::sim::Vec3& offset,
     std::shared_ptr<std::vector<double>> poseCornerRadius,
     std::shared_ptr<std::vector<bool>> poseStartsOp)
 {
@@ -1025,8 +1029,9 @@ void MachineSimulationController::onTrajectoryFinished(
     emit totalStepsChanged();
     emit scrubEnabledChanged();
 
-    // 每个轨迹采样对应的刀具圆角（平底 0 / 球头 D/2）。
-    m_sampleToolCorner.assign(m_samples.size(), 0.0);
+    // 每个轨迹采样对应的刀具圆角（平底 0 / 球头 D/2）；NC 实测案例统一使用输入 R。
+    m_sampleToolCorner.assign(m_samples.size(),
+                              std::clamp(toolCornerRadius, 0.0, toolDiameter * 0.5));
     if (poseCornerRadius && !poseCornerRadius->empty()) {
         const int nPose = static_cast<int>(poseCornerRadius->size());
         for (std::size_t i = 0; i < m_samples.size(); ++i) {
@@ -1088,7 +1093,7 @@ void MachineSimulationController::onTrajectoryFinished(
                 i < m_sampleToolCorner.size() ? m_sampleToolCorner[i] : 0.0;
             camx::sim::MachineCutToolSpec spec;
             spec.diameter = m_toolDiameter;
-            spec.length = std::max(cuttingLen, m_toolDiameter);
+            spec.length = cuttingLen;
             spec.cornerRadius = std::min(corner, m_toolDiameter * 0.5);
             cutSegments.push_back({a, b, spec});
             cutSegmentSamples.push_back(static_cast<int>(i));

@@ -92,7 +92,8 @@ public:
     // NC 模式 + 可选毛坯 STL（工件坐标系显示，随工作台运动）。
     Q_INVOKABLE void startNcWithBlank(const QUrl& ncUrl, const QUrl& blankUrl,
                                       double toolLength, double toolDiameter,
-                                      double offsetX, double offsetY, double offsetZ);
+                                      double toolCornerRadius, double offsetX,
+                                      double offsetY, double offsetZ);
     Q_INVOKABLE void startDemoPoses(double toolLength, double toolDiameter,
                                     double offsetX, double offsetY, double offsetZ);
     // 内置三轴综合刀路示例（复用既有三轴综合测试的圆/方/三角/直线/下刀刀路）。
@@ -137,12 +138,12 @@ private:
     void applyAxes(const camx::sim::AxisValues& axes);
     void applySample(int index);
     void startTrajectory(int demoSource, const QString& ncPath, const QString& blankPath,
-                         double toolLength, double toolDiameter,
+                         double toolLength, double toolDiameter, double toolCornerRadius,
                          const camx::sim::Vec3& offset);
     void onMachineImported(std::uint64_t generation, camx::sim::QmchImportResult result);
     void onTrajectoryFinished(std::uint64_t generation, camx::sim::MachineTrajectory trajectory,
                               double toolLength, double toolDiameter,
-                              const camx::sim::Vec3& offset,
+                              double toolCornerRadius, const camx::sim::Vec3& offset,
                               std::shared_ptr<std::vector<double>> poseCornerRadius,
                               std::shared_ptr<std::vector<bool>> poseStartsOp);
     void onPlaybackTick();

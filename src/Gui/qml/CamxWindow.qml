@@ -127,6 +127,11 @@ ApplicationWindow {
     }
     // 「仿真 → 实测案例 → NC 文件仿真…」：先让用户选择 NC 与毛坯，再启动仿真。
     function openNcSimulationDialog() {
+        // 机床仿真/同框视图下，实测案例统一走机床仿真 NC 流程（NC + 毛坯 + 刀具参数）。
+        if (machineMode) {
+            machineSimulationDialog.openWithSource(0)
+            return
+        }
         ncSimulationDialog.open()
     }
     // —— 「仿真 → 实测案例 → 机床仿真…」：转发给本窗口的 MachineSimulationController ——
@@ -176,10 +181,12 @@ ApplicationWindow {
         machineSim.machineVisible = true
         ensureMachineForView()
     }
-    function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, ox, oy, oz) {
+    function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, toolCornerRadius,
+                            ox, oy, oz) {
         prepareMachineSimulation()
         machineSim.startNcWithBlank(localFileUrl(ncUrl), localFileUrl(blankUrl),
-                                    toolLength, toolDiameter, ox, oy, oz)
+                                    toolLength, toolDiameter, toolCornerRadius,
+                                    ox, oy, oz)
     }
     function startMachineDemo(toolLength, toolDiameter, ox, oy, oz) {
         prepareMachineSimulation()

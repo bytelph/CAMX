@@ -16,9 +16,9 @@ Window {
     visible: false
 
     width: 680
-    height: 660
+    height: 710
     minimumWidth: 620
-    minimumHeight: 600
+    minimumHeight: 640
 
     property var ownerWindow: null
     property var machineList: []
@@ -78,13 +78,28 @@ Window {
         return p === "" ? "" : displayPath(p)
     }
 
+    function toolTypeFor(dText, rText) {
+        var d = parseFloat(dText)
+        var r = parseFloat(rText)
+        if (!isFinite(d) || !isFinite(r) || r < 0 || d <= 0) return "参数无效"
+        if (r <= 1e-9) return "平底刀"
+        if (r >= d * 0.5 - 1e-9) return "球头刀"
+        return "圆角刀"
+    }
+
+    function toolTypeText() {
+        return toolTypeFor(diameterField.text, cornerField.text)
+    }
+
     function paramValid() {
         var l = parseFloat(lengthField.text)
         var d = parseFloat(diameterField.text)
+        var r = parseFloat(cornerField.text)
         var ox = parseFloat(offsetXField.text)
         var oy = parseFloat(offsetYField.text)
         var oz = parseFloat(offsetZField.text)
         return isFinite(l) && l > 0 && isFinite(d) && d > 0
+               && isFinite(r) && r >= 0 && r <= d * 0.5 + 1e-6
                && isFinite(ox) && isFinite(oy) && isFinite(oz)
     }
 
@@ -96,7 +111,7 @@ Window {
         if (!machineLoaded() || !paramValid())
             return false
         if (sourceMode === 0)
-            return ncUrl.toString() !== ""
+            return ncUrl.toString() !== "" && blankUrl.toString() !== ""
         return true
     }
 
@@ -111,16 +126,23 @@ Window {
             return
         var l = parseFloat(lengthField.text)
         var d = parseFloat(diameterField.text)
+        var r = parseFloat(cornerField.text)
         var ox = parseFloat(offsetXField.text)
         var oy = parseFloat(offsetYField.text)
         var oz = parseFloat(offsetZField.text)
         if (sourceMode === 0)
-            ownerWindow.startMachineNc(ncUrl.toString(), blankUrl.toString(), l, d, ox, oy, oz)
+            ownerWindow.startMachineNc(ncUrl.toString(), blankUrl.toString(), l, d, r,
+                                       ox, oy, oz)
         else if (sourceMode === 1)
             ownerWindow.startMachineDemo(l, d, ox, oy, oz)
         else
             ownerWindow.startMachineThreeAxisDemo(l, d, ox, oy, oz)
         close()
+    }
+
+    function openWithSource(mode) {
+        sourceMode = mode
+        open()
     }
 
     function open() {
@@ -350,7 +372,7 @@ Window {
                 text: dlg.displayPath(dlg.blankUrl)
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "毛坯 STL（可选，按工件坐标显示）"
+                placeholderText: "毛坯 STL（必选，按工件坐标显示并参与切削）"
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -397,15 +419,30 @@ Window {
             Layout.fillWidth: true
             spacing: 12
             ParamField {
-                id: lengthField
-                label: "刀具长度 L (mm)"
-                text: "50"
-            }
-            ParamField {
                 id: diameterField
                 label: "刀具直径 D (mm)"
                 text: "12"
             }
+            ParamField {
+                id: lengthField
+                label: "切削部分长度 L (mm)"
+                text: "50"
+            }
+            ParamField {
+                id: cornerField
+                label: "底部圆角 R (mm)"
+                text: "0"
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: dlg.sourceMode === 0
+            text: "刀具类型：" + dlg.toolTypeText()
+                  + "（R=0 平底刀，R=D/2 球头刀，中间为圆角刀）"
+            color: dlg.paramValid() ? dlg.mutedColor : dlg.errorColor
+            font.pixelSize: 11
+            font.family: Theme.fontFamily
+            wrapMode: Text.WordWrap
         }
         RowLayout {
             Layout.fillWidth: true
@@ -429,7 +466,7 @@ Window {
         Text {
             Layout.fillWidth: true
             visible: !dlg.paramValid()
-            text: "参数无效：需满足 L > 0、D > 0，且 X/Y/Z 为有效数字"
+            text: "参数无效：需满足 D > 0、L > 0、0 ≤ R ≤ D/2，且 X/Y/Z 为有效数字"
             color: dlg.errorColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
