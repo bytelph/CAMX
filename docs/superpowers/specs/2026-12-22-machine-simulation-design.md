@@ -2,7 +2,7 @@
 
 - 日期：2026-12-22
 - 状态：待评审
-- 第一阶段范围：机床模型数据结构 + 模型导入 + 正/逆运动学 + RTCP 五轴联动 + 3D 视口整机运动动画（不含碰撞检测、不含与材料去除同屏、不含车床运动学）。
+- 第一阶段范围：机床模型数据结构 + 模型导入 + 正/逆运动学 + RTCP 五轴联动 + 3D 视口整机运动动画 + 机床上的材料去除切削仿真（不含碰撞检测、不含车床运动学）。
 
 ## 1. 背景与目标
 
@@ -41,7 +41,6 @@ XYZ-AC、五轴 XYZ-BC 和三类车床。
 **非目标（第一阶段）**
 
 - 不做碰撞/干涉检测（机床部件之间、刀具/刀柄与转台/外壳、毛坯与机床）。
-- 不做机床运动与材料去除仿真（ZMap/Tri-Dexel）同屏同步；毛坯不随转台运动。
 - 不做车床（走心机、斜床身、立车）运动学；车床 `.qmch` 可导入并静态显示
   （部件按 `InitValue` 摆好），轨迹构建返回明确的「不支持该拓扑」错误。
 - 不做完整数控系统语义：G41/G42 刀补、G68 坐标旋转、宏程序、子程序、固定循环、
@@ -604,8 +603,8 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
     的简化刀具网格)、工件偏置 X/Y/Z(mm，默认 0/0/0)；
   - 毛坯：内置示例自动带与既有案例一致的毛坯盒（三轴综合 150×80×20、五轴
     200×80×40）；NC 模式可选毛坯 STL（按工件坐标显示）；「显示毛坯」开关。
-    毛坯在工件坐标系内生成/加载，随工件装夹/转台世界矩阵逐帧变换（静态参考
-    显示，本阶段不做材料去除）；
+    毛坯在工件坐标系内生成/加载，随工件装夹/转台世界矩阵逐帧变换，并参与
+    材料去除（见 §6.9）；NC 模式未选毛坯 STL 时仅做机床运动动画；
   - 按钮：加载机床 / 开始仿真 / 取消；错误通过现有 toast 提示。
 - 主窗口底部仿真控制栏：新增一个 `machineActive` 状态，激活机床仿真时控制栏
   改绑 `machineSimulation` 的属性/方法（进度条 `seek`、播放/暂停、
@@ -614,7 +613,35 @@ void machineFitAll(); // 按当前可见部件包围盒 FitAll
 - 启动机床仿真时清掉现有仿真毛坯/刀具显示（调用视口清理接口），退出时清空
   机床显示并恢复原仿真栏绑定。
 
-### 6.9 构建与测试接入
+### 6.9 机床上的材料去除切削
+
+- 原理与普通仿真一致：`Sim/Machine/machine_cutting.{h,cpp}` 提供 Qt-free 的
+  `runMachineCuttingJob`，输入工件坐标系闭合毛坯网格 + 刀具位姿段序列
+  （机床轨迹采样经 `evaluateKinematics` 与 `worldToWorkpiece` 变换到工件坐标系）
+  + 每段刀具规格（直径/切削长度/圆角半径：0=平底刀，D/2=球头刀），复用
+  `ZMapModel` + `ZMapSweepProcessor`（三轴/刀轴恒竖直 +Z 且选择 Z-MAP）与
+  `TriDexelModel` + `MotionSegmentProcessor`（含倾斜/旋转刀轴或选择 Tri-Dexel），
+  ChunkManager + ChunkPageBuilder 输出分页显示增量。
+- 机床控制器 `MachineSimulationController` 在轨迹就绪后计算切削段并调用
+  `SimulationController::startMachineCutting(...)`（经 `cuttingController` 属性绑定
+  同一窗口的 `SimulationController` 实例），复用其分页显示、时间轴回放、暂停/
+  进度/导出流程；普通仿真刀具显示被抑制，仅由机床刀具对象显示当前刀具（按演示
+  工序切换平底/球头切削网格）。
+- 工序间空行程不参与切削（内置多工序演示按各工序起始位姿跳过工序切换段，
+  与普通仿真各工序独立扫掠一致）；Z-MAP/Tri-Dexel 选择来自工具栏「模型」，
+  非竖直刀轴自动回退 Tri-Dexel；精度来自工具栏「精度」；「结果（只显示最终
+  结果）」生效时中间帧仅推进机床动画。
+- 显示：切削后的毛坯继续使用分页显示对象（毛坯面青蓝/切削面紫色），通过
+  `GraphicsViewport::simulationSetStockPose(workpieceWorld)` 应用工件装夹/转台
+  世界矩阵并随运动学逐帧更新；分页包围盒剔除与 FitAll 按该矩阵变换；「显示
+  毛坯」同时控制分页毛坯；机床模式下仍保留静态毛坯对象用于无毛坯/无切削回退。
+- 同步：`MachineSimulationController` 监听 `SimulationController::displayStepChanged`
+  调用 `applyDisplayStep` 应用对应轨迹采样的各轴位姿，机床运动、刀具与毛坯
+  去除同屏同步；播放/暂停/拖动进度条/播放速度/状态文本在机床模式下转发到
+  `SimulationController` 的回放时间轴（`cuttingController` 为空或无毛坯时保留
+  原机床独立时间轴回退）。
+
+### 6.10 构建与测试接入
 
 - `src/Sim/CMakeLists.txt` 加入 `Machine/*.h/.cpp`。
 - `tests/sim/CMakeLists.txt` 加入 4 个新测试可执行文件（沿用现有

@@ -40,6 +40,8 @@ add_library(camx_sim STATIC
     Machine/machine_nc.cpp
     Machine/machine_trajectory.h
     Machine/machine_trajectory.cpp
+    Machine/machine_cutting.h
+    Machine/machine_cutting.cpp
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h

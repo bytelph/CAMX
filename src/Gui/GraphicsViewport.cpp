@@ -128,6 +128,33 @@ gp_Trsf gpTrsfFromMat4(const camx::sim::Mat4& m)
     return trsf;
 }
 
+bool mat4IsIdentity(const camx::sim::Mat4& m, double eps = 1e-12)
+{
+    for (int i = 0; i < 16; ++i) {
+        const double expect = (i % 5 == 0) ? 1.0 : 0.0;
+        if (std::abs(m.m[i] - expect) > eps) return false;
+    }
+    return true;
+}
+
+camx::sim::Aabb transformAabb(const camx::sim::Aabb& box, const camx::sim::Mat4& pose)
+{
+    if (box.empty()) return box;
+    camx::sim::Aabb out;
+    out.min = camx::sim::Vec3{1e300, 1e300, 1e300};
+    out.max = camx::sim::Vec3{-1e300, -1e300, -1e300};
+    for (int i = 0; i < 8; ++i) {
+        const camx::sim::Vec3 p = pose.transformPoint(box.corner(i));
+        out.min.x = std::min(out.min.x, p.x);
+        out.min.y = std::min(out.min.y, p.y);
+        out.min.z = std::min(out.min.z, p.z);
+        out.max.x = std::max(out.max.x, p.x);
+        out.max.y = std::max(out.max.y, p.y);
+        out.max.z = std::max(out.max.z, p.z);
+    }
+    return out;
+}
+
 // 把仿真工件拆成「原始毛坯表面」与「切削后新表面」两组三角形：三顶点都落在初始毛坯
 // 包围盒 6 个表面平面上的面视为毛坯表面，其余（槽壁/槽底等）视为切削表面。
 void splitStockAndCutTris(const camx::sim::TriMesh& mesh, const camx::sim::Aabb& stockBox,
@@ -277,6 +304,8 @@ public:
         viewport->m_input->pendingSimSweptClear = false;
         viewport->m_input->pendingSimFit = false;
         viewport->m_input->pendingSimClear = false;
+        viewport->m_input->pendingSimStockPose.reset();
+        viewport->m_input->pendingSimStockVisible = -1;
         // 机床部件/刀具待处理字段同样已拷贝进 m_input，清空源侧
         viewport->m_input->pendingMachineParts.reset();
         viewport->m_input->pendingMachineTransforms.reset();
@@ -375,6 +404,14 @@ public:
         if (m_input.pendingSimSweptVolume) {
             this->setSimulationSweptVolume(*m_input.pendingSimSweptVolume);
             m_input.pendingSimSweptVolume.reset();
+        }
+        if (m_input.pendingSimStockPose) {
+            this->setSimulationPagesPose(*m_input.pendingSimStockPose);
+            m_input.pendingSimStockPose.reset();
+        }
+        if (m_input.pendingSimStockVisible >= 0) {
+            this->applySimulationStockVisibility(m_input.pendingSimStockVisible != 0);
+            m_input.pendingSimStockVisible = -1;
         }
         // 分页工件:先应用整体替换,再应用其后的增量(simulationSetPages 会清掉更早
         // 的增量,所以同一帧内「集合之后到达的增量」一定更新,不能被丢弃)。
@@ -860,6 +897,56 @@ private:
                                            m_simSmoothShading);
         page.cut = createSimulationShape(cutMesh, rgbColor(0x7C, 0x3A, 0xED),
                                          m_simSmoothShading);
+        const auto configure = [this](const Mayo::GraphicsObjectPtr& object) {
+            if (object.IsNull()) return;
+            if (m_simPagesPoseActive)
+                m_scene->setObjectTransformation(object, gpTrsfFromMat4(m_simPagesPose));
+            if (!m_simPagesVisible) m_scene->eraseObject(object);
+        };
+        configure(page.stock);
+        configure(page.cut);
+    }
+
+    // 设置分页毛坯的工件装夹世界矩阵（机床转台/装夹运动）；单位阵恢复普通仿真。
+    void setSimulationPagesPose(const camx::sim::Mat4& pose)
+    {
+        const bool identity = mat4IsIdentity(pose);
+        if (identity && !m_simPagesPoseActive) return;
+        m_simPagesPose = pose;
+        m_simPagesPoseActive = !identity;
+        const gp_Trsf trsf = gpTrsfFromMat4(pose);
+        for (auto& kv : m_simPages) {
+            if (!kv.second.stock.IsNull())
+                m_scene->setObjectTransformation(kv.second.stock, trsf);
+            if (!kv.second.cut.IsNull())
+                m_scene->setObjectTransformation(kv.second.cut, trsf);
+        }
+        m_view->Invalidate();
+    }
+
+    // 显示/隐藏仿真毛坯页（含兼容路径对象）。
+    void applySimulationStockVisibility(bool on)
+    {
+        if (m_simPagesVisible == on) return;
+        m_simPagesVisible = on;
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            for (const Mayo::GraphicsObjectPtr& obj : {page.stock, page.cut}) {
+                if (obj.IsNull()) continue;
+                if (on)
+                    m_scene->addObject(obj);
+                else
+                    m_scene->eraseObject(obj);
+            }
+        }
+        for (const Mayo::GraphicsObjectPtr& obj : {m_simWorkpiece, m_simWorkpieceCut}) {
+            if (obj.IsNull()) continue;
+            if (on)
+                m_scene->addObject(obj);
+            else
+                m_scene->eraseObject(obj);
+        }
+        m_view->Invalidate();
     }
 
     // 整体替换页面集合（首帧 / 拖动回放 seek）。stockBounds 来自仿真真值，
@@ -921,7 +1008,9 @@ private:
         camx::sim::Aabb box{};
         bool any = false;
         for (const auto& kv : m_simPages) {
-            const camx::sim::Aabb& b = kv.second.bounds;
+            const camx::sim::Aabb b = m_simPagesPoseActive
+                                          ? transformAabb(kv.second.bounds, m_simPagesPose)
+                                          : kv.second.bounds;
             if (b.empty()) continue;
             if (!any) {
                 box = b;
@@ -955,7 +1044,10 @@ private:
         std::size_t resident = 0;
         for (auto& kv : m_simPages) {
             SimPageEntry& page = kv.second;
-            if (camx::sim::aabbVisible(cam, page.bounds)) {
+            const camx::sim::Aabb bounds =
+                m_simPagesPoseActive ? transformAabb(page.bounds, m_simPagesPose)
+                                     : page.bounds;
+            if (camx::sim::aabbVisible(cam, bounds)) {
                 page.lastSeenFrame = m_simPageFrame;
                 this->ensureSimulationPageObjects(page);
             }
@@ -1006,6 +1098,9 @@ private:
         m_lastSimWorkpiece.reset();
         m_simStockBoundsValid = false;
         m_simPageEps = 1e-6;
+        m_simPagesPose = camx::sim::Mat4::identity();
+        m_simPagesPoseActive = false;
+        m_simPagesVisible = true;
         if (!m_simTool.IsNull()) {
             m_scene->eraseObject(m_simTool);
             m_simTool = Mayo::GraphicsObjectPtr();
@@ -1927,6 +2022,9 @@ private:
     bool m_machineToolVisible = true;                             // 机床刀具是否显示
     Mayo::GraphicsObjectPtr m_machineStock;                       // 机床仿真毛坯
     bool m_machineStockVisible = true;                            // 毛坯是否显示（偏好）
+    camx::sim::Mat4 m_simPagesPose = camx::sim::Mat4::identity(); // 分页毛坯工件装夹矩阵
+    bool m_simPagesPoseActive = false;
+    bool m_simPagesVisible = true;
     bool m_isMesh = false;                          // 当前模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
@@ -2223,6 +2321,20 @@ void GraphicsViewport::simulationClear()
     m_input->pendingSimPageUpserts.clear();
     m_input->pendingSimPageRemovals.clear();
     m_input->pendingSimPageFit = false;
+    m_input->pendingSimStockPose.reset();
+    m_input->pendingSimStockVisible = -1;
+    update();
+}
+
+void GraphicsViewport::simulationSetStockPose(const camx::sim::Mat4& workpieceWorld)
+{
+    m_input->pendingSimStockPose = std::make_shared<camx::sim::Mat4>(workpieceWorld);
+    update();
+}
+
+void GraphicsViewport::simulationSetStockVisible(bool on)
+{
+    m_input->pendingSimStockVisible = on ? 1 : 0;
     update();
 }
 

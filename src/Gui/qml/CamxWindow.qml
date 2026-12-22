@@ -67,6 +67,7 @@ ApplicationWindow {
     // 启动非机床仿真前退出机床模式，避免播放条仍绑定到机床仿真控制器。
     function leaveMachineMode() {
         if (!machineMode) return
+        simulation.reset()
         machineSim.reset()
         machineMode = false
     }
@@ -197,6 +198,7 @@ ApplicationWindow {
     }
     function resetSimulation() {
         if (machineMode) {
+            simulation.reset()
             machineSim.reset()
             if (selectedMachinePath !== "")
                 machineSim.loadMachine(localFileUrl(selectedMachinePath))
@@ -243,7 +245,9 @@ ApplicationWindow {
 
     // 供 Ribbon 精度选择器/结果开关读取的只读镜像。
     readonly property real simulationResolution: simulation.dexelStep
-    readonly property bool simulationRunning: simulation.running
+    readonly property bool simulationRunning: machineMode
+                                              ? (machineSim.busy || simulation.running)
+                                              : simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
     readonly property int simulationThreeAxisModel: simulation.threeAxisModel
     readonly property real simulationPlaybackSpeed: machineMode ? machineSim.playbackSpeed
@@ -263,7 +267,9 @@ ApplicationWindow {
     property string machineInfoText: machineSim.machineInfo
     property string machineNameText: machineSim.machineName
     readonly property var activeSim: root.machineMode ? machineSim : simulation
-    readonly property bool activeRunning: root.machineMode ? machineSim.busy : simulation.running
+    readonly property bool activeRunning: root.machineMode
+                                          ? (machineSim.busy || simulation.running)
+                                          : simulation.running
     readonly property bool activeScrubEnabled: root.machineMode ? machineSim.scrubEnabled
                                                                : simulation.scrubEnabled
     readonly property bool activeTimelinePlaying: root.machineMode ? machineSim.timelinePlaying
@@ -527,6 +533,7 @@ ApplicationWindow {
     MachineSimulationController {
         id: machineSim
         viewport: mainViewport.gfxViewport
+        cuttingController: simulation
     }
 
     // 仿真完成/失败 → 顶部 toast。

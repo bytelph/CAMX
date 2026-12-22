@@ -173,6 +173,10 @@ public:
     void simulationSetSweptVolume(const camx::sim::TriMesh& mesh);
     void simulationClearSweptVolume();
     void simulationClear();
+    // 仿真毛坯/页面（分页）的工件装夹世界矩阵（机床仿真中随转台运动；普通仿真为单位阵）。
+    void simulationSetStockPose(const camx::sim::Mat4& workpieceWorld);
+    // 仿真毛坯/页面显示开关（机床仿真「显示毛坯」）。
+    void simulationSetStockVisible(bool on);
 
     // —— 机床部件/刀具显示（由 MachineSimulationController 在 GUI 线程调用）——
     // 独立的 AIS 对象，与导入模型 / 仿真工件 / 显示模式解耦，仅由 machineClear 清除。
@@ -250,6 +254,8 @@ private:
         bool pendingSimSweptClear = false;                        // 待清除扫掠体
         bool pendingSimFit = false;                              // 首个仿真帧是否 FitAll
         bool pendingSimClear = false;                            // 待清除仿真显示对象
+        std::shared_ptr<camx::sim::Mat4> pendingSimStockPose;    // 分页毛坯世界矩阵
+        int pendingSimStockVisible = -1;                         // 分页毛坯显示(0/1/-1)
         // 机床部件/刀具显示（GUI 线程写入，渲染线程消费后清空）
         std::shared_ptr<std::vector<MachinePartMesh>> pendingMachineParts;
         std::shared_ptr<std::vector<camx::sim::Mat4>> pendingMachineTransforms;

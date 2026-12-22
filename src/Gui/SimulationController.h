@@ -36,6 +36,7 @@
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Export/chunk_simplify.h"
 #include "Sim/Export/mesh_simplify.h"
+#include "Sim/Machine/machine_cutting.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Render/chunk_page.h"
 
@@ -155,6 +156,14 @@ public:
                                       double tool2Diameter = 2.0,
                                       double tool2Length = 10.0,
                                       double tool2CornerRadius = 0.0);
+    // 机床仿真材料去除：由 MachineSimulationController 传入工件坐标系毛坯与
+    // 刀具位姿段（经机床运动学 FK 变换到工件坐标系），复用同一套材料去除/分页显示
+    // 与回放时间轴管线。工具显示由机床专用对象负责，这里不驱动普通仿真刀具。
+    void startMachineCutting(std::shared_ptr<const camx::sim::TriMesh> stockMesh,
+                             std::vector<camx::sim::MachineCutSegment> segments,
+                             int totalSamples, std::vector<int> segmentSamples,
+                             bool fitInitial = false);
+
     // 请求暂停:worker 在当前运动段结束后退出,保留当前网格。
     Q_INVOKABLE void pause();
     // 停止并清空仿真显示/状态。
@@ -263,6 +272,12 @@ private:
                            camx::sim::SimulationModelKind modelKind);
     void runWorkerNcMilling(std::uint64_t generation, double dexelStep, bool finalOnly,
                             camx::sim::SimulationModelKind modelKind);
+    void runWorkerMachineCutting(std::uint64_t generation,
+                                 std::shared_ptr<const camx::sim::TriMesh> stockMesh,
+                                 std::vector<camx::sim::MachineCutSegment> segments,
+                                 int totalSamples, std::vector<int> segmentSamples,
+                                 bool fitInitial, double dexelStep, bool finalOnly,
+                                 camx::sim::SimulationModelKind modelKind);
     void postStatus(std::uint64_t generation, const QString& text);
     void postProgress(std::uint64_t generation, int step, int total);
     void postFrame(std::uint64_t generation, std::shared_ptr<const camx::sim::TriMesh> mesh,
@@ -410,6 +425,8 @@ private:
     double m_ncTool2Length = 10.0;
     double m_ncTool2CornerRadius = 0.0;
     bool m_finalOnly = false;
+    // true：当前为机床材料去除（刀具由机床控制器显示，普通仿真不更新刀具对象）。
+    bool m_externalToolDisplay = false;
     bool m_showSweptVolume = false;
     bool m_showTool = true;
     camx::sim::SimulationModelKind m_threeAxisModel =

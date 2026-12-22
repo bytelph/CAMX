@@ -29,6 +29,7 @@
 #include "Sim/Machine/qmch_importer.h"
 
 class GraphicsViewport;
+class SimulationController;
 class QTimer;
 
 class MachineSimulationController : public QObject {
@@ -48,6 +49,10 @@ class MachineSimulationController : public QObject {
                    NOTIFY showEnclosureChanged)
     Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
     Q_PROPERTY(bool showStock READ showStock WRITE setShowStock NOTIFY showStockChanged)
+    // 材料去除（SimulationController）伙伴对象：机床切削仿真复用其 ZMap/Tri-Dexel
+    // 内核、分页显示与回放时间轴；机床运动跟随其 displayStep 同步。
+    Q_PROPERTY(QObject* cuttingController READ cuttingController WRITE setCuttingController
+                   NOTIFY cuttingControllerChanged)
 
 public:
     explicit MachineSimulationController(QObject* parent = nullptr);
@@ -60,11 +65,11 @@ public:
     QString machineName() const { return m_machineName; }
     QString machineInfo() const { return m_machineInfo; }
     bool busy() const { return m_busy; }
-    int displayStep() const { return m_displayStep; }
-    int totalSteps() const { return m_totalSteps; }
-    bool scrubEnabled() const { return m_samples.size() > 1; }
-    bool timelinePlaying() const { return m_timelinePlaying; }
-    qreal playbackSpeed() const { return m_playbackSpeed; }
+    int displayStep() const;
+    int totalSteps() const;
+    bool scrubEnabled() const;
+    bool timelinePlaying() const;
+    qreal playbackSpeed() const;
     void setPlaybackSpeed(qreal speed);
     bool showEnclosure() const { return m_showEnclosure; }
     void setShowEnclosure(bool show);
@@ -72,6 +77,8 @@ public:
     void setShowTool(bool show);
     bool showStock() const { return m_showStock; }
     void setShowStock(bool show);
+    QObject* cuttingController() const { return m_cuttingObject; }
+    void setCuttingController(QObject* controller);
 
     Q_INVOKABLE QStringList discoverMachineFiles() const;
     Q_INVOKABLE void loadMachine(const QUrl& qmchUrl);
@@ -97,6 +104,8 @@ public:
     Q_INVOKABLE void seek(int step);
     Q_INVOKABLE void reset();
     Q_INVOKABLE void fitView();
+    // 切换到指定轨迹采样步（材料去除仿真进度/回放时间轴驱动机床运动）。
+    Q_INVOKABLE void applyDisplayStep(int step);
 
 signals:
     void viewportChanged();
@@ -112,6 +121,7 @@ signals:
     void showEnclosureChanged();
     void showToolChanged();
     void showStockChanged();
+    void cuttingControllerChanged();
     void machineLoaded();
     void trajectoryReady();
     void errorOccurred(const QString& message);
@@ -126,8 +136,11 @@ private:
     void onMachineImported(std::uint64_t generation, camx::sim::QmchImportResult result);
     void onTrajectoryFinished(std::uint64_t generation, camx::sim::MachineTrajectory trajectory,
                               double toolLength, double toolDiameter,
-                              const camx::sim::Vec3& offset);
+                              const camx::sim::Vec3& offset,
+                              std::shared_ptr<std::vector<double>> poseCornerRadius,
+                              std::shared_ptr<std::vector<bool>> poseStartsOp);
     void onPlaybackTick();
+    void refreshToolMesh(double cornerRadius);
     void setStatus(const QString& text);
     void setMachineName(const QString& text);
     void setMachineInfo(const QString& text);
@@ -159,6 +172,12 @@ private:
     bool m_showTool = true;
     bool m_showStock = true;
     std::shared_ptr<const camx::sim::TriMesh> m_pendingStock;
+    // 切削仿真伙伴（SimulationController）与机床材料去除状态。
+    QObject* m_cuttingObject = nullptr;
+    SimulationController* m_cutting = nullptr;
+    bool m_useCuttingTimeline = false;
+    std::vector<double> m_sampleToolCorner; // 各轨迹采样刀具圆角半径(0=平底,D/2=球头)
+    double m_currentToolCorner = -1.0;
 
     QTimer* m_timer = nullptr;
     std::thread m_thread;
