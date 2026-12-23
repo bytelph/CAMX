@@ -5,9 +5,14 @@ import CAMX.Theme 1.0
 // 刀具参数面板：点击装备树「刀具」子节点时显示在中间窗口
 // 布局：顶部「参数」表单（ID/名称/规格/描述）+ 左侧刀具示意图（尺寸标注）
 //       + 右侧「刃部参数 / 非刃部参数 / 转速进给」三组
+// 平底刀 / 牛鼻刀 / 球头刀共享同一套参数（D/R/LC/LT/DB/D1/L1/D2/L2/…），区别是刀尖几何：
+// 由圆角半径 R 决定 —— R=0 平底、0<R<D/2 牛鼻（平底 + 底棱圆角）、R>=D/2 球头（半球）。
 Item {
     id: root
     property var params: null
+    // 刀具轮廓类型（"ball"/"flat"/"bull"/…）。刀尖画法不再看 toolKind，改由圆角半径 R 决定
+    //（R<=0 平底、R>=D/2 球头、0<R<D/2 牛鼻），与 3D 预览一致。
+    property string toolKind: ""
     // 非刃部类型（0=笔直 1=台阶 2=坐标化）的本地可观察镜像。
     // 直接改 params.mode（JS 对象属性）QML 引擎不会通知绑定重算，
     // 单选按钮选中态与字段显隐都不会刷新；必须落到一个 QML 属性上。
@@ -19,18 +24,23 @@ Item {
     signal committed()
 
     // params 被整体替换（切换到另一个刀具节点）时，把可编辑字段刷新为新值。
+    // 注意：这里必须直接读 root.params，不能走派生属性 root.p —— 在 onParamsChanged
+    // 处理函数执行时，依赖 params 的 p 绑定未必已重算（QML 不保证通知顺序），
+    // 读 p 会拿到旧值（null → {}），导致字段被刷成空串、模式回落到 0。
     onParamsChanged: {
         refreshEditable()
-        modeIndex = root.p.mode || 0
+        modeIndex = (root.params && root.params.mode !== undefined) ? root.params.mode : 0
         schematic.requestPaint()
     }
 
     function fmt(key) {
-        return String(root.p[key] === undefined ? "" : root.p[key])
+        var v = root.params ? root.params[key] : undefined
+        return String(v === undefined ? "" : v)
     }
 
     function refreshEditable() {
         dField.text = fmt("D")
+        rField.text = fmt("R")
         lcField.text = fmt("LC")
         ltField.text = fmt("LT")
         bField.text = fmt("B")
@@ -68,6 +78,24 @@ Item {
         schematic.requestPaint()
     }
 
+    // 圆角半径 R 允许 0（R=0 平底刀），上限 D/2（R=D/2 即球头刀），超过则夹到 D/2。
+    function commitR(rawText) {
+        if (!root.params)
+            return
+        var v = parseFloat(rawText)
+        if (isNaN(v) || v < 0) {   // 非法或负值：回退显示原值，不提交
+            refreshEditable()
+            return
+        }
+        var D = Number(root.params.D)
+        if (!isNaN(D) && D > 0 && v > D / 2)
+            v = D / 2
+        root.params.R = v
+        rField.text = String(v)
+        root.committed()
+        schematic.requestPaint()
+    }
+
     // 非刃部类型切换：0=笔直 1=台阶 2=坐标化
     function commitMode(index) {
         modeIndex = index
@@ -78,21 +106,20 @@ Item {
         schematic.requestPaint()
     }
 
-    Flickable {
+    // 内容层：不再用 Flickable 滚轮滑页（体验差），改为紧凑布局直接填满中间区域，
+    // 高度不足时由中间容器的 clip 裁切，而不是滚轮滚动。
+    Item {
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: contentColumn.height
-        clip: true
 
         Column {
             id: contentColumn
             width: parent.width
-            spacing: 10
+            spacing: 8
 
             // ================= 参数（基本信息） =================
             Rectangle {
                 width: contentColumn.width
-                height: 112
+                height: 92
                 color: "#ffffff"
                 border.color: root.lineColor
                 border.width: 1
@@ -116,7 +143,7 @@ Item {
                     anchors.right: parent.right
                     anchors.rightMargin: 10
                     anchors.top: parent.top
-                    anchors.topMargin: 30
+                    anchors.topMargin: 26
                     spacing: 14
 
                     Column {
@@ -140,12 +167,12 @@ Item {
             // ================= 示意图 + 参数分组 =================
             Row {
                 width: contentColumn.width
-                spacing: 10
-                height: 600
+                spacing: 8
+                height: root.height - 100   // 填满剩余高度（参数块 92 + 间距 8）
 
                 // —— 左：刀具示意图（尺寸标注 DB / LT / LC / B / D）——
                 Rectangle {
-                    width: (parent.width - 10) * 0.42
+                    width: (parent.width - 8) * 0.42
                     height: parent.height
                     color: "#ffffff"
                     border.color: root.lineColor
@@ -160,6 +187,23 @@ Item {
                         function num(key, def) {
                             var v = parseFloat(root.p[key])
                             return isNaN(v) ? def : v
+                        }
+
+                        // 刀尖类型（由圆角半径 R 与直径 D 决定）：0=平底(R<=0) 1=牛鼻(0<R<D/2) 2=球头(R>=D/2)
+                        function tipMode() {
+                            var R = num("R", 0)
+                            if (R <= 0) return 0
+                            var D = num("D", 10)
+                            if (D > 0 && R >= D / 2 - 1e-9) return 2
+                            return 1
+                        }
+
+                        // 圆角半径 R 对应的像素长度（half 为底半径 D/2 的像素半宽）
+                        function cornerPx(half) {
+                            var R = num("R", 0)
+                            var D = num("D", 10)
+                            if (D <= 0) return 0
+                            return R * half / (D / 2)
                         }
 
                         // 水平尺寸线：edgeY 为被测棱边，y 为尺寸线位置，标签居中线上方。
@@ -235,16 +279,31 @@ Item {
                                 var fluteTop = botY - LC * mm2px
                                 var stepTop = botY - eL1 * mm2px
                                 var shankBot = botY - eL2 * mm2px
-                                var fluteH = botY - fluteTop
-
-                                // 刃部（含球头）：B>0 时锥面（底 D → 顶 D+B），B=0 时圆柱
-                                var r = fw                                   // 底半宽（球头半径）
+                                // 刃部：B>0 时锥面（底 D → 顶 D+B），B=0 时圆柱。
+                                // 刀尖：平底(R<=0)、球头(R>=D/2)半球、牛鼻(0<R<D/2)平底+底棱圆角。
+                                var r = fw                                   // 底半宽（底径 D/2）
                                 var fwTop = Math.max(fw * (D + B) / D, 1.5)  // 顶半宽（顶径 D+B）
+                                var tm = tipMode()
+                                var rr = cornerPx(r)                         // 底棱圆角（像素）
                                 ctx.beginPath()
                                 ctx.moveTo(cx - fwTop, fluteTop)
-                                ctx.lineTo(cx - r, botY - r)
-                                ctx.arc(cx, botY - r, r, Math.PI, 0, true)
-                                ctx.lineTo(cx + r, botY - r)
+                                if (tm === 0) {
+                                    // 平底
+                                    ctx.lineTo(cx - r, botY)
+                                    ctx.lineTo(cx + r, botY)
+                                } else if (tm === 2) {
+                                    // 球头（半球）
+                                    ctx.lineTo(cx - r, botY - r)
+                                    ctx.arc(cx, botY - r, r, Math.PI, 0, true)
+                                    ctx.lineTo(cx + r, botY - r)
+                                } else {
+                                    // 牛鼻：侧刃下沿 + 左圆角 + 平底 + 右圆角
+                                    ctx.lineTo(cx - r, botY - rr)
+                                    ctx.arc(cx - (r - rr), botY - rr, rr, Math.PI, Math.PI / 2, true)
+                                    ctx.lineTo(cx + (r - rr), botY)
+                                    ctx.arc(cx + (r - rr), botY - rr, rr, Math.PI / 2, 0, true)
+                                    ctx.lineTo(cx + r, botY - rr)
+                                }
                                 ctx.lineTo(cx + fwTop, fluteTop)
                                 ctx.closePath()
                                 ctx.fill()
@@ -273,13 +332,23 @@ Item {
                                 vDim(ctx, stepTop, botY, cx - w1, cx - w1 - 20, "L1")
                                 hDim(ctx, cx - w2, cx + w2, shankBot, shankBot - 12, "D2")
                                 vDim(ctx, shankBot, botY, cx + w2, cx + w2 + 12, "L2")
+                                if (tm === 1) {
+                                    ctx.fillStyle = "#4b5563"
+                                    ctx.textAlign = "left"
+                                    ctx.textBaseline = "alphabetic"
+                                    ctx.fillText("R", cx - r + 3, botY - rr - 4)
+                                }
                             } else {
-                                // ============ 笔直 / 坐标化：原球头刀示意 ============
+                                // ============ 笔直 / 坐标化：球头/平底刀示意 ============
                                 var shank = Math.min(30, width * 0.18)
                                 var cutter = Math.min(26, width * 0.15)
                                 var fluteLen = (botY - topY) * 0.45
                                 var fluteTop2 = botY - fluteLen
                                 var r2 = cutter / 2
+                                var tm2 = tipMode()
+                                var rr2 = cornerPx(r2)
+                                // 刀尖底边高度（用于锥面底边与标注）：球头为 botY - r2，平底/牛鼻为 botY
+                                var tipY = (tm2 === 2) ? botY - r2 : botY
 
                                 // 刀杆
                                 ctx.beginPath()
@@ -291,13 +360,27 @@ Item {
                                 ctx.moveTo(cx - shank / 2, fluteTop2 - 26)
                                 ctx.lineTo(cx + shank / 2, fluteTop2 - 26)
                                 ctx.stroke()
-                                // 刃部（球头）：B>0 时锥面（底 D → 顶 D+B）
+                                // 刃部：B>0 时锥面（底 D → 顶 D+B），刀尖按平底/球头/牛鼻区分
                                 var r2Top = Math.max(r2 * (D + B) / D, 1.5)
                                 ctx.beginPath()
                                 ctx.moveTo(cx - r2Top, fluteTop2)
-                                ctx.lineTo(cx - r2, botY - r2)
-                                ctx.arc(cx, botY - r2, r2, Math.PI, 0, true)
-                                ctx.lineTo(cx + r2, botY - r2)
+                                if (tm2 === 0) {
+                                    // 平底
+                                    ctx.lineTo(cx - r2, botY)
+                                    ctx.lineTo(cx + r2, botY)
+                                } else if (tm2 === 2) {
+                                    // 球头（半球）
+                                    ctx.lineTo(cx - r2, botY - r2)
+                                    ctx.arc(cx, botY - r2, r2, Math.PI, 0, true)
+                                    ctx.lineTo(cx + r2, botY - r2)
+                                } else {
+                                    // 牛鼻：侧刃下沿 + 左圆角 + 平底 + 右圆角
+                                    ctx.lineTo(cx - r2, botY - rr2)
+                                    ctx.arc(cx - (r2 - rr2), botY - rr2, rr2, Math.PI, Math.PI / 2, true)
+                                    ctx.lineTo(cx + (r2 - rr2), botY)
+                                    ctx.arc(cx + (r2 - rr2), botY - rr2, rr2, Math.PI / 2, 0, true)
+                                    ctx.lineTo(cx + r2, botY - rr2)
+                                }
                                 ctx.lineTo(cx + r2Top, fluteTop2)
                                 ctx.closePath()
                                 ctx.fill()
@@ -345,7 +428,12 @@ Item {
                                 ctx.textAlign = "right"
                                 ctx.fillText("LC", xLC - 10, (fluteTop2 + botY) / 2)
                                 ctx.textAlign = "left"
-                                ctx.fillText("B", cx + r2 + 8, botY - r2)
+                                ctx.fillText("B", cx + r2 + 8, tipY)
+                                if (tm2 === 1) {
+                                    ctx.fillStyle = "#4b5563"
+                                    ctx.textAlign = "left"
+                                    ctx.fillText("R", cx - r2 + 3, botY - rr2 - 4)
+                                }
                             }
                         }
                     }
@@ -353,13 +441,13 @@ Item {
 
                 // —— 右：刀具总长 / 刃部参数 / 非刃部参数 / 转速进给 ——
                 Column {
-                    width: parent.width - (parent.width - 10) * 0.42 - 10
-                    spacing: 10
+                    width: parent.width - (parent.width - 8) * 0.42 - 8
+                    spacing: 8
 
                     // 刀具总长（单独一项，位于刃部参数之前）
                     Rectangle {
                         width: parent.width
-                        height: 76
+                        height: 60
                         color: "#ffffff"
                         border.color: root.lineColor
                         border.width: 1
@@ -383,7 +471,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 30
+                            anchors.topMargin: 26
                             spacing: 5
 
                             FormRow {
@@ -398,7 +486,7 @@ Item {
                     // 刃部参数
                     Rectangle {
                         width: parent.width
-                        height: 176
+                        height: root.toolKind === "bull" ? 180 : 150
                         color: "#ffffff"
                         border.color: root.lineColor
                         border.width: 1
@@ -422,7 +510,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 30
+                            anchors.topMargin: 26
                             spacing: 5
 
                             FormRow {
@@ -430,6 +518,13 @@ Item {
                                 label: "直径(D):"
                                 labelWidth: 78
                                 onEditingFinished: root.commitNumber("D", dField.text)
+                            }
+                            FormRow {
+                                id: rField
+                                label: "圆角半径(R):"
+                                labelWidth: 78
+                                visible: root.toolKind === "bull"   // 仅牛鼻刀可编辑；平底/球头的 R 固定为 0 / D/2
+                                onEditingFinished: root.commitR(rField.text)
                             }
                             FormRow {
                                 id: lcField
@@ -450,7 +545,7 @@ Item {
                     // 非刃部参数
                     Rectangle {
                         width: parent.width
-                        height: 200
+                        height: root.modeIndex === 1 ? 176 : (root.modeIndex === 2 ? 128 : 88)
                         color: "#ffffff"
                         border.color: root.lineColor
                         border.width: 1
@@ -472,7 +567,7 @@ Item {
                             anchors.left: parent.left
                             anchors.leftMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 28
+                            anchors.topMargin: 26
                             spacing: 12
 
                             Repeater {
@@ -529,7 +624,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 68
+                            anchors.topMargin: 54
                             spacing: 5
                             visible: root.modeIndex === 0
 
@@ -548,7 +643,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 68
+                            anchors.topMargin: 54
                             spacing: 5
                             visible: root.modeIndex === 1
 
@@ -585,7 +680,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 68
+                            anchors.topMargin: 54
                             height: 72
                             visible: root.modeIndex === 2
                             color: "#fafbfc"
@@ -606,7 +701,7 @@ Item {
                     // 转速/进给
                     Rectangle {
                         width: parent.width
-                        height: 118
+                        height: 92
                         color: "#ffffff"
                         border.color: root.lineColor
                         border.width: 1
@@ -630,7 +725,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.top: parent.top
-                            anchors.topMargin: 32
+                            anchors.topMargin: 26
                             spacing: 6
 
                             FormRow { label: "进给率:";   labelWidth: 78; text: String(root.p.feed === undefined ? "" : root.p.feed) }

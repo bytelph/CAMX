@@ -2,18 +2,20 @@ set(GUI_HEADERS
     WindowController.h
     SystemTheme.h
     ToolLibraryController.h
+    AgentController.h
 )
 
 set(GUI_SOURCES
     WindowController.cpp
     SystemTheme.cpp
     ToolLibraryController.cpp
+    AgentController.cpp
 )
 
-# OCCT AIS 视口（QQuickFramebufferObject 承载）
+# OCCT AIS 视口（QQuickFramebufferObject 承载）+ CAM Qt 桥（CamSession → QML）
 if(CAMX_WITH_OCCT)
-    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h)
-    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h CamController.h)
+    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp CamController.cpp)
 endif()
 
 add_library(camx_gui STATIC ${GUI_SOURCES} ${GUI_HEADERS} qml.qrc)
@@ -37,7 +39,7 @@ endif()
 
 # OCCT 渲染（camx_graphics 的 PUBLIC 依赖会透传 OCCT include/lib 与链接库）
 if(CAMX_WITH_OCCT)
-    target_link_libraries(camx_gui PUBLIC camx_graphics)
+    target_link_libraries(camx_gui PUBLIC camx_graphics camx_cam_geom)
     # 供 main.cpp 条件编译（OCCT 视口注册 / platformSetup）
     target_compile_definitions(camx_gui PUBLIC CAMX_HAS_OCCT)
 endif()
@@ -46,3 +48,8 @@ endif()
 if(WIN32)
     target_link_libraries(camx_gui PUBLIC dwmapi)
 endif()
+
+# 库资源根目录（library/）：探头座模型（probe_head_lib/probe_head/*.stp）等运行时按此定位。
+# M0 下库目录随源码树，用编译期绝对路径注入（正斜杠，Qt/OCCT 均可直接使用）。
+target_compile_definitions(camx_gui PRIVATE
+    CAMX_LIBRARY_DIR="${CMAKE_SOURCE_DIR}/library")

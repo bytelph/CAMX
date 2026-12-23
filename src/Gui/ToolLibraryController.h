@@ -30,9 +30,18 @@ public:
     Q_INVOKABLE QVariantMap makeDefaultToolParams(const QString& kind, const QString& label);
     Q_INVOKABLE QVariantMap makeDefaultHolderParams();
 
+    // 列出可用的探头座模型（library/probe_head_lib/probe_head/*.stp）：
+    // 返回 [{ name:"RMP60", file:"RMP60.stp" }, …]，按文件名排序。
+    Q_INVOKABLE QVariantList listProbeHeads();
+
+    // 列出可用的探头接口刀柄模型（library/probe_head_lib/holder_interface/*.stp）：
+    // 返回 [{ name:"HSK63A_Renishaw", file:"HSK63A_Renishaw.stp" }, …]，按文件名排序。
+    Q_INVOKABLE QVariantList listProbeHolders();
+
     // 存档文件绝对路径（状态栏 / 调试用）。
     Q_INVOKABLE QString filePath() const;
 
 private:
     QString path() const;
+    static QVariantList listProbeStepModels(const QString& subdir);
 };

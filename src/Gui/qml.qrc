@@ -19,6 +19,9 @@
         <file>qml/ToolIcon.qml</file>
         <file>qml/ToolIconButton.qml</file>
         <file>qml/ProjectPanel.qml</file>
+        <file>qml/AptPanel.qml</file>
+        <file>qml/CamOperationPanel.qml</file>
+        <file>qml/AgentChatPanel.qml</file>
         <file>qml/TreeSection.qml</file>
         <file>qml/TreeRow.qml</file>
         <file>qml/Viewport.qml</file>
@@ -28,11 +31,13 @@
         <file>qml/DisplayToggles.qml</file>
         <file>qml/StatusBar.qml</file>
         <file>qml/ToolLibraryDialog.qml</file>
+        <file>qml/CreateGeometryDialog.qml</file>
         <file>qml/ToolGlyph.qml</file>
         <file>qml/DialogButton.qml</file>
         <file>qml/FormRow.qml</file>
         <file>qml/AssemblyInfoPanel.qml</file>
         <file>qml/ToolParamsPanel.qml</file>
+        <file>qml/ProbeParamsPanel.qml</file>
         <file>qml/HolderParamsPanel.qml</file>
     </qresource>
 </RCC>

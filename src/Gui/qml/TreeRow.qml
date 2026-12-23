@@ -17,11 +17,14 @@ Item {
     Text {
         anchors.left: parent.left
         anchors.leftMargin: 8 + row.level * 14 + 12
+        anchors.right: parent.right
+        anchors.rightMargin: 8
         anchors.verticalCenter: parent.verticalCenter
         text: row.label
         color: "#333333"   // 浅灰面板上的深色正文文字
         font.pixelSize: 12
         font.family: Theme.fontFamily
+        elide: Text.ElideRight
     }
     MouseArea {
         id: mouse

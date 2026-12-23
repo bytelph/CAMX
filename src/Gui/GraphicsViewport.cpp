@@ -24,12 +24,14 @@
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_Circle.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
 #include <Graphic3d_Camera.hxx>
@@ -44,6 +46,7 @@
 #include <Geom_Axis2Placement.hxx>
 #include <gp.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
 #include <NCollection_Vec2.hxx>
 #include <MeshVS_Mesh.hxx>
 #include <MeshVS_SelectionModeFlags.hxx>
@@ -60,6 +63,7 @@
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
@@ -84,9 +88,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <exception>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -217,6 +225,20 @@ struct ToolPart {
     double transparency;
 };
 
+// 探头座 STEP 模型（XCAF 文档）：用 XCAFPrs_AISObject 还原 STEP 模型原始的多部件颜色，
+// 不像普通刀具/刀柄那样压成单一金属色。
+struct ProbeStepModel {
+    Mayo::OccHandle<TDocStd_Document> document;   // XCAF 文档（保活供 XCAFPrs_AISObject 读色）
+    double zmin = 0.0;   // 整个模型包围盒最低 Z（底部对齐到其下方部件顶面）
+    double zmax = 0.0;   // 整个模型包围盒最高 Z（堆叠时计算顶部）
+};
+
+// 一个待渲染的探头座 STEP 部件：模型 + 其底部要平移到的高度。
+struct ProbeStepPart {
+    ProbeStepModel model;
+    double zOffset = 0.0;
+};
+
 // 金属金色材质：暖金扩散色 + 暖色强高光 + 高光亮度，营造金属光泽。
 // 关键点：必须从命名材质（NOM_GOLD，物理材质 Graphic3d_MATERIAL_PHYSIC）构造，再改各颜色分量。
 // 直接用默认构造 Graphic3d_MaterialAspect m; 得到的是 ASPECT 类型材质，其 DiffuseColor 会被
@@ -243,6 +265,18 @@ Graphic3d_MaterialAspect metalSilver()
     m.SetSpecularColor(Quantity_Color(1.00, 1.00, 1.00, Quantity_TOC_RGB));
     m.SetEmissiveColor(Quantity_Color(0.00, 0.00, 0.00, Quantity_TOC_RGB));
     m.SetShininess(0.90f);
+    return m;
+}
+
+// 测球材质：红色塑料/陶瓷质感（探针测球，与 2D 示意图的红球一致）。
+Graphic3d_MaterialAspect metalRed()
+{
+    Graphic3d_MaterialAspect m(Graphic3d_NOM_PLASTIC);
+    m.SetAmbientColor(Quantity_Color(0.30, 0.04, 0.04, Quantity_TOC_RGB));
+    m.SetDiffuseColor(Quantity_Color(0.78, 0.14, 0.14, Quantity_TOC_RGB));
+    m.SetSpecularColor(Quantity_Color(0.90, 0.55, 0.55, Quantity_TOC_RGB));
+    m.SetEmissiveColor(Quantity_Color(0.00, 0.00, 0.00, Quantity_TOC_RGB));
+    m.SetShininess(0.55f);
     return m;
 }
 
@@ -352,15 +386,18 @@ TopoDS_Shape makeToolShape(const QString& kind)
     return revolveEdges(edges);
 }
 
-// 球头立铣刀（球头刀）：切削部（金色）= 半球刀尖 + 圆柱刃部；刀杆（银色）= 上段圆柱。
-// 尺寸由参数 D（直径）/ LC（刃长）/ LT（总长）/ DB（刀杆直径）决定；球头半径 = D/2。
+// 立铣刀（球头刀 / 平底刀 / 牛鼻刀）：切削部（金色）刀尖几何按圆角半径 R 区分 + 圆柱/锥刃部；
+//   R<=0        → 平底；R>=D/2 → 球头（半球）；0<R<D/2 → 牛鼻（平底 + 底棱圆角 R）。
+// 刀杆（银色）= 上段圆柱或台阶两段。
+// 尺寸由参数 D（直径）/ R（圆角半径）/ LC（刃长）/ LT（总长）/ DB（刀杆直径）决定。
 // 非刃部（刀杆）按 mode 区分：0/2 = 笔直单段直杆（DB），1 = 台阶两段（D1/L1 + D2/L2）。
-std::vector<ToolPart> makeBallMillParts(const QVariantMap& params)
+std::vector<ToolPart> makeEndMillParts(const QVariantMap& params)
 {
     const double D  = paramValue(params, "D", 10.0);
+    const double R  = paramValue(params, "R", 0.0);                        // 圆角半径（牛鼻刀）
     const double LC = paramValue(params, "LC", 30.0);
     const double LT = paramValue(params, "LT", 100.0);
-    const double B  = paramValue(params, "B", 0.0);                       // 锥度：刃部顶径 = D + B
+    const double B  = paramValue(params, "B", 0.0);                        // 锥度：刃部顶径 = D + B
     const double DB = paramValue(params, "DB", 0.0);
     const int    mode = static_cast<int>(paramValue(params, "mode", 0.0));
     const double D1 = paramValue(params, "D1", 0.0);
@@ -368,24 +405,56 @@ std::vector<ToolPart> makeBallMillParts(const QVariantMap& params)
     const double D2 = paramValue(params, "D2", 0.0);
     const double L2 = paramValue(params, "L2", 0.0);
 
-    const double fluteR    = std::max(D / 2.0, 0.1);                      // 刃部底半径 D/2（球头）
-    const double fluteTopR = std::max((D + B) / 2.0, 0.1);                // 刃部顶半径 (D+B)/2（B>0 时锥面）
-    const double ballR  = fluteR;                                         // 球头半径 = D/2
-    const double LCt = std::max(LC, 0.5);                                 // 刃长（防退化）
-    const double LTt = std::max(LT, LCt + 0.5);                           // 总长（须大于刃长）
+    const double fluteR    = std::max(D / 2.0, 0.1);                       // 刃部底半径 D/2
+    const double fluteTopR = std::max((D + B) / 2.0, 0.1);                 // 刃部顶半径 (D+B)/2（B>0 时锥面）
+    const double LCt = std::max(LC, 0.5);                                  // 刃长（防退化）
+    const double LTt = std::max(LT, LCt + 0.5);                            // 总长（须大于刃长）
+
+    // 刀尖类型：R<=0 平底、R>=D/2 球头、0<R<D/2 牛鼻（圆角半径夹到 [0, D/2]）。
+    const double cornerR = std::min(std::max(R, 0.0), fluteR);
+    const bool ballTip = (cornerR >= fluteR - 1e-9);
+    const bool bullTip = (!ballTip && cornerR > 0.0);
 
     std::vector<ToolPart> parts;
 
-    // 切削部（金色）：刃部（B>0 时锥面，顶径 D+B；B=0 时圆柱）+ 底部半球，z ∈ [-ballR, LCt]
-    parts.push_back({ revolveEdges({
-            lineEdge(0.0, LCt, fluteTopR, LCt),                           // 顶面（半径 (D+B)/2）
-            lineEdge(fluteTopR, LCt, fluteR, 0.0),                        // 侧面（顶 (D+B)/2 → 底 D/2，锥面/圆柱）
-            arcEdge(gp_Pnt(fluteR, 0.0, 0.0),
-                    gp_Pnt(ballR * 0.70710678, 0.0, -ballR * 0.70710678),
-                    gp_Pnt(0.0, 0.0, -ballR)),
-            lineEdge(0.0, -ballR, 0.0, LCt)
-        }), metalGold(),
-        Quantity_Color(0.85, 0.62, 0.06, Quantity_TOC_RGB), 0.0 });
+    // 切削部（金色）：刃部（B>0 时锥面，顶径 D+B；B=0 时圆柱）+ 刀尖。
+    if (ballTip) {
+        // 球头：底部半球（半径 D/2）
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, LCt, fluteTopR, LCt),                        // 顶面（半径 (D+B)/2）
+                lineEdge(fluteTopR, LCt, fluteR, 0.0),                     // 侧面（顶 (D+B)/2 → 底 D/2）
+                arcEdge(gp_Pnt(fluteR, 0.0, 0.0),
+                        gp_Pnt(fluteR * 0.70710678, 0.0, -fluteR * 0.70710678),
+                        gp_Pnt(0.0, 0.0, -fluteR)),                        // 底部半球
+                lineEdge(0.0, -fluteR, 0.0, LCt)                           // 轴线
+            }), metalGold(),
+            Quantity_Color(0.85, 0.62, 0.06, Quantity_TOC_RGB), 0.0 });
+    } else if (bullTip) {
+        // 牛鼻：平底（z=0 为最低点，底径 D-2R）+ 底棱圆角（半径 R）。
+        // 圆角在平底之上、圆柱壁与底圆之间：圆心 (r-R, +R)，圆弧从壁底 (r, R) 向上
+        // 过渡到平底边 (r-R, 0)，即 1/4 圆弧。侧壁只延伸到 z=+R，平底仍是整刀最低面。
+        const double r  = fluteR;                                          // 底半径 D/2
+        const double rr = cornerR;                                         // 圆角半径
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, LCt, fluteTopR, LCt),                        // 顶面
+                lineEdge(fluteTopR, LCt, r, rr),                           // 侧面（下沿到圆角上端 z=+rr）
+                arcEdge(gp_Pnt(r, 0.0, rr),
+                        gp_Pnt(r - rr * (1.0 - 0.70710678), 0.0, rr * (1.0 - 0.70710678)),
+                        gp_Pnt(r - rr, 0.0, 0.0)),                         // 底棱圆角（1/4 圆弧，向上）
+                lineEdge(r - rr, 0.0, 0.0, 0.0),                           // 平底（z=0）
+                lineEdge(0.0, 0.0, 0.0, LCt)                               // 轴线
+            }), metalGold(),
+            Quantity_Color(0.85, 0.62, 0.06, Quantity_TOC_RGB), 0.0 });
+    } else {
+        // 平底
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, LCt, fluteTopR, LCt),                        // 顶面（半径 (D+B)/2）
+                lineEdge(fluteTopR, LCt, fluteR, 0.0),                     // 侧面（顶 (D+B)/2 → 底 D/2）
+                lineEdge(fluteR, 0.0, 0.0, 0.0),                           // 平底
+                lineEdge(0.0, 0.0, 0.0, LCt)                              // 轴线
+            }), metalGold(),
+            Quantity_Color(0.85, 0.62, 0.06, Quantity_TOC_RGB), 0.0 });
+    }
 
     // 非刃部（刀杆，银色）：台阶模式 = 刃部顶 → D1 连接圆 → 主杆段(D2) 三段连续回转；
     // 其余（笔直/坐标化）= 单段直杆（DB，DB=0 时与刃部同径）。
@@ -428,14 +497,88 @@ std::vector<ToolPart> makeBallMillParts(const QVariantMap& params)
     return parts;
 }
 
+// 探针（球头探针 / 雷尼绍探头）：红色测球 + 银色测杆。
+// 参数语义（自测球最低点 z=0 向上量，与 ProbeParamsPanel 的台阶模式一致）：
+//   D  = 测球直径（红色球，最低点 z=0、球心 z=D/2）
+//   D1 = 细杆直径，L1 = 台阶（锥面）下端高度
+//   D2 = 粗杆直径，L2 = 台阶（锥面）上端高度（粗杆底面）
+//   LT = 总长；DB = 笔直模式杆径（mode=0）
+// mode：0=笔直（单径杆）1=台阶（细杆→锥面→粗杆）2=坐标化（暂按笔直绘制）
+std::vector<ToolPart> makeProbeParts(const QVariantMap& params)
+{
+    const double D  = paramValue(params, "D", 3.0);
+    const double DB = paramValue(params, "DB", 2.0);
+    const double D1 = paramValue(params, "D1", 2.0);
+    const double L1 = paramValue(params, "L1", 33.5);
+    const double D2 = paramValue(params, "D2", 4.0);
+    const double L2 = paramValue(params, "L2", 38.0);
+    const double LT = paramValue(params, "LT", 41.5);
+    const int    mode = static_cast<int>(paramValue(params, "mode", 1.0));
+
+    const double ballR = std::max(D / 2.0, 0.1);
+    const double LTt   = std::max(LT, 2.0 * ballR + 1.0);
+
+    std::vector<ToolPart> parts;
+
+    // 测球（红色整球）：半个圆弧 + 半平面轮廓绕 Z 轴回转成球。
+    {
+        const double k = ballR * 0.70710678;
+        parts.push_back({ revolveEdges({
+                arcEdge(gp_Pnt(0.0, 0.0, 0.0),
+                        gp_Pnt(k, 0.0, ballR - k),
+                        gp_Pnt(ballR, 0.0, ballR)),                 // 下半球（最低点 → 赤道）
+                arcEdge(gp_Pnt(ballR, 0.0, ballR),
+                        gp_Pnt(k, 0.0, ballR + k),
+                        gp_Pnt(0.0, 0.0, 2.0 * ballR)),             // 上半球（赤道 → 顶点）
+                lineEdge(0.0, 2.0 * ballR, 0.0, 0.0)                // 轴线
+            }), metalRed(),
+            Quantity_Color(0.78, 0.14, 0.14, Quantity_TOC_RGB), 0.0 });
+    }
+
+    // 测杆（银色）：从测球内部（球心高度）起，避免与测球接缝穿帮。
+    const double zStart = ballR;
+    if (mode == 1 && D1 > 0.0 && D2 > 0.0 && L1 > zStart && L2 > L1) {
+        const double r1 = std::max(D1 / 2.0, 0.1);
+        const double r2 = std::max(D2 / 2.0, 0.1);
+        const double zTop = std::max(LTt, L2 + 0.5);
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, zStart, r1, zStart),      // 下端面（藏在测球内）
+                lineEdge(r1, zStart, r1, L1),           // 细杆圆柱
+                lineEdge(r1, L1, r2, L2),               // 台阶锥面（细杆 → 粗杆）
+                lineEdge(r2, L2, r2, zTop),             // 粗杆圆柱
+                lineEdge(r2, zTop, 0.0, zTop),          // 顶面
+                lineEdge(0.0, zTop, 0.0, zStart)        // 轴线
+            }), metalSilver(),
+            Quantity_Color(0.55, 0.58, 0.63, Quantity_TOC_RGB), 0.0 });
+    } else {
+        // 笔直 / 坐标化：单径测杆
+        const double r = (DB > 0.0) ? DB / 2.0 : (D1 > 0.0 ? D1 / 2.0 : 1.0);
+        const double zTop = std::max(LTt, zStart + 1.0);
+        parts.push_back({ revolveEdges({
+                lineEdge(0.0, zStart, r, zStart),
+                lineEdge(r, zStart, r, zTop),
+                lineEdge(r, zTop, 0.0, zTop),
+                lineEdge(0.0, zTop, 0.0, zStart)
+            }), metalSilver(),
+            Quantity_Color(0.55, 0.58, 0.63, Quantity_TOC_RGB), 0.0 });
+    }
+
+    return parts;
+}
+
 // 刀柄零件（参数化段生成，深灰金属）；在 makeToolParts 之前前向声明，供刀具/刀柄统一入口调用。
 std::vector<ToolPart> makeHolderParts(const QString& holderKind, const QVariantMap& params);
 
-// 按类型 + 参数生成刀具零件；球头刀走参数化双色路径，刀柄走参数化段路径，其余类型沿用单件银色兜底。
+// 按类型 + 参数生成刀具零件；球头刀/平底刀/牛鼻刀走参数化双色路径（刀尖几何由 R 决定），
+// 刀柄走参数化段路径，其余类型沿用单件银色兜底。
 std::vector<ToolPart> makeToolParts(const QString& kind, const QVariantMap& params)
 {
-    if (kind == "ball")
-        return makeBallMillParts(params);
+    if (kind == "ball" || kind == "flat" || kind == "bull")
+        return makeEndMillParts(params);
+
+    // 探针（球头探针 / 雷尼绍探头）：红色测球 + 银色测杆，参数驱动（D/D1/L1/D2/L2/LT/DB）。
+    if (kind == "probe_ball" || kind == "renishaw")
+        return makeProbeParts(params);
 
     // 刀柄类型统一走参数化段生成（深灰金属），与装配模式一致，避免单独预览时退回旧银色轮廓。
     if (kind == "holder_param" || kind == "holder_coord")
@@ -543,7 +686,62 @@ double partsMaxZ(const std::vector<ToolPart>& parts)
     return mz > -1e299 ? mz : 0.0;
 }
 
+// 一组零件的最低 Z 坐标（刀具沿 +Z 向上、以刀尖为原点建模时即刀尖位置）。
+// 球头刀的球心在 z=0、刀尖在 z=-R，故其 minZ 为负；平底刀为 0。把零件整体上移 -minZ
+// 即可让刀尖落在 z=0，再按刀位点平移就能让刀尖（而非刀心/刀体）对齐到刀位点。
+double partsMinZ(const std::vector<ToolPart>& parts)
+{
+    double mz = 1e300;
+    for (const auto& p : parts) {
+        Bnd_Box box;
+        BRepBndLib::Add(p.shape, box);
+        if (box.IsVoid())
+            continue;
+        double xmin = 0, ymin = 0, zmin = 0, xmax = 0, ymax = 0, zmax = 0;
+        box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+        mz = std::min(mz, zmin);
+    }
+    return mz < 1e299 ? mz : 0.0;
+}
+
 } // namespace
+
+// 把「局部 +Z 刀轴」旋转到世界刀轴 (i,j,k) 的旋转变换（绕原点）。刀具零件沿 +Z 向上建模；
+// 三轴刀路 (i,j,k)=(0,0,1) 时返回恒等变换（零向量/NaN 兜底为绕 X 轴 180°，避免退化）。
+gp_Trsf makeToolAxisRotation(double i, double j, double k)
+{
+    gp_Trsf rot;
+    const gp_Vec axis(i, j, k);
+    if (axis.SquareMagnitude() < 1e-18) {
+        rot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), kPi);
+        return rot;
+    }
+    const gp_Dir to(axis);
+    const gp_Dir z(0.0, 0.0, 1.0);
+    if (to.IsParallel(z, 1e-9)) {
+        // 与 +Z 平行：同向无需旋转；反向（刀轴朝 -Z）绕 X 轴转 180°。
+        if (to.Dot(z) < 0.0)
+            rot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), kPi);
+        return rot;
+    }
+    const gp_Dir rotAxis = z.Crossed(to);
+    rot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), rotAxis), z.Angle(to));
+    return rot;
+}
+
+// 刀具放置变换：先沿 -Z 平移 tipOffsetZ（把刀尖对齐到原点），再绕原点把 +Z 刀轴转到 (i,j,k)，
+// 最后平移到世界刀位点 (x,y,z)。OCCT 复合变换 T = toWorld * rot * toOrigin，应用顺序为
+// toOrigin → rot → toWorld（刀尖仍落在 (x,y,z)，仅朝向随刀轴变化）。
+gp_Trsf makeAptToolTrsf(double x, double y, double z, double i, double j, double k,
+                        double tipOffsetZ)
+{
+    gp_Trsf toOrigin;
+    toOrigin.SetTranslation(gp_Vec(0.0, 0.0, -tipOffsetZ));
+    const gp_Trsf rot = makeToolAxisRotation(i, j, k);
+    gp_Trsf toWorld;
+    toWorld.SetTranslation(gp_Vec(x, y, z));
+    return toWorld * rot * toOrigin;
+}
 
 // ---------------------------------------------------------------------------
 // Renderer
@@ -577,7 +775,7 @@ public:
         if (viewport->window())
             m_input.devicePixelRatio = viewport->window()->devicePixelRatio();
         viewport->m_input->wheelDelta = 0;   // 消费累计的滚轮增量
-        viewport->m_input->importPath.clear();   // 消费待导入请求
+        viewport->m_input->importPaths.clear();   // 消费待导入请求
         viewport->m_input->exportPath.clear();   // 消费待导出请求
         viewport->m_input->toolShapeKind.clear();   // 消费待显示刀具模型请求
         viewport->m_input->toolParams.clear();      // 消费待显示刀具模型的参数
@@ -587,6 +785,20 @@ public:
         viewport->m_input->pendingPickMode = -1;      // 消费待切换拾取模式请求
         viewport->m_input->pendingGridVisible = -1;   // 消费待切换网格显示请求
         viewport->m_input->pendingOriginVisible = -1; // 消费待切换坐标系显示请求
+        viewport->m_input->pendingModelShowIds.clear(); // 消费待显示模型请求
+        viewport->m_input->pendingModelHideIds.clear(); // 消费待隐藏模型请求
+        viewport->m_input->pendingSelectModelId = 0;    // 消费待选中模型请求
+        viewport->m_input->toolpathLines.clear();       // 消费待显示刀路请求
+        viewport->m_input->pendingClearToolpath = false; // 消费清除刀路请求
+        viewport->m_input->aptSegments.clear();          // 消费待显示 APT 刀路请求
+        viewport->m_input->applyAptToolpath = false;     // 消费「替换 APT 刀路」请求
+        viewport->m_input->pendingClearAptToolpath = false; // 消费清除 APT 刀路请求
+        viewport->m_input->hasAptTool = false;           // 消费「叠加 APT 刀具」请求（只建一次，勿每帧重建）
+        viewport->m_input->moveAptTool = false;          // 消费「移动 APT 刀具」请求
+        viewport->m_input->pendingAptToolVisible = -1;   // 消费「切换 APT 刀具显隐」请求
+        viewport->m_input->revealAptToolpath = false;    // 消费「仿真渐进显示 APT 刀路」请求
+        viewport->m_input->aptRevealPartial.clear();
+        viewport->m_input->pendingClearModels = false;   // 消费清除全部模型请求
     }
 
     void render() override
@@ -600,15 +812,27 @@ public:
         if (m_view.IsNull())
             return;
 
-        // 处理「导入模型」请求：把文件读取放到后台线程执行（渲染线程不阻塞），
+        // 处理「导入模型」请求：把文件路径加入后台导入队列（一次一个，完成后自动续下一个），
         // 这样状态栏进度条（由场景图渲染线程绘制）才能在读取期间持续刷新。
-        if (!m_input.importPath.isEmpty()) {
-            this->startImport(m_input.importPath);
-            m_input.importPath.clear();
+        if (!m_input.importPaths.isEmpty()) {
+            for (const QString& path : m_input.importPaths)
+                m_importQueue.push_back(path);
+            m_input.importPaths.clear();
         }
 
-        // 若后台读取已完成，在渲染线程应用解析结果（替换显示几何 / 写回状态栏）
+        // 空闲时启动下一个排队导入（同一时刻只允许一个后台读取）
+        if (!m_importBusy && !m_importQueue.empty()) {
+            this->startImport(m_importQueue.front());
+            m_importQueue.pop_front();
+        }
+
+        // 若后台读取已完成，在渲染线程应用解析结果（把模型添加到场景 / 写回状态栏与模型树）
         this->applyImportResultIfReady();
+
+        // 若结果刚应用完且仍有排队文件，安排一次重绘以启动下一个导入。
+        // 走 QueuedConnection 把 update() 投递到 GUI 线程事件循环，绝不在渲染线程直接调用 update()。
+        if (!m_importBusy && !m_importQueue.empty() && m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport]() { vp->update(); }, Qt::QueuedConnection);
 
         // 处理「导出模型」请求：在渲染线程把当前几何写入指定文件
         if (!m_input.exportPath.isEmpty()) {
@@ -636,6 +860,79 @@ public:
         if (m_input.pendingOriginVisible >= 0) {
             this->applyOriginVisibility(m_input.pendingOriginVisible != 0);
             m_input.pendingOriginVisible = -1;
+        }
+
+        // 处理「模型树」请求：显示/隐藏模型、选中模型（QML 写入，渲染线程应用后回写状态）
+        for (int id : m_input.pendingModelShowIds)
+            this->setModelVisibleInternal(id, true);
+        for (int id : m_input.pendingModelHideIds)
+            this->setModelVisibleInternal(id, false);
+        if (m_input.pendingSelectModelId > 0)
+            this->selectModelInternal(m_input.pendingSelectModelId);
+        m_input.pendingModelShowIds.clear();
+        m_input.pendingModelHideIds.clear();
+        m_input.pendingSelectModelId = 0;
+
+        // 打开项目时先清空旧工程的模型与刀路（GUI 端「模型」树同步清空）。
+        if (m_input.pendingClearModels) {
+            this->clearAllModelsInternal();
+            m_input.pendingClearModels = false;
+        }
+
+        // 处理「显示刀路」请求（CamController 生成后经 QML 写入）。
+        if (m_input.pendingClearToolpath) {
+            this->clearToolpathInternal();
+            m_input.pendingClearToolpath = false;
+        } else if (!m_input.toolpathLines.isEmpty()) {
+            this->applyToolpathInternal(m_input.toolpathLines);
+            m_input.toolpathLines.clear();
+        }
+
+        // 处理「清除 APT 刀路 + 刀具」请求（公开 clearAptToolpath / 打开项目）。
+        if (m_input.pendingClearAptToolpath) {
+            this->clearAptToolpathInternal();
+            this->clearAptToolInternal();
+            m_input.pendingClearAptToolpath = false;
+        }
+
+        // 处理「替换 APT 刀路」请求（导入 / 仿真渐进显示）：只换刀路对象，不动刀具。
+        if (m_input.applyAptToolpath) {
+            this->applyAptToolpathInternal(m_input.aptSegments);
+            m_input.applyAptToolpath = false;
+            m_input.aptSegments.clear();
+        }
+
+        // 处理「在 APT 刀路上叠加刀具」请求（CamController 解析 APT 后写入）：生成刀具回转体并
+        // 累加到场景（不清除模型/刀路）。
+        if (m_input.hasAptTool) {
+            this->applyAptToolInternal(m_input.aptToolKind, m_input.aptToolParams,
+                                       m_input.aptToolX, m_input.aptToolY, m_input.aptToolZ,
+                                       m_input.aptToolI, m_input.aptToolJ, m_input.aptToolK);
+            m_input.hasAptTool = false;
+            m_input.aptToolKind.clear();
+            m_input.aptToolParams.clear();
+        }
+
+        // 处理「移动 APT 刀具」请求（仿真每帧）：只更新刀具位置/朝向变换，不重建几何。
+        if (m_input.moveAptTool) {
+            this->moveAptToolInternal(m_input.moveAptToolX, m_input.moveAptToolY,
+                                      m_input.moveAptToolZ,
+                                      m_input.moveAptToolI, m_input.moveAptToolJ,
+                                      m_input.moveAptToolK);
+            m_input.moveAptTool = false;
+        }
+
+        // 处理「切换 APT 刀具显隐」请求（仿真按源行驱动：调刀显示 / 退刀隐藏）：只切可见性。
+        if (m_input.pendingAptToolVisible >= 0) {
+            this->setAptToolVisibleInternal(m_input.pendingAptToolVisible != 0);
+            m_input.pendingAptToolVisible = -1;
+        }
+
+        // 处理「仿真渐进显示 APT 刀路」请求：逐段切可见性 + 重建当前部分段，不整条重建。
+        if (m_input.revealAptToolpath) {
+            this->revealAptToolpathInternal(m_input.aptRevealFullCount, m_input.aptRevealPartial);
+            m_input.revealAptToolpath = false;
+            m_input.aptRevealPartial.clear();
         }
 
         // 处理「显示刀具/装配模型」请求（刀具库 3D 窗口写入）：生成对应回转体并替换当前显示几何。
@@ -670,28 +967,10 @@ public:
             this->advanceCameraAnimation();
         m_view->Redraw();
 
-        // TEMP 诊断：导入模型后截取一帧，用于定位「着色带边」边线虚线问题。
-        // camx_fbo_dump.png = OCCT 实际渲染进 FBO 的画面（即 Qt Quick 采样显示的纹理）；
-        // camx_occt_dump.png = 同一 GL 上下文下 OCCT 自己的离屏渲染，用于对比二者是否一致。
-        if (m_debugDumpFrame) {
-            m_debugDumpFrame = false;
-            if (m_fbo) {
-                const QImage img = m_fbo->toImage();
-                img.save(QStringLiteral("C:/Users/BYTELPH/Desktop/CAMX/build/camx_fbo_dump.png"));
-            }
-            m_debugDumpOcct = true;
-        }
-
         Mayo::QtOpenGlUtils::resetGlStateAfterOcct(m_view);
 
         if (m_fbo)
             m_fbo->release();
-
-        if (m_debugDumpOcct) {
-            m_debugDumpOcct = false;
-            if (!m_view.IsNull())
-                m_view->Dump("C:/Users/BYTELPH/Desktop/CAMX/build/camx_occt_dump.png");
-        }
 
         m_renderedOnce = true;
     }
@@ -725,6 +1004,11 @@ private:
         // OCCT 给每个视图默认一个暗色渐变背景；只调 SetBackgroundColor 改的是「均匀色」，
         // 渐变仍在生效，导致背景实际仍是暗色。这里显式把渐变关掉，让均匀背景色真正显示。
         m_view->SetBgGradientColors(bgColor, bgColor, Aspect_GradientFillMethod_None);
+
+        // 渲染质量：自适应抗锯齿（FXAA），让模型边缘/高光更平滑。
+        // 用 FXAA 而非 MSAA（NbMsaaSamples），因视口 FBO 由 Qt Quick 以默认格式（单采样）创建，MSAA 不生效。
+        Graphic3d_RenderingParams& renderParams = m_view->ChangeRenderingParams();
+        renderParams.IsAntialiasingEnabled = Standard_True;
 
         // 右上角视图立方体 + 原点坐标轴（参考 Mayo）。预览模式（刀具库 3D 窗口）只显示刀具，
         // 不添加视图立方体与原点坐标轴，避免干扰。
@@ -798,7 +1082,17 @@ private:
         configureFaceStyle(Prs3d_TypeOfHighlight_LocalSelected);
     }
 
-    // 清除当前所有显示对象（并释放 XCAF 文档引用）。
+    // 单个已导入模型的登记：id / 显示名 / 几何（供导出）/ XCAF 文档（保活供着色）/ AIS 显示对象。
+    struct ModelEntry {
+        int id = 0;
+        QString name;
+        TopoDS_Shape shape;
+        Mayo::OccHandle<TDocStd_Document> document;
+        std::vector<Mayo::GraphicsObjectPtr> objects;
+        bool visible = true;
+    };
+
+    // 清除当前所有显示对象（供刀具库预览视口替换几何；主视口导入走 addImportedModel 累加）。
     void clearCurrentObjects()
     {
         for (const auto& object : m_currentObjects) {
@@ -806,10 +1100,14 @@ private:
                 m_scene->eraseObject(object);
         }
         m_currentObjects.clear();
-        m_document = Mayo::OccHandle<TDocStd_Document>();
+        m_models.clear();
+        m_selectedModelId = 0;
+        m_nextModelId = 1;
+        m_currentShape = TopoDS_Shape();
+        m_isMesh = false;
     }
 
-    // 把单个显示对象加入场景并登记（供显示模式切换 / 清除）。
+    // 把单个显示对象加入场景并登记（供刀具库预览视口使用）。
     void addDisplayObject(const Mayo::GraphicsObjectPtr& object)
     {
         if (object.IsNull())
@@ -818,34 +1116,127 @@ private:
         m_currentObjects.push_back(object);
     }
 
-    // 替换当前显示的几何为指定 shape：按网格型/实体型创建对应的 AIS 显示对象，
-    // 应用默认显示模式，并把生效的模式/类型写回 GUI 线程供下拉框回显。
-    void setShape(const TopoDS_Shape& shape)
+    // —— 多模型管理（主视口导入路径） ——
+
+    ModelEntry* findModel(int id)
     {
-        if (shape.IsNull())
-            return;
+        for (auto& m : m_models)
+            if (m.id == id)
+                return &m;
+        return nullptr;
+    }
+    const ModelEntry* findModel(int id) const
+    {
+        for (const auto& m : m_models)
+            if (m.id == id)
+                return &m;
+        return nullptr;
+    }
 
-        this->clearCurrentObjects();
-        m_currentShape = shape;
-        m_isMesh = Mayo::isMeshShape(shape);
-        this->addDisplayObject(Mayo::createDisplayObject(shape));
-        if (m_currentObjects.empty()) {
+    // 重建「当前显示对象/形状/类型」：汇总所有可见模型的对象（选中模型对象排最前，使显示
+    // 模式/拾取的「首个对象」回显对应选中模型），并取选中模型（缺省最后一个可见模型）的
+    // 形状/类型供导出与显示模式回显。
+    void rebuildFlatState()
+    {
+        m_currentObjects.clear();
+        const ModelEntry* sel = this->findModel(m_selectedModelId);
+        const auto pushObjects = [this](const ModelEntry& e) {
+            for (const auto& o : e.objects)
+                if (!o.IsNull())
+                    m_currentObjects.push_back(o);
+        };
+        if (sel && sel->visible)
+            pushObjects(*sel);
+        for (const auto& m : m_models)
+            if (m.visible && (!sel || m.id != sel->id))
+                pushObjects(m);
+
+        const ModelEntry* target = (sel && sel->visible) ? sel : nullptr;
+        if (!target)
+            for (auto it = m_models.rbegin(); it != m_models.rend(); ++it)
+                if (it->visible) { target = &*it; break; }
+
+        if (target) {
+            m_currentShape = target->shape;
+            m_isMesh = target->shape.IsNull() ? false : Mayo::isMeshShape(target->shape);
+        } else {
             m_currentShape = TopoDS_Shape();
-            return;
+            m_isMesh = false;
         }
+    }
 
-        // 默认显示模式：实体 → 着色带边；网格 → 着色。同时清掉上一个模型遗留的 HLR 状态。
-        const int defaultMode = m_isMesh
-            ? int(Mayo::DisplayMode::MeshShaded)
-            : int(Mayo::DisplayMode::ShapeShadedWithEdges);
-        this->applyDisplayModeInternal(defaultMode);
-
-        // 导入会重置各对象的选择模式为默认整体，这里按当前拾取模式重新激活对应选择模式
+    // 选中某个模型：设为导出目标、重建显示对象列表、重放当前显示/拾取模式并回写 GUI。
+    void selectModelInternal(int id)
+    {
+        if (!this->findModel(id))
+            return;
+        m_selectedModelId = id;
+        this->rebuildFlatState();
+        this->applyDisplayModeInternal(m_activeDisplayMode);
         this->applyPickSelectionModes();
+        this->reportModelSelected(id);
+        m_view->Invalidate();
+    }
+
+    // 显示/隐藏某个模型：切换其各显示对象的可见性并重建显示对象列表，回写 GUI。
+    void setModelVisibleInternal(int id, bool on)
+    {
+        ModelEntry* m = this->findModel(id);
+        if (!m || m->visible == on)
+            return;
+        m->visible = on;
+        for (const auto& o : m->objects)
+            if (!o.IsNull())
+                m_scene->setObjectVisible(o, on);
+        this->rebuildFlatState();
+        this->reportModelVisible(id, on);
+        m_view->Invalidate();
+    }
+
+    // 添加一个导入的模型到场景（不替换已有模型）：创建显示对象、加入场景、登记条目并选中。
+    // 返回 false 表示没有可显示的几何（未添加任何模型）。
+    bool addImportedModel(const QString& name, const TopoDS_Shape& shape,
+                          const Mayo::OccHandle<TDocStd_Document>& document)
+    {
+        std::vector<Mayo::GraphicsObjectPtr> objects;
+        if (!document.IsNull())
+            objects = Mayo::createDisplayObjects(document);
+        else
+            objects.push_back(Mayo::createDisplayObject(shape));
+
+        std::vector<Mayo::GraphicsObjectPtr> valid;
+        for (const auto& o : objects)
+            if (!o.IsNull())
+                valid.push_back(o);
+        if (valid.empty())
+            return false;
+
+        ModelEntry entry;
+        entry.id = m_nextModelId++;
+        entry.name = name;
+        entry.shape = shape;
+        entry.document = document;
+        entry.objects = std::move(valid);
+        entry.visible = true;
+        m_models.push_back(std::move(entry));
+
+        for (const auto& o : m_models.back().objects)
+            m_scene->addObject(o);
+
+        // 先登记模型到 GUI 端「模型」树，再选中——保证 GUI 端按序收到「添加 → 选中」，
+        // 避免选中事件先到而条目尚未登记，导致新模型在树里未高亮。
+        this->reportModelAdded(m_models.back().id, name);
+        // 选中新模型并重放当前显示模式（不再按新模型类型强制回退到默认模式）。
+        // selectModelInternal → applyDisplayModeInternal 会逐对象应用当前模式；新导入的
+        // 网格/形状对象若与当前模式不匹配，会保留其构造时的默认表示，并由
+        // currentDisplayMode 回读首个对象的真实模式回写 GUI。这样连续导入多个模型时，
+        // 用户先前选择的显示模式不会被每个后续导入强制重置。
+        this->selectModelInternal(m_models.back().id);
 
         m_view->FitAll(0.1, false);
         m_view->ZFitAll();
         m_view->Invalidate();
+        return true;
     }
 
     // 生成并显示指定类型的刀具模型（渲染线程）：按 kind + 参数生成切削部/刀杆等多个回转体，
@@ -872,13 +1263,98 @@ private:
             }
         }
 
-        if (parts.empty())
+        // 探针：若指定了探头座（probeHead），把其 STEP 模型加载并平移到测杆顶部相接；
+        // 若还指定了探头接口刀柄（probeHolder），再把它接到探头座顶部。这两个 STEP 模型
+        // 走 XCAFPrs_AISObject 渲染，还原其原始多部件颜色（不压成单一金属色）。
+        std::vector<ProbeStepPart> stepParts;
+        if (kind == "probe_ball") {
+            const QString head = params.value(QStringLiteral("probeHead")).toString().trimmed();
+            if (!head.isEmpty()) {
+                const ProbeStepModel headModel =
+                    this->loadProbeStep(QStringLiteral("probe_head"), head);
+                if (!headModel.document.IsNull()) {
+                    stepParts.push_back({ headModel, partsMaxZ(parts) });
+                }
+            }
+
+            const QString holder = params.value(QStringLiteral("probeHolder")).toString().trimmed();
+            if (!holder.isEmpty()) {
+                const ProbeStepModel holderModel =
+                    this->loadProbeStep(QStringLiteral("holder_interface"), holder);
+                if (!holderModel.document.IsNull()) {
+                    // 刀柄要接到「测杆 + 探头座」的最顶部：探头座顶 = 测杆顶 + 探头座高。
+                    double headTop = partsMaxZ(parts);
+                    for (const auto& sp : stepParts)
+                        headTop = std::max(headTop, sp.model.zmax - sp.model.zmin + sp.zOffset);
+                    stepParts.push_back({ holderModel, headTop });
+                }
+            }
+        }
+
+        if (parts.empty() && stepParts.empty())
             return;
-        this->setToolParts(parts);
+        this->setToolParts(parts, stepParts);
+    }
+
+    // 加载探头座库下的 STEP 模型（probe_head_lib/<subdir>/<name>.stp，按「子目录/文件名」缓存）。
+    // 走 XCAF 读取以保留模型原始多部件颜色；同时计算整个模型包围盒的 zmin/zmax，供调用方
+    // 底部对齐 + 堆叠定位。模型原点可能不在其底面，故 zmin 用于把底部贴住其下方部件顶面。
+    ProbeStepModel loadProbeStep(const QString& subdir, const QString& name)
+    {
+        const QString cacheKey = subdir + QStringLiteral("/") + name;
+        const auto it = m_probeHeadCache.find(cacheKey);
+        if (it != m_probeHeadCache.end())
+            return it->second;
+
+        QString dir;
+#ifdef CAMX_LIBRARY_DIR
+        dir = QStringLiteral(CAMX_LIBRARY_DIR) + QStringLiteral("/probe_head_lib/") + subdir;
+#else
+        dir = QCoreApplication::applicationDirPath() + QStringLiteral("/library/probe_head_lib/") + subdir;
+#endif
+        const QString path = dir + QStringLiteral("/") + name + QStringLiteral(".stp");
+        std::string error;
+        ProbeStepModel model;
+        try {
+            TopoDS_Shape wholeShape;
+            model.document = Mayo::ShapeReader::readXcafDocument(
+                path.toUtf8().toStdString(), Mayo::ShapeFormat::Step, &wholeShape, &error);
+            if (!model.document.IsNull()) {
+                Mayo::meshDocument(model.document);
+                // 包围盒按整个模型（含子部件各自定位）计算 zmin/zmax。
+                Bnd_Box box;
+                BRepBndLib::Add(wholeShape, box);
+                if (!box.IsVoid()) {
+                    double xmin = 0, ymin = 0, zmin = 0, xmax = 0, ymax = 0, zmax = 0;
+                    box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+                    model.zmin = zmin;
+                    model.zmax = zmax;
+                }
+            }
+        }
+        catch (const Standard_Failure&) {
+            // 渲染线程无上层捕获，异常直达 std::terminate/abort；这里兜底吞掉，回退为不显示该部件。
+            model.document = Mayo::OccHandle<TDocStd_Document>();
+        }
+        catch (const std::exception&) {
+            model.document = Mayo::OccHandle<TDocStd_Document>();
+        }
+        catch (...) {
+            model.document = Mayo::OccHandle<TDocStd_Document>();
+        }
+        if (model.document.IsNull()) {
+            qWarning("Probe step load failed: %s (%s)", qUtf8Printable(path), error.c_str());
+            m_probeHeadCache[cacheKey] = model;
+            return model;
+        }
+
+        m_probeHeadCache[cacheKey] = model;
+        return model;
     }
 
     // 用多个零件替换当前显示几何：每个零件独立材质，统一着色带边显示（不透明）。
-    void setToolParts(const std::vector<ToolPart>& parts)
+    // stepParts 是探头的 STEP 模型，按原始颜色渲染并按 zOffset 底部对齐堆叠。
+    void setToolParts(const std::vector<ToolPart>& parts, const std::vector<ProbeStepPart>& stepParts)
     {
         this->clearCurrentObjects();
         m_currentShape = TopoDS_Shape();   // 刀具预览为程序化几何，不参与导出
@@ -886,6 +1362,8 @@ private:
 
         for (const auto& part : parts)
             this->addColoredPart(part);
+        for (const auto& sp : stepParts)
+            this->addColoredStepPart(sp);
         if (m_currentObjects.empty())
             return;
 
@@ -897,18 +1375,40 @@ private:
         m_view->Invalidate();
     }
 
-    // 把一个刀具零件网格化、设金属材质后加入场景（不透明，边线由显示模式统一绘制）。
-    void addColoredPart(const ToolPart& part)
+    // 把一个探头座 STEP 模型（XCAF 文档）按原始颜色渲染：创建 XCAFPrs_AISObject 还原
+    // 多部件颜色，并整体平移到 zOffset（底部对齐其下方部件顶面）。
+    void addColoredStepPart(const ProbeStepPart& sp)
+    {
+        if (sp.model.document.IsNull())
+            return;
+        const std::vector<Mayo::GraphicsObjectPtr> objects =
+            Mayo::createDisplayObjects(sp.model.document);
+        if (objects.empty())
+            return;
+
+        gp_Trsf trsf;
+        trsf.SetTranslation(gp_Vec(0.0, 0.0, sp.zOffset - sp.model.zmin));
+        for (const auto& object : objects) {
+            if (object.IsNull())
+                continue;
+            object->SetLocalTransformation(trsf);
+            this->addDisplayObject(object);
+        }
+    }
+
+    // 把一个刀具零件网格化、设金属材质，返回 AIS 对象（不加入任何集合，供 addColoredPart /
+    // APT 刀路叠加刀具复用）。
+    Mayo::GraphicsObjectPtr makeColoredPartObject(const ToolPart& part)
     {
         TopoDS_Shape shape = part.shape;
         if (shape.IsNull())
-            return;
+            return {};
         if (!Mayo::isMeshShape(shape))
             Mayo::meshShape(shape);
 
         const Mayo::GraphicsObjectPtr object = Mayo::createDisplayObject(shape);
         if (object.IsNull())
-            return;
+            return {};
         const auto aisShape = Mayo::OccHandle<AIS_Shape>::DownCast(object);
         if (!aisShape.IsNull()) {
             aisShape->SetMaterial(part.material);
@@ -918,38 +1418,15 @@ private:
             aisShape->SetColor(part.color);
             aisShape->SetTransparency(part.transparency);
         }
-        this->addDisplayObject(object);
+        return object;
     }
 
-    // 替换当前显示的几何为 XCAF 文档（STEP/IGES 路径）：每个顶层自由形状建一个带颜色的
-    // XCAFPrs_AISObject。文档需在本对象生命周期内保持存活（保存于 m_document）。
-    void setDocument(const Mayo::OccHandle<TDocStd_Document>& document, const TopoDS_Shape& wholeShape)
+    // 把一个刀具零件网格化、设金属材质后加入场景（不透明，边线由显示模式统一绘制）。
+    void addColoredPart(const ToolPart& part)
     {
-        if (document.IsNull())
-            return;
-
-        this->clearCurrentObjects();
-        m_document = document;
-        m_currentShape = wholeShape;
-        m_isMesh = false;
-
-        const std::vector<Mayo::GraphicsObjectPtr> objects = Mayo::createDisplayObjects(document);
-        for (const auto& object : objects)
+        const Mayo::GraphicsObjectPtr object = this->makeColoredPartObject(part);
+        if (!object.IsNull())
             this->addDisplayObject(object);
-        if (m_currentObjects.empty()) {
-            m_document = Mayo::OccHandle<TDocStd_Document>();
-            m_currentShape = TopoDS_Shape();
-            return;
-        }
-
-        const int defaultMode = int(Mayo::DisplayMode::ShapeShadedWithEdges);
-        this->applyDisplayModeInternal(defaultMode);
-
-        this->applyPickSelectionModes();
-
-        m_view->FitAll(0.1, false);
-        m_view->ZFitAll();
-        m_view->Invalidate();
     }
 
     // 在渲染线程应用显示模式（int → Mayo::DisplayMode，按对象类型过滤不适用项），
@@ -962,17 +1439,17 @@ private:
             return;
 
         const Mayo::DisplayMode dm = Mayo::DisplayMode(mode);
-        const bool applicable = m_isMesh
-            ? dm >= Mayo::DisplayMode::MeshWireframe
-            : dm <= Mayo::DisplayMode::ShapeShadedWithEdges;
 
-        if (applicable) {
-            for (const auto& object : m_currentObjects)
-                Mayo::applyDisplayMode(object, dm);
-        }
+        // 逐对象应用显示模式：Mayo::applyDisplayMode 内部按对象类型过滤不适用项
+        // （形状对象忽略网格模式、网格对象忽略形状模式）。多模型场景可能同时含
+        // 形状与网格对象，不能用单一 m_isMesh 标志一刀切 —— 否则当选中模型与
+        // 其余模型类型不一致时，另一类模型就永远切不动显示模式。
+        for (const auto& object : m_currentObjects)
+            Mayo::applyDisplayMode(object, dm);
 
-        // 所有显示对象类型一致、模式同步，读取首个对象即可得到生效模式。
+        // 生效模式按首个对象（选中模型）读取；同类型对象模式同步，读取一个即可。
         const int effective = int(Mayo::currentDisplayMode(m_currentObjects.front()));
+        m_activeDisplayMode = effective;
         this->reportDisplayMode(effective);
         this->reportIsMesh(m_isMesh);
     }
@@ -1136,11 +1613,12 @@ private:
             return;
         }
 
-        if (!document.IsNull())
-            this->setDocument(document, shape);
-        else
-            this->setShape(shape);
-        m_debugDumpFrame = true;   // TEMP 诊断：导入后下一帧截取渲染结果
+        if (!this->addImportedModel(fileName, shape, document)) {
+            const QString msg = QStringLiteral("导入失败：%1（未生成可显示几何）").arg(fileName);
+            qWarning("Model import failed (no display geometry): %s", qUtf8Printable(fileName));
+            this->reportImportStatus(msg);
+            return;
+        }
         this->reportImportStatus(QStringLiteral("已导入：%1").arg(fileName));
     }
 
@@ -1209,6 +1687,383 @@ private:
             QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, mesh]() {
                 vp->updateIsMeshModel(mesh);
             }, Qt::QueuedConnection);
+    }
+
+    // 把「模型已添加/可见性变化/选中变化」跨线程写回 GUI 线程，供「模型」树刷新
+    void reportModelAdded(int id, const QString& name)
+    {
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, id, name]() {
+                vp->addModelEntry(id, name);
+            }, Qt::QueuedConnection);
+    }
+    void reportModelVisible(int id, bool visible)
+    {
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, id, visible]() {
+                vp->updateModelVisible(id, visible);
+            }, Qt::QueuedConnection);
+    }
+    void reportModelSelected(int id)
+    {
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, id]() {
+                vp->updateModelSelected(id);
+            }, Qt::QueuedConnection);
+    }
+
+    // 清除全部模型与刀路（打开项目时替换几何），并清空 GUI 端「模型」树。
+    void clearAllModelsInternal()
+    {
+        if (!m_scene)
+            return;
+        for (auto& model : m_models) {
+            for (const auto& object : model.objects) {
+                if (!object.IsNull())
+                    m_scene->eraseObject(object);
+            }
+        }
+        m_models.clear();
+        this->clearToolpathInternal();
+        this->clearAptToolpathInternal();
+        this->clearAptToolInternal();
+        m_selectedModelId = 0;
+        m_nextModelId = 1;
+        this->rebuildFlatState();
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport]() {
+                vp->resetModelEntries();
+            }, Qt::QueuedConnection);
+        m_view->Invalidate();
+    }
+
+    // 把折线刀路转换成 AIS 线框对象：cutting 与 rapid 分成两个对象、两种颜色。
+    Mayo::GraphicsObjectPtr makeToolpathObject(const QVariantList& polylines, bool rapid,
+                                               const Quantity_Color& color, double width)
+    {
+        BRep_Builder builder;
+        TopoDS_Compound compound;
+        builder.MakeCompound(compound);
+        bool any = false;
+
+        for (const QVariant& value : polylines) {
+            const QVariantMap line = value.toMap();
+            if (line.value(QStringLiteral("rapid")).toBool() != rapid)
+                continue;
+            const QVariantList points = line.value(QStringLiteral("points")).toList();
+            gp_Pnt previous;
+            bool hasPrevious = false;
+            for (const QVariant& pointValue : points) {
+                const QVariantList coords = pointValue.toList();
+                if (coords.size() < 3)
+                    continue;
+                const double x = coords.at(0).toDouble();
+                const double y = coords.at(1).toDouble();
+                const double z = coords.at(2).toDouble();
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                    continue;
+                const gp_Pnt point(x, y, z);
+                if (hasPrevious && previous.Distance(point) > 1e-9) {
+                    try {
+                        builder.Add(compound, BRepBuilderAPI_MakeEdge(previous, point).Edge());
+                        any = true;
+                    } catch (const Standard_Failure&) {
+                        // 退化点（NaN/重合）时跳过该段，保持视口存活。
+                    }
+                }
+                previous = point;
+                hasPrevious = true;
+            }
+        }
+
+        if (!any)
+            return {};
+
+        auto object = Mayo::makeOccHandle<AIS_Shape>(compound);
+        object->SetDisplayMode(AIS_WireFrame);
+        object->SetColor(color);
+        object->Attributes()->SetLineAspect(
+            new Prs3d_LineAspect(color, Aspect_TOL_SOLID, width));
+        // 刀路常与模型表面共面（如面铣在工件顶面），深度值几乎相同会 z-fighting 而整体被
+        // 面片遮住。放到 Topmost 覆盖层（独立深度缓冲）绘制：刀路之间仍按真实深度互遮挡，
+        // 但不会被工件表面吃掉，便于路径检查。
+        object->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        return object;
+    }
+
+    void clearToolpathInternal()
+    {
+        if (!m_scene)
+            return;
+        for (const auto& object : m_toolpathObjects) {
+            if (!object.IsNull())
+                m_scene->eraseObject(object);
+        }
+        m_toolpathObjects.clear();
+        if (m_view)
+            m_view->Invalidate();
+    }
+
+    void applyToolpathInternal(const QVariantList& polylines)
+    {
+        if (!m_scene)
+            return;
+        this->clearToolpathInternal();
+        if (polylines.isEmpty())
+            return;
+
+        // 切削段蓝色、快速移动浅灰；线宽略粗以便在模型上可直接辨认。
+        const auto cutting = this->makeToolpathObject(
+            polylines, false, Quantity_Color(0.18, 0.43, 0.82, Quantity_TOC_RGB), 2.2);
+        const auto rapid = this->makeToolpathObject(
+            polylines, true, Quantity_Color(0.63, 0.66, 0.70, Quantity_TOC_RGB), 1.0);
+
+        for (const auto& object : {cutting, rapid}) {
+            if (object.IsNull())
+                continue;
+            m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+            m_toolpathObjects.push_back(object);
+        }
+        m_view->Invalidate();
+    }
+
+    // 把单个 APT/CLS 刀路段转换成一个 AIS_Shape 线框对象：直线为直边，圆弧保留真圆弧
+    // （GC_MakeArcOfCircle 由起/中/终三点构造，避免在视口侧复刻内核 arcBasis 的基向量约定）。
+    // 一段一个对象：仿真渐进显示时逐段切可见性即可，不必每帧整条重建。
+    Mayo::GraphicsObjectPtr makeAptSegmentObject(const QVariantMap& seg)
+    {
+        const auto pointOf = [](const QVariantMap& m, const QString& key) -> std::optional<gp_Pnt> {
+            const QVariantList c = m.value(key).toList();
+            if (c.size() < 3)
+                return std::nullopt;
+            const double x = c.at(0).toDouble();
+            const double y = c.at(1).toDouble();
+            const double z = c.at(2).toDouble();
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                return std::nullopt;
+            return gp_Pnt(x, y, z);
+        };
+
+        const QString kind = seg.value(QStringLiteral("kind")).toString();
+
+        // 默认亮青色（切削）；颜色来自 CamController 按运动类型生成的 motionDisplayColor。
+        Quantity_Color color(0.0, 1.0, 1.0, Quantity_TOC_RGB);
+        const QVariantList rgb = seg.value(QStringLiteral("color")).toList();
+        if (rgb.size() >= 3) {
+            const double r = rgb.at(0).toDouble();
+            const double g = rgb.at(1).toDouble();
+            const double b = rgb.at(2).toDouble();
+            if (std::isfinite(r) && std::isfinite(g) && std::isfinite(b))
+                color = Quantity_Color(r, g, b, Quantity_TOC_RGB);
+        }
+
+        TopoDS_Edge edge;
+        try {
+            if (kind == QLatin1String("arc")) {
+                const auto s = pointOf(seg, QStringLiteral("start"));
+                const auto m = pointOf(seg, QStringLiteral("mid"));
+                const auto e = pointOf(seg, QStringLiteral("end"));
+                if (!s || !m || !e)
+                    return {};
+                GC_MakeArcOfCircle arcMaker(*s, *m, *e);
+                if (!arcMaker.IsDone())
+                    return {};
+                edge = BRepBuilderAPI_MakeEdge(arcMaker.Value()).Edge();
+            } else {
+                const auto s = pointOf(seg, QStringLiteral("start"));
+                const auto e = pointOf(seg, QStringLiteral("end"));
+                if (!s || !e || s->Distance(*e) <= 1e-9)
+                    return {};
+                edge = BRepBuilderAPI_MakeEdge(*s, *e).Edge();
+            }
+        } catch (const Standard_Failure&) {
+            // 退化几何（三点共线/重合）跳过该段，保持视口存活（见 occ-render-thread-exception）。
+            return {};
+        }
+        if (edge.IsNull())
+            return {};
+
+        BRep_Builder builder;
+        TopoDS_Compound compound;
+        builder.MakeCompound(compound);
+        builder.Add(compound, edge);
+
+        auto object = Mayo::makeOccHandle<AIS_Shape>(compound);
+        object->SetDisplayMode(AIS_WireFrame);
+        object->SetColor(color);
+        // 过渡刀路（快速/接近）用虚线，其余实线；线宽加粗以便在模型上直接辨认。
+        // 注意：AIS_Shape 线框边的线型/线宽走 Drawer 的 WireAspect（SetColor 会把颜色同步进
+        // Wire/Line 两个 aspect，但只设 LineAspect 时线框仍用默认实线 + 1px 宽，虚线/加粗不生效）。
+        // 这里把 Wire/Line 两个 aspect 都设成同一线型/线宽，确保生效。
+        const bool dashed = seg.value(QStringLiteral("dashed")).toBool();
+        const Aspect_TypeOfLine lineType = dashed ? Aspect_TOL_DASH : Aspect_TOL_SOLID;
+        object->Attributes()->SetWireAspect(new Prs3d_LineAspect(color, lineType, 4.0));
+        object->Attributes()->SetLineAspect(new Prs3d_LineAspect(color, lineType, 4.0));
+        // 刀路常与模型表面共面（如面铣在工件顶面），深度值几乎相同会 z-fighting 而整体被
+        // 面片遮住。放到 Topmost 覆盖层（独立深度缓冲）绘制：刀路之间仍按真实深度互遮挡。
+        object->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        return object;
+    }
+
+    void clearAptToolpathInternal()
+    {
+        if (!m_scene)
+            return;
+        for (const auto& object : m_aptSegmentObjects) {
+            if (!object.IsNull())
+                m_scene->eraseObject(object);
+        }
+        m_aptSegmentObjects.clear();
+        if (!m_aptPartialObject.IsNull()) {
+            m_scene->eraseObject(m_aptPartialObject);
+            m_aptPartialObject = {};
+        }
+        m_aptRevealedCount = 0;
+        if (m_view)
+            m_view->Invalidate();
+    }
+
+    // 导入 / 非仿真：逐段建对象并全部显示（每段一个对象，供仿真渐进显示复用）。
+    void applyAptToolpathInternal(const QVariantList& segments)
+    {
+        if (!m_scene)
+            return;
+        this->clearAptToolpathInternal();
+        if (segments.isEmpty())
+            return;
+
+        for (const QVariant& value : segments) {
+            const QVariantMap seg = value.toMap();
+            const auto object = this->makeAptSegmentObject(seg);
+            if (object.IsNull())
+                continue;
+            m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+            m_aptSegmentObjects.push_back(object);
+        }
+        m_aptRevealedCount = static_cast<int>(m_aptSegmentObjects.size());   // 导入/恢复完整刀路：全部可见
+        m_view->Invalidate();
+    }
+
+    // 仿真渐进显示：只显示前 fullCount 段（逐段切可见性，已建好的对象直接 Display/Erase，
+    // 不重建几何）；当前段按刀具位置画一个部分段对象，每帧只重建这一条边。
+    // 增量切换：只 Display/Erase 与上一帧相比发生变化的那几段，避免每帧对全部 N 段逐个
+    // Display/Erase（这是仿真卡顿的主要来源之一）。
+    void revealAptToolpathInternal(int fullCount, const QVariantMap& partial)
+    {
+        if (!m_scene)
+            return;
+        const int n = static_cast<int>(m_aptSegmentObjects.size());
+        const int target = std::clamp(fullCount, 0, n);
+
+        if (target > m_aptRevealedCount) {
+            for (int i = m_aptRevealedCount; i < target; ++i)
+                m_scene->setObjectVisible(m_aptSegmentObjects[i], true);
+        } else if (target < m_aptRevealedCount) {
+            for (int i = target; i < m_aptRevealedCount; ++i)
+                m_scene->setObjectVisible(m_aptSegmentObjects[i], false);
+        }
+        m_aptRevealedCount = target;
+
+        if (!m_aptPartialObject.IsNull()) {
+            m_scene->eraseObject(m_aptPartialObject);
+            m_aptPartialObject = {};
+        }
+        if (!partial.isEmpty()) {
+            m_aptPartialObject = this->makeAptSegmentObject(partial);
+            if (!m_aptPartialObject.IsNull())
+                m_scene->addObject(m_aptPartialObject,
+                                   Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+        }
+        m_view->Invalidate();
+    }
+
+    void clearAptToolInternal()
+    {
+        if (!m_scene)
+            return;
+        for (const auto& object : m_aptToolObjects) {
+            if (!object.IsNull())
+                m_scene->eraseObject(object);
+        }
+        m_aptToolObjects.clear();
+        if (m_view)
+            m_view->Invalidate();
+    }
+
+    // 在 APT 刀路起点叠加显示刀具模型：按 kind/params 生成刀具零件（makeToolParts），整体平移
+    // 到刀尖位置 (x,y,z)（刀具几何以刀尖为 z=0、沿 +Z 向上），累加到场景而不清除模型/刀路。
+    // 空 kind 仅清除上一次叠加的刀具。
+    void applyAptToolInternal(const QString& kind, const QVariantMap& params,
+                              double x, double y, double z,
+                              double i, double j, double k)
+    {
+        if (!m_scene)
+            return;
+        this->clearAptToolInternal();
+        if (kind.isEmpty())
+            return;
+
+        std::vector<ToolPart> parts;
+        try {
+            parts = makeToolParts(kind, params);
+        } catch (const Standard_Failure&) {
+            // 参数组合产生退化几何时跳过，保持视口存活（见 occ-render-thread-exception）。
+            return;
+        }
+        if (parts.empty())
+            return;
+
+        // 刀尖点对齐：刀具零件以刀尖为原点沿 +Z 向上建模，但球头刀的球心在 z=0、刀尖在 -R
+        // （partsMinZ 为负）。整体上移 -minZ 让刀尖落在 z=0，再绕原点把 +Z 刀轴转到 (i,j,k)、
+        // 最后平移到刀位点，保证刀尖（而非刀心/刀体）落在 GOTO 上且刀轴随刀路朝向；
+        // 仿真每帧用同样的变换移动（见 moveAptToolInternal）。
+        m_aptToolTipOffsetZ = partsMinZ(parts);
+        const gp_Trsf trsf = makeAptToolTrsf(x, y, z, i, j, k, m_aptToolTipOffsetZ);
+        for (auto& part : parts) {
+            if (part.shape.IsNull())
+                continue;
+            // 刀具几何以刀尖为原点沿 +Z 向上；这里在原点建模，再用 AIS 上下文的位置变换摆放，
+            // 以便仿真每帧用 setObjectTransformation 便宜地移动同一批对象（不重建几何）。
+            const auto object = this->makeColoredPartObject(part);
+            if (object.IsNull())
+                continue;
+            object->SetDisplayMode(AIS_Shaded);
+            m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+            m_scene->setObjectTransformation(object, trsf);
+            m_aptToolObjects.push_back(object);
+        }
+        m_view->Invalidate();
+    }
+
+    // 移动 APT 刀具（仿真每帧）：只更新刀具对象的位置/朝向变换，不重建几何。
+    void moveAptToolInternal(double x, double y, double z,
+                             double i, double j, double k)
+    {
+        if (!m_scene || m_aptToolObjects.empty())
+            return;
+        // 与 applyAptToolInternal 相同的刀尖偏移 + 刀轴旋转：让刀尖（而非刀心）落在刀位点 (x,y,z)、
+        // 刀轴朝向 (i,j,k)（三轴刀路 (i,j,k) 恒为 +Z，退化为原来的纯平移）。
+        const gp_Trsf trsf = makeAptToolTrsf(x, y, z, i, j, k, m_aptToolTipOffsetZ);
+        for (const auto& object : m_aptToolObjects) {
+            if (object.IsNull())
+                continue;
+            m_scene->setObjectTransformation(object, trsf);
+        }
+        m_view->Invalidate();
+    }
+
+    // 显示/隐藏 APT 刀具（仿真按源行驱动）：只切换刀具对象可见性，不重建几何、不清除对象。
+    void setAptToolVisibleInternal(bool on)
+    {
+        if (!m_scene)
+            return;
+        for (const auto& object : m_aptToolObjects) {
+            if (object.IsNull())
+                continue;
+            m_scene->setObjectVisible(object, on);
+        }
+        if (m_view)
+            m_view->Invalidate();
     }
 
     // 在渲染线程应用网格显示状态：激活/停用 V3d_Viewer 的矩形网格（铺在 XY 平面）。
@@ -1629,13 +2484,27 @@ private:
     Mayo::OccHandle<TDocStd_Document> m_importedDocument;   // STEP/IGES 导入的 XCAF 文档（带颜色）
     std::string m_importedError;
     QString m_importedFileName;
+    std::deque<QString> m_importQueue;               // 待导入文件队列（渲染线程按序逐个后台读取）
 
     std::unique_ptr<Mayo::GraphicsScene> m_scene;
     Mayo::OccHandle<V3d_View> m_view;
-    TopoDS_Shape m_currentShape;                                // 原始几何（供导出）
-    Mayo::OccHandle<TDocStd_Document> m_document;               // 当前 STEP/IGES 的 XCAF 文档（保活供着色）
-    std::vector<Mayo::GraphicsObjectPtr> m_currentObjects;      // AIS 显示对象（AIS_Shape / MeshVS_Mesh / XCAFPrs_AISObject）
-    bool m_isMesh = false;                          // 当前模型是否为网格型
+    TopoDS_Shape m_currentShape;                                // 选中模型的原始几何（供导出）
+    std::vector<Mayo::GraphicsObjectPtr> m_currentObjects;      // 所有可见模型的 AIS 显示对象汇总（AIS_Shape / MeshVS_Mesh / XCAFPrs_AISObject）
+    std::vector<Mayo::GraphicsObjectPtr> m_toolpathObjects;     // 当前显示的 CAM 刀路对象（切削 / 快速各一个）
+    std::vector<Mayo::GraphicsObjectPtr> m_aptSegmentObjects;   // 当前显示的 APT/CLS 刀路段对象（每段一个 AIS_Shape 线框，仿真渐进显示按段切可见性）
+    Mayo::GraphicsObjectPtr m_aptPartialObject;                 // 仿真渐进显示：当前段画到刀具位置的部分段对象（每帧重建这一段）
+    int m_aptRevealedCount = 0;                                 // 渐进显示：已切为可见的段数（增量切换用，避免每帧对全部段 Display/Erase）
+    std::vector<Mayo::GraphicsObjectPtr> m_aptToolObjects;      // 当前叠加显示的 APT 刀具对象（切削部/刀杆各一个；由 clearAptToolInternal / 打开项目清除）
+    double m_aptToolTipOffsetZ = 0.0;                           // 刀具零件最低点（刀尖）的 Z 偏移：刀具以刀尖为原点建模时各零件 minZ 可能为负（球头刀心在 z=0），移动/摆放时用 z - offset 把刀尖对齐到刀位点
+    std::vector<ModelEntry> m_models;               // 已导入模型列表（渲染线程侧权威数据）
+    int m_nextModelId = 1;                          // 模型自增 id
+    int m_selectedModelId = 0;                      // 选中模型 id（0 = 无）
+    int m_activeDisplayMode = int(Mayo::DisplayMode::ShapeShadedWithEdges);   // 当前生效显示模式（跨模型重放）
+    bool m_isMesh = false;                          // 选中模型是否为网格型
+    // 探头座 STEP 模型缓存（按模型名 → XCAF 文档 + 包围盒 zmin/zmax）。探头座在刀具库
+    // 3D 预览中反复使用，首次加载后缓存，避免每次切节点都重新解析 STEP 文件（渲染线程阻塞）。
+    // 存 XCAF 文档而非单个 shape，是为了用 XCAFPrs_AISObject 还原模型原始的多部件颜色。
+    std::map<QString, ProbeStepModel> m_probeHeadCache;
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
     QSize m_size;
@@ -1644,8 +2513,6 @@ private:
     bool m_pickDragRotating = false;    // 拾取模式下左键拖动是否已超过阈值进入旋转
     QPointF m_pickPressPos;             // 拾取模式下左键按下位置（逻辑像素），用于点击/拖动判定
     bool m_renderedOnce = false;
-    bool m_debugDumpFrame = false;   // TEMP 诊断：导入模型后截取一帧 FBO 渲染
-    bool m_debugDumpOcct = false;    // TEMP 诊断：FBO 截图后再补一张 OCCT 离屏渲染用于对比
     int m_pickMode = int(GraphicsViewport::PickFace);   // 当前拾取模式（0..4，对应 PickMode 枚举，默认面）
 
     // 视图切换相机动画（Mayo 式平滑过渡）：起止相机在渲染线程计算，进度由 GUI 线程动画驱动。
@@ -1858,10 +2725,177 @@ void GraphicsViewport::importFile(const QUrl& url)
         setImportStatus(QStringLiteral("导入失败：无法从 %1 获取本地文件路径").arg(url.toString()));
         return;
     }
-    setImportStatus(QStringLiteral("正在导入：%1 …").arg(QFileInfo(path).fileName()));
+    // 支持多模型导入：把路径追加到待导入列表，由渲染线程按序逐个后台读取。
+    // 仅首个文件时立即显示进度（后续文件由渲染线程队列续跑时再更新状态）。
+    if (m_input->importPaths.isEmpty())
+        setImportStatus(QStringLiteral("正在导入：%1 …").arg(QFileInfo(path).fileName()));
     setImportProgress(0.0);   // 立即显示进度条（0），随后渲染线程在读取期间持续更新
-    m_input->importPath = path;
+    m_input->importPaths.append(path);
     update();   // 触发渲染线程在 synchronize() 中读取并解析
+}
+
+void GraphicsViewport::addModelEntry(int id, const QString& name)
+{
+    for (const QVariant& v : m_models) {
+        if (v.toMap().value(QStringLiteral("id")).toInt() == id)
+            return;   // 已登记
+    }
+    QVariantMap m;
+    m[QStringLiteral("id")] = id;
+    m[QStringLiteral("name")] = name;
+    m[QStringLiteral("visible")] = true;
+    m[QStringLiteral("selected")] = false;
+    m_models.append(m);
+    emit modelsChanged();
+}
+
+void GraphicsViewport::updateModelVisible(int id, bool visible)
+{
+    for (int i = 0; i < m_models.size(); ++i) {
+        QVariantMap m = m_models.at(i).toMap();
+        if (m.value(QStringLiteral("id")).toInt() == id) {
+            if (m.value(QStringLiteral("visible")).toBool() == visible)
+                return;
+            m[QStringLiteral("visible")] = visible;
+            m_models[i] = m;
+            emit modelsChanged();
+            return;
+        }
+    }
+}
+
+void GraphicsViewport::updateModelSelected(int id)
+{
+    if (m_selectedModelId == id)
+        return;
+    m_selectedModelId = id;
+    bool changed = false;
+    for (int i = 0; i < m_models.size(); ++i) {
+        QVariantMap m = m_models.at(i).toMap();
+        const bool sel = (m.value(QStringLiteral("id")).toInt() == id);
+        if (m.value(QStringLiteral("selected")).toBool() != sel) {
+            m[QStringLiteral("selected")] = sel;
+            m_models[i] = m;
+            changed = true;
+        }
+    }
+    if (changed)
+        emit modelsChanged();
+    emit selectedModelIdChanged();
+}
+
+void GraphicsViewport::resetModelEntries()
+{
+    if (m_models.isEmpty() && m_selectedModelId == 0)
+        return;
+    m_models.clear();
+    m_selectedModelId = 0;
+    emit modelsChanged();
+    emit selectedModelIdChanged();
+}
+
+void GraphicsViewport::setModelVisible(int id, bool on)
+{
+    // QML「模型」树眼睛开关：写入待处理值并触发渲染线程应用。
+    if (on)
+        m_input->pendingModelShowIds.append(id);
+    else
+        m_input->pendingModelHideIds.append(id);
+    update();
+}
+
+void GraphicsViewport::selectModel(int id)
+{
+    // QML「模型」树点击：写入待选中 id 并触发渲染线程应用（设为导出目标并适配视图）。
+    m_input->pendingSelectModelId = id;
+    update();
+}
+
+void GraphicsViewport::displayToolpath(const QVariantList& polylines)
+{
+    // CAM 刀路显示：替换上一次的刀路对象；空列表等价于清除。
+    m_input->toolpathLines = polylines;
+    m_input->pendingClearToolpath = polylines.isEmpty();
+    update();
+}
+
+void GraphicsViewport::clearToolpath()
+{
+    m_input->toolpathLines.clear();
+    m_input->pendingClearToolpath = true;
+    update();
+}
+
+void GraphicsViewport::displayAptToolpath(const QVariantList& segments)
+{
+    // APT/CLS 刀路显示：替换上一次的 APT 刀路对象（只换刀路，不动刀具）；空列表=仅清刀路。
+    // 仿真渐进显示也走这里（每帧传已走过的段），因此不能顺带清刀具。
+    m_input->aptSegments = segments;
+    m_input->applyAptToolpath = true;
+    update();
+}
+
+void GraphicsViewport::clearAptToolpath()
+{
+    m_input->aptSegments.clear();
+    m_input->pendingClearAptToolpath = true;
+    update();
+}
+
+void GraphicsViewport::displayAptTool(const QString& kind, const QVariantMap& params,
+                                      double x, double y, double z,
+                                      double i, double j, double k)
+{
+    // APT 刀路叠加刀具：写入刀具类型/参数/刀尖位置/刀轴朝向，渲染线程在 applyAptToolInternal
+    // 中生成并累加到场景（不清除模型与刀路）。空 kind 仅清除上一次叠加的刀具。
+    m_input->aptToolKind = kind;
+    m_input->aptToolParams = params;
+    m_input->aptToolX = x;
+    m_input->aptToolY = y;
+    m_input->aptToolZ = z;
+    m_input->aptToolI = i;
+    m_input->aptToolJ = j;
+    m_input->aptToolK = k;
+    m_input->hasAptTool = true;
+    update();
+}
+
+void GraphicsViewport::moveAptTool(double x, double y, double z,
+                                   double i, double j, double k)
+{
+    // 仿真每帧移动刀具：只更新位置/朝向变换，不重建几何。
+    m_input->moveAptToolX = x;
+    m_input->moveAptToolY = y;
+    m_input->moveAptToolZ = z;
+    m_input->moveAptToolI = i;
+    m_input->moveAptToolJ = j;
+    m_input->moveAptToolK = k;
+    m_input->moveAptTool = true;
+    update();
+}
+
+void GraphicsViewport::setAptToolVisible(bool on)
+{
+    // 仿真按源行驱动刀具显隐：只切刀具对象可见性，不重建几何、不改变位置。
+    m_input->pendingAptToolVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::revealAptToolpath(int fullCount, const QVariantMap& partial)
+{
+    // 仿真渐进显示：只显示前 fullCount 段（逐段切可见性），当前段画到刀具位置。
+    // 分段对象在导入时已建好，这里每帧只做可见性切换 + 重建一段，避免整条刀路每帧重建卡顿。
+    m_input->aptRevealFullCount = fullCount;
+    m_input->aptRevealPartial = partial;
+    m_input->revealAptToolpath = true;
+    update();
+}
+
+void GraphicsViewport::clearModels()
+{
+    // 打开项目时先清空旧工程的全部模型（渲染线程同时清空「模型」树与刀路）。
+    m_input->pendingClearModels = true;
+    update();
 }
 
 void GraphicsViewport::exportFile(const QUrl& url)

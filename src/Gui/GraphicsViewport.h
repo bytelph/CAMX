@@ -3,6 +3,7 @@
 #include <QQuickFramebufferObject>
 #include <QPointF>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 #include <QVariant>
 #include <QVariantAnimation>
@@ -40,6 +41,11 @@ class GraphicsViewport : public QQuickFramebufferObject {
     Q_PROPERTY(bool gridVisible READ gridVisible NOTIFY gridVisibleChanged)
     // 原点坐标系（AIS_Trihedron）是否显示（「显示」工具栏「坐标系」开关）。
     Q_PROPERTY(bool originVisible READ originVisible NOTIFY originVisibleChanged)
+    // 已导入模型列表（每个元素 QVariantMap：{id, name, visible, selected}）。
+    // 由渲染线程导入完成后经 QueuedConnection 写回，供左侧「模型」树显示。
+    Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
+    // 当前选中模型 id（0 = 无），供「模型」树高亮选中行。
+    Q_PROPERTY(int selectedModelId READ selectedModelId NOTIFY selectedModelIdChanged)
     // 预览模式（刀具库「3D 窗口」）：白色背景、不显示视图立方体与原点坐标轴，只显示刀具模型。
     Q_PROPERTY(bool previewMode READ previewMode WRITE setPreviewMode NOTIFY previewModeChanged)
     // 中键（滚轮按键）框选放大时显示的橡皮筋矩形（视口逻辑像素坐标，左上角为原点），
@@ -100,6 +106,8 @@ public:
     int pickMode() const { return m_pickMode; }
     bool gridVisible() const { return m_gridVisible; }
     bool originVisible() const { return m_originVisible; }
+    QVariantList models() const { return m_models; }
+    int selectedModelId() const { return m_selectedModelId; }
     bool previewMode() const { return m_input->previewMode; }
     void setPreviewMode(bool on);
     bool rubberBandVisible() const { return m_rubberBandVisible; }
@@ -114,6 +122,13 @@ public:
     void updatePickMode(int mode);
     void updateGridVisible(bool on);
     void updateOriginVisible(bool on);
+
+    // 由渲染线程经 QueuedConnection 写回：向「模型」树登记一个导入完成的模型 / 更新其可见性 / 选中态。
+    void addModelEntry(int id, const QString& name);
+    void updateModelVisible(int id, bool visible);
+    void updateModelSelected(int id);
+    // 由渲染线程经 QueuedConnection 写回：清空「模型」树（打开项目时替换全部几何）。
+    void resetModelEntries();
 
     // 导入模型（QML「导入模型」调用）：把文件路径交给渲染线程解析并替换当前显示几何。
     // 支持 STEP/IGES/BRep/STL/OBJ/PLY/VRML（按扩展名识别）。
@@ -144,6 +159,48 @@ public:
     // 显示/隐藏原点坐标系（QML「显示」工具栏「坐标系」开关调用）。
     Q_INVOKABLE void setOriginVisible(bool on);
 
+    // 显示/隐藏某个已导入模型（QML「模型」树的眼睛开关调用）。
+    Q_INVOKABLE void setModelVisible(int id, bool on);
+
+    // 选中某个已导入模型（QML「模型」树点击调用）：设为导出目标并适配视图。
+    Q_INVOKABLE void selectModel(int id);
+
+    // 显示 CAM 刀路（CamController 生成后经 QML 转发）：polylines 为
+    // [{ rapid: bool, points: [[x,y,z], …] }, …]，替换上一次显示的刀路。
+    Q_INVOKABLE void displayToolpath(const QVariantList& polylines);
+
+    // 清除当前显示的刀路。
+    Q_INVOKABLE void clearToolpath();
+
+    // 显示 APT/CLS 刀路（CamController 解析 reference/path.txt 后经 QML 转发）：segments 为
+    // [{ kind: "line"|"arc", color: [r,g,b], ... }]，按运动类型逐边着色、圆弧保留真圆弧。
+    Q_INVOKABLE void displayAptToolpath(const QVariantList& segments);
+
+    // 清除当前显示的 APT/CLS 刀路。
+    Q_INVOKABLE void clearAptToolpath();
+
+    // 在 APT/CLS 刀路上叠加显示刀具模型（刀尖置于 (x,y,z)，刀轴沿 (i,j,k)；三轴恒为 +Z）。
+    // 空 kind 仅清除上一次叠加的刀具。刀具类型/参数与 makeToolParts 一致（flat/bull/ball/drill）。
+    Q_INVOKABLE void displayAptTool(const QString& kind, const QVariantMap& params,
+                                    double x, double y, double z,
+                                    double i = 0.0, double j = 0.0, double k = 1.0);
+
+    // 移动已显示的 APT 刀具（仿真用）：只更新刀具位置/朝向变换，不重建几何。
+    Q_INVOKABLE void moveAptTool(double x, double y, double z,
+                                 double i = 0.0, double j = 0.0, double k = 1.0);
+
+    // 显示/隐藏已叠加的 APT 刀具（仿真按源行驱动：调刀行显示、PAINT/TOOL,NOMORE 隐藏）：
+    // 只切换刀具对象可见性，不重建几何。
+    Q_INVOKABLE void setAptToolVisible(bool on);
+
+    // 仿真渐进显示 APT 刀路：只显示前 fullCount 段（逐段切换可见性），并把当前段画到刀具
+    // 当前位置（partial 为部分段几何，空 map = 无部分段）。分段对象在导入时已建好，本方法
+    // 每帧只做可见性切换 + 重建一段，避免整条刀路每帧重建导致卡顿/阻塞视图交互。
+    Q_INVOKABLE void revealAptToolpath(int fullCount, const QVariantMap& partial);
+
+    // 清除所有已导入模型（打开项目时先清空旧工程的几何）。
+    Q_INVOKABLE void clearModels();
+
 signals:
     void cursorCoordinatesChanged();
     void importStatusChanged();
@@ -154,6 +211,8 @@ signals:
     void pickModeChanged();
     void gridVisibleChanged();
     void originVisibleChanged();
+    void modelsChanged();
+    void selectedModelIdChanged();
     void previewModeChanged();
     void rubberBandVisibleChanged();
     void rubberBandChanged();
@@ -183,7 +242,7 @@ private:
         qreal devicePixelRatio = 1.0;   // 鼠标坐标（逻辑像素）→ 设备像素的换算系数
         bool hoverActive = false;        // 鼠标是否位于视口内（用于悬停高亮 / 离开时清除）
         double cameraAnimProgress = 0.0; // 相机动画进度 0..1（已含 OutExpo 缓动），由 GUI 线程动画写入
-        QString importPath;              // 待导入文件的本地绝对路径（GUI 线程写入，渲染线程消费后清空）
+        QStringList importPaths;         // 待导入文件的本地绝对路径列表（GUI 线程写入，渲染线程消费后清空）
         QString exportPath;              // 待导出文件的本地绝对路径（GUI 线程写入，渲染线程消费后清空）
         QString toolShapeKind;           // 待显示的刀具类型（GUI 线程写入，渲染线程消费后清空）
         QVariantMap toolParams;          // 刀具参数（D/R/LC/LT/DB…），GUI 线程写入，渲染线程消费后清空
@@ -194,6 +253,35 @@ private:
         int pendingPickMode = -1;        // 待切换的拾取模式（0..4，GUI 线程写入，渲染线程消费后置 -1）
         int pendingGridVisible = -1;     // 待切换的网格显示状态（0/1，GUI 线程写入，渲染线程消费后置 -1）
         int pendingOriginVisible = -1;   // 待切换的原点坐标系显示状态（0/1）
+        QList<int> pendingModelShowIds;  // 待显示的模型 id（GUI 线程写入，渲染线程消费后清空）
+        QList<int> pendingModelHideIds;  // 待隐藏的模型 id（GUI 线程写入，渲染线程消费后清空）
+        int pendingSelectModelId = 0;    // 待选中的模型 id（0 = 无，GUI 线程写入，渲染线程消费后置 0）
+        QVariantList toolpathLines;      // 待显示的刀路折线（GUI 线程写入，渲染线程消费后清空）
+        bool pendingClearToolpath = false; // 清除刀路请求（GUI 线程写入，渲染线程消费后复位）
+        QVariantList aptSegments;         // 待显示的 APT 刀路段（GUI 线程写入，渲染线程消费后清空）
+        bool applyAptToolpath = false;    // 有「替换 APT 刀路」请求（只换刀路，不动刀具；空列表=仅清刀路）
+        bool pendingClearAptToolpath = false; // 清除 APT 刀路 + 刀具请求（公开 clearAptToolpath / 打开项目）
+        QString aptToolKind;             // 待叠加显示的 APT 刀具类型（flat/bull/ball/drill；空=仅清除）
+        QVariantMap aptToolParams;       // 刀具参数（D/R/LC/LT/DB），渲染线程消费后清空
+        bool hasAptTool = false;         // 有待显示刀具请求（GUI 线程写入，渲染线程消费后复位）
+        double aptToolX = 0.0;           // 刀尖位置（世界坐标）
+        double aptToolY = 0.0;
+        double aptToolZ = 0.0;
+        double aptToolI = 0.0;           // 刀轴朝向 ijk（世界坐标；三轴恒为 +Z）
+        double aptToolJ = 0.0;
+        double aptToolK = 1.0;
+        bool moveAptTool = false;        // 有「移动 APT 刀具」请求（仿真每帧；只改变换，不重建几何）
+        double moveAptToolX = 0.0;
+        double moveAptToolY = 0.0;
+        double moveAptToolZ = 0.0;
+        double moveAptToolI = 0.0;
+        double moveAptToolJ = 0.0;
+        double moveAptToolK = 1.0;
+        int pendingAptToolVisible = -1;  // 待切换的 APT 刀具显隐（0/1，-1 = 无请求）
+        bool revealAptToolpath = false;  // 有「仿真渐进显示 APT 刀路」请求（只切可见性 + 重建当前部分段）
+        int aptRevealFullCount = 0;      // 渐进显示：已完整显示的段数
+        QVariantMap aptRevealPartial;    // 渐进显示：当前段的部分几何（空 map = 无）
+        bool pendingClearModels = false;   // 清除全部模型请求（GUI 线程写入，渲染线程消费后复位）
     };
 
     std::unique_ptr<Input> m_input;
@@ -207,6 +295,8 @@ private:
     int m_pickMode = PickFace;           // 当前拾取模式（0..4，对应 PickMode 枚举，默认面）
     bool m_gridVisible = false;          // 视图网格是否显示（默认隐藏）
     bool m_originVisible = true;         // 原点坐标系是否显示（默认显示）
+    QVariantList m_models;               // 已导入模型列表（GUI 线程镜像，供「模型」树显示）
+    int m_selectedModelId = 0;           // 当前选中模型 id（0 = 无）
 
     // 中键框选放大的橡皮筋矩形状态（GUI 线程维护，供 QML 覆盖层绘制）
     bool m_rubberBandVisible = false;

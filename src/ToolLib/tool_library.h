@@ -46,6 +46,15 @@ struct ToolParams {
     double speed = 0.0; // 主轴转速
     int flutes = 4;     // 刀刃数
     int mode = 0;       // 非刃部：0=笔直 1=台阶 2=坐标化
+    // 探针专用（铣刀不用，保持 0）：测量速度
+    double probeFeed = 0.0;   // 探测进给 (mm/min)
+    double probeFeed2 = 0.0;  // 二次探测进给 (mm/min)
+    // 探头座模型名（探针专用）：对应 library/probe_head_lib/probe_head 下的 .stp 文件名
+    //（不含扩展名，如 "OMP40"）。3D 预览把该模型加载并平移到测杆顶部相接。
+    std::string probeHead;
+    // 探头接口刀柄模型名（探针专用）：对应 library/probe_head_lib/holder_interface 下的 .stp
+    // 文件名（不含扩展名，如 "HSK63A_Renishaw"）。3D 预览把该模型加载并平移到探头座顶部相接。
+    std::string probeHolder;
 };
 
 // 刀柄参数（与 HolderParamsPanel 的字段一致）。

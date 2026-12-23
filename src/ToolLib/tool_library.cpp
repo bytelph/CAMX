@@ -350,6 +350,10 @@ void writeToolParams(std::string& o, const ToolParams& p, int d) {
     pad(o, d + 1); key(o, "feed");  writeNum(o, p.feed);  o += ",\n";
     pad(o, d + 1); key(o, "speed"); writeNum(o, p.speed); o += ",\n";
     pad(o, d + 1); key(o, "flutes"); o += std::to_string(p.flutes); o += ",\n";
+    pad(o, d + 1); key(o, "probeFeed");  writeNum(o, p.probeFeed);  o += ",\n";
+    pad(o, d + 1); key(o, "probeFeed2"); writeNum(o, p.probeFeed2); o += ",\n";
+    pad(o, d + 1); key(o, "probeHead");   writeStr(o, p.probeHead);   o += ",\n";
+    pad(o, d + 1); key(o, "probeHolder"); writeStr(o, p.probeHolder); o += ",\n";
     pad(o, d + 1); key(o, "mode");   o += std::to_string(p.mode);   o += "\n";
     pad(o, d); o += "}";
 }
@@ -421,6 +425,10 @@ ToolParams readToolParams(const J& o) {
     p.feed = getNum(o, "feed", p.feed);
     p.speed = getNum(o, "speed", p.speed);
     p.flutes = getInt(o, "flutes", p.flutes);
+    p.probeFeed  = getNum(o, "probeFeed", p.probeFeed);
+    p.probeFeed2 = getNum(o, "probeFeed2", p.probeFeed2);
+    p.probeHead = getStr(o, "probeHead", p.probeHead);
+    p.probeHolder = getStr(o, "probeHolder", p.probeHolder);
     p.mode = getInt(o, "mode", p.mode);
     return p;
 }
@@ -482,14 +490,39 @@ std::string upperAscii(std::string s) {
 
 // ======================= 默认工厂 =======================
 ToolParams ToolLibrary::defaultToolParams(const std::string& kind, const std::string& label) {
+    // 探针（球头探针 / 雷尼绍探头）：测球 + 台阶测杆，参数语义见 ToolParamsPanel/ProbeParamsPanel。
+    const bool isProbe = (kind == "probe_ball" || kind == "renishaw");
+    if (isProbe) {
+        ToolParams p;
+        p.id = upperAscii(kind) + "001";
+        p.name = label;
+        p.spec = "D5_L60_S3_EWL45";   // 型号：D5 测球 / L60 总长 / S3 杆径 / EWL45 有效工作长
+        p.desc = upperAscii(kind);
+        p.D  = 5.0;    // 测球直径
+        p.LT = 60.0;   // 总长
+        p.D1 = 3.0;    // 细杆直径
+        p.L1 = 45.0;   // 台阶（锥面）下端高度
+        p.D2 = 6.0;    // 粗杆直径
+        p.L2 = 53.0;   // 台阶（锥面）上端高度
+        p.DB = 3.0;    // 笔直模式的杆径
+        p.LC = 0.0;
+        p.mode = 1;    // 默认台阶
+        p.probeFeed  = 200.0;   // 探测进给
+        p.probeFeed2 = 50.0;    // 二次探测进给
+        p.probeHead = "RMP60";  // 探头座（默认 RMP60）
+        p.probeHolder = "HSK63A_Renishaw";  // 探头接口刀柄（默认 HSK63A_Renishaw）
+        return p;
+    }
+
     const bool isBall = (kind == "ball");
+    const bool isBull = (kind == "bull");
     ToolParams p;
     p.id = upperAscii(kind) + "001";
     p.name = label;
-    p.spec = std::string("D10*R") + (isBall ? "5" : "0") + "*0°*30*D0*100L*4F";
+    p.spec = std::string("D10*R") + (isBall ? "5" : (isBull ? "2" : "0")) + "*0°*30*D0*100L*4F";
     p.desc = upperAscii(kind);
     p.D = 10.0;
-    p.R = isBall ? 5.0 : 0.0;
+    p.R = isBall ? 5.0 : (isBull ? 2.0 : 0.0);   // 球头 R=D/2、牛鼻 R=2、平底 R=0
     p.LC = 30.0;
     p.B = 0.0;
     p.LT = 100.0;
@@ -607,6 +640,8 @@ void ToolLibrary::normalize() {
             if (!std::isfinite(t.D2) || t.D2 < 0) t.D2 = 0;
             if (!std::isfinite(t.L2) || t.L2 < 0) t.L2 = 0;
             if (t.flutes < 0) t.flutes = 0;
+            if (!std::isfinite(t.probeFeed) || t.probeFeed < 0) t.probeFeed = 0;
+            if (!std::isfinite(t.probeFeed2) || t.probeFeed2 < 0) t.probeFeed2 = 0;
         }
         if (a.hasHolder) {
             HolderParams& h = a.holderParams;

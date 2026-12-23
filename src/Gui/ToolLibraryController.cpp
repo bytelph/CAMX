@@ -1,5 +1,6 @@
 #include "Gui/ToolLibraryController.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -68,6 +69,10 @@ QVariantMap toVariant(const ToolParams& p) {
     m.insert("speed", p.speed);
     m.insert("flutes", p.flutes);
     m.insert("mode", p.mode);
+    m.insert("probeFeed", p.probeFeed);
+    m.insert("probeFeed2", p.probeFeed2);
+    m.insert("probeHead", QString::fromStdString(p.probeHead));
+    m.insert("probeHolder", QString::fromStdString(p.probeHolder));
     return m;
 }
 
@@ -138,6 +143,10 @@ ToolParams readToolParams(const QVariantMap& m) {
     p.speed = numOf(m, "speed", p.speed);
     p.flutes = intOf(m, "flutes", p.flutes);
     p.mode = intOf(m, "mode", p.mode);
+    p.probeFeed = numOf(m, "probeFeed", p.probeFeed);
+    p.probeFeed2 = numOf(m, "probeFeed2", p.probeFeed2);
+    p.probeHead = strOf(m, "probeHead").toStdString();
+    p.probeHolder = strOf(m, "probeHolder").toStdString();
     return p;
 }
 
@@ -277,4 +286,35 @@ QVariantMap ToolLibraryController::makeDefaultToolParams(const QString& kind,
 
 QVariantMap ToolLibraryController::makeDefaultHolderParams() {
     return toVariant(ToolLibrary::defaultHolderParams());
+}
+
+QVariantList ToolLibraryController::listProbeHeads() {
+    return listProbeStepModels(QStringLiteral("probe_head"));
+}
+
+QVariantList ToolLibraryController::listProbeHolders() {
+    return listProbeStepModels(QStringLiteral("holder_interface"));
+}
+
+// 列出 library/probe_head_lib/<subdir> 下的 .stp/.step 模型（按文件名排序）。
+QVariantList ToolLibraryController::listProbeStepModels(const QString& subdir) {
+    QVariantList out;
+    // 探头座模型目录：编译期由 CMake 注入工程根（CAMX_LIBRARY_DIR），M0 下库目录随源码树。
+#ifdef CAMX_LIBRARY_DIR
+    const QString dir = QStringLiteral(CAMX_LIBRARY_DIR) + QStringLiteral("/probe_head_lib/") + subdir;
+#else
+    const QString dir = QCoreApplication::applicationDirPath() + QStringLiteral("/library/probe_head_lib/") + subdir;
+#endif
+    QDir d(dir);
+    const QStringList entries = d.entryList(QStringList() << QStringLiteral("*.stp")
+                                                            << QStringLiteral("*.step"),
+                                            QDir::Files | QDir::Readable, QDir::Name);
+    for (const QString& file : entries) {
+        const QString name = QFileInfo(file).completeBaseName();
+        QVariantMap m;
+        m.insert("name", name);
+        m.insert("file", file);
+        out.append(m);
+    }
+    return out;
 }

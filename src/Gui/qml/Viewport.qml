@@ -35,6 +35,16 @@ Rectangle {
     // 原点坐标系是否显示（「显示」工具栏「坐标系」开关）。
     property bool originVisible: true
 
+    // 已导入模型列表（[{id, name, visible, selected}, …]），由底层 GraphicsViewport 写回，
+    // 供左侧「模型」树显示。
+    property var models: []
+
+    // 当前选中模型 id（0 = 无），供「模型」树高亮选中行。
+    property int selectedModelId: 0
+
+    // CAM 控制器（CamController，随原生 OCCT 视口创建；占位视口下为 null）。
+    readonly property var cam: (loader.item && loader.item.cam) ? loader.item.cam : null
+
     // 把「导入模型」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
     function importFile(url) {
         if (loader.item && loader.item.importFile)
@@ -69,6 +79,72 @@ Rectangle {
     function setOriginVisible(on) {
         if (loader.item && loader.item.setOriginVisible)
             loader.item.setOriginVisible(on)
+    }
+
+    // 把「显示/隐藏某个模型」请求转发给底层 OCCT 视口
+    function setModelVisible(id, on) {
+        if (loader.item && loader.item.setModelVisible)
+            loader.item.setModelVisible(id, on)
+    }
+
+    // 把「选中某个模型」请求转发给底层 OCCT 视口
+    function selectModel(id) {
+        if (loader.item && loader.item.selectModel)
+            loader.item.selectModel(id)
+    }
+
+    // 把 CAM 刀路（折线列表）转发给底层 OCCT 视口显示；空列表即清除
+    function displayToolpath(polylines) {
+        if (loader.item && loader.item.displayToolpath)
+            loader.item.displayToolpath(polylines)
+    }
+
+    // 清除底层视口当前显示的刀路
+    function clearToolpath() {
+        if (loader.item && loader.item.clearToolpath)
+            loader.item.clearToolpath()
+    }
+
+    // 把 APT/CLS 刀路段（逐段 {kind,color,start/end/mid}）转发给底层视口显示；空列表即清除
+    function displayAptToolpath(segments) {
+        if (loader.item && loader.item.displayAptToolpath)
+            loader.item.displayAptToolpath(segments)
+    }
+
+    // 清除底层视口当前显示的 APT/CLS 刀路
+    function clearAptToolpath() {
+        if (loader.item && loader.item.clearAptToolpath)
+            loader.item.clearAptToolpath()
+    }
+
+    // 把 APT/CLS 刀路上叠加的刀具模型转发给底层 OCCT 视口（空 kind 仅清除刀具）
+    function displayAptTool(kind, params, x, y, z, i, j, k) {
+        if (loader.item && loader.item.displayAptTool)
+            loader.item.displayAptTool(kind, params, x, y, z, i, j, k)
+    }
+
+    // 把「移动 APT 刀具」转发给底层 OCCT 视口（仿真每帧）
+    function moveAptTool(x, y, z, i, j, k) {
+        if (loader.item && loader.item.moveAptTool)
+            loader.item.moveAptTool(x, y, z, i, j, k)
+    }
+
+    // 把「显示/隐藏 APT 刀具」转发给底层 OCCT 视口（仿真按源行驱动：调刀显示 / 退刀隐藏）
+    function setAptToolVisible(on) {
+        if (loader.item && loader.item.setAptToolVisible)
+            loader.item.setAptToolVisible(on)
+    }
+
+    // 把「仿真渐进显示 APT 刀路」转发给底层 OCCT 视口（只显示前 fullCount 段 + 当前部分段）
+    function revealAptToolpath(fullCount, partial) {
+        if (loader.item && loader.item.revealAptToolpath)
+            loader.item.revealAptToolpath(fullCount, partial)
+    }
+
+    // 清空底层视口的全部已导入模型（打开项目时替换几何）
+    function clearModels() {
+        if (loader.item && loader.item.clearModels)
+            loader.item.clearModels()
     }
 
     Loader {
@@ -107,6 +183,12 @@ Rectangle {
         }
         function onOriginVisibleChanged() {
             viewport.originVisible = loader.item ? loader.item.originVisible : true
+        }
+        function onModelsChanged() {
+            viewport.models = loader.item ? loader.item.models : []
+        }
+        function onSelectedModelIdChanged() {
+            viewport.selectedModelId = loader.item ? loader.item.selectedModelId : 0
         }
     }
 

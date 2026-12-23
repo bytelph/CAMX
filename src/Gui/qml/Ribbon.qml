@@ -4,6 +4,7 @@ import QtQuick.Window
 import QtQml
 import CAMX.Theme 1.0
 import CAMX.WindowManager 1.0
+import CAMX.NotificationManager 1.0
 
 // 工作区 ribbon（现代 Word 风格）：
 //   第一行 = 标题栏（应用名 + 快速操作 + 拖动区 + 窗口控制按钮）
@@ -17,29 +18,119 @@ Rectangle {
     property string projectName: "未命名.ccpj"   // 当前项目名（M0 占位，待 App 文档模块接入后绑定真实项目）
     property bool collapsed: false               // ribbon 收起/展开：收起时隐藏第三行工具组
     property var collapsedEntries: []            // 收起态下拉菜单当前标签页的条目（共享菜单的模型）
-    height: collapsed ? 68 : 188   // 标题栏 40 + 标签栏 28 + 内容区 120（收起时内容区为 0）
+    // Agent 模式（由 CamxWindow.root.agentMode 驱动）：开启时隐藏标签栏与工具组，只留标题栏，界面为「左 Agent / 右 3D」。
+    readonly property bool agentMode: target ? target.agentMode : false
+    height: agentMode ? 40 : (collapsed ? 68 : 188)   // 标题栏 40 + 标签栏 28 + 内容区 120（Agent 态仅标题栏）
     Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
     // 第二/三行（标签栏 + 工具组）背景：淡灰色；第一行标题栏另以蓝色矩形覆盖（见 titleRow）
     color: Theme.panelBg
+    clip: true   // Agent 态高度收缩到 40 时裁剪标签栏与工具组
+
+    // —— CAM 工序分类（《加工策略》五类，工序列表组右下角切换）——
+    // mill_planar / mill_contour / hole_making / mill_multi_axis / mill_multi_blade
+    property int strategyCategory: 0
+    property var strategyCategories: [
+        { name: "平面加工", actions: [
+            "面铣-中间刀路", "面铣-单向", "面铣-往复", "不含壁的底面加工",
+            "底壁铣", "腔铣", "不含底面的壁2D轮廓", "含底面的壁2D轮廓",
+            "2D线框平面轮廓", "平面铣", "槽铣削", "手工面铣",
+            "平面文本", "平面去毛刺"
+        ]},
+        { name: "轮廓加工", actions: [
+            "型腔铣", "3D自适应粗加工", "插铣", "快速粗加工", "剩余铣",
+            "深度轮廓铣-陡峭", "深度加工底切", "固定轴引导曲线", "区域轮廓铣",
+            "清根铣-单刀路", "清根铣-多刀路", "清根铣-参考刀具", "曲线驱动",
+            "实体3D轮廓铣", "3D轮廓铣", "轮廓文本", "流线",
+            "曲面区域轮廓铣", "3轴去毛刺"
+        ]},
+        { name: "孔加工", actions: [
+            "定心钻", "钻孔", "钻深孔", "顺序钻", "惚孔", "孔铣",
+            "凸台铣", "钻埋头孔", "沉头孔加工", "背面埋头钻孔", "孔倒斜铣",
+            "径向槽铣", "镗孔/铰", "攻丝", "螺纹铣", "凸台螺纹铣"
+        ]},
+        { name: "多轴加工", actions: [
+            "多轴粗加工", "可变引导曲线", "外形轮廓铣", "可变流线铣",
+            "可变轮廓铣", "壁精加工鼓形刀侧刃", "深度五轴铣", "顺序铣",
+            "管粗加工", "管精加工", "多轴去毛刺"
+        ]},
+        { name: "叶轮与叶盘", actions: [
+            "叶轮粗加工", "叶轮轮毂精加工", "叶轮叶片精加工", "叶轮圆角精加工",
+            "叶轮叶片侧刃", "叶盘粗加工", "叶盘轮毂精加工", "叶盘叶片精加工",
+            "叶盘圆角精加工", "非旋转叶盘粗加工", "非旋转叶盘轮毂精加工",
+            "非旋转叶盘叶片精加工", "非旋转叶盘圆角精加工"
+        ]}
+    ]
+
+    // CAM 工具组：插入 / 推荐工序 / 工序分类列表（第三组标题 = 当前分类名，
+    // 由 strategyCategory 决定；组右下角 ▾ 可点击切换五类；tab 数据随 strategyCategory 重新求值）。
+    // rows: 2 —— 工具多的组按两行排布，缩短工具栏长度。
+    function aicamGroups() {
+        var names = []
+        for (var i = 0; i < ribbon.strategyCategories.length; i++)
+            names.push(ribbon.strategyCategories[i].name)
+        var cat = Math.max(0, Math.min(ribbon.strategyCategory,
+                                      ribbon.strategyCategories.length - 1))
+        return [
+            { name: "插入", rows: 2, actions: ["创建几何", "创建工序", "导入刀路"] },
+            { name: "推荐工序", rows: 2, actions: [
+                "面铣-往复", "面铣-单向", "面铣-中间刀路",
+                "2D线框平面轮廓", "腔铣",
+                "型腔铣", "深度轮廓铣-陡峭",
+                "钻孔", "钻深孔"
+            ]},
+            { name: ribbon.strategyCategories[cat].name, rows: 2,
+              actions: ribbon.strategyCategories[cat].actions,
+              cornerOptions: names,
+              cornerSelected: cat }
+        ]
+    }
+
+    // CAD 工具组（三大模块之一，建模能力尚未实现，占位）：草图 / 基础体 / 特征 / 布尔。
+    function cadGroups() {
+        return [
+            { name: "建模", rows: 2, actions: ["草图", "拉伸", "旋转", "扫掠", "放样"] },
+            { name: "特征", rows: 2, actions: ["圆角", "倒角", "抽壳", "拔模"] },
+            { name: "布尔", actions: ["并集", "差集", "交集"] }
+        ]
+    }
+
+    // SIM 工具组（三大模块之一）：刀路仿真已实现（开始/停止仿真驱动 APT 刀路仿真），
+    // 材料去除仿真与设置项尚待接入（占位）。
+    function simGroups() {
+        return [
+            { name: "仿真", actions: ["开始仿真", "停止仿真"] },
+            { name: "仿真设置", actions: ["毛坯设置", "仿真精度"] }
+        ]
+    }
+
+    // 切换「工序列表」显示的分类（工序列表组右下角菜单调用）
+    function selectStrategyCategory(index) {
+        if (index >= 0 && index < ribbon.strategyCategories.length)
+            ribbon.strategyCategory = index
+    }
 
     // —— 可扩展标签数据：title = 标签名，groups = 工具组列表 ——
+    // 软件规划三大模块：CAD（建模）、CAM（加工）、SIM（仿真），各占一个标签页；
+    // 文件 / 视图 / 配置 / 帮助为跨模块的公共页。
     property var tabs: [
         { title: "文件", groups: [
-            { name: "文件操作", actions: ["新建项目", "导入模型", "保存", "另存为"] },
+            { name: "文件操作", actions: ["新建项目", "打开项目", "导入模型", "保存", "另存为"] },
             { name: "数据交换", actions: ["导出模型", "CLData"] },
             { name: "配置", actions: ["刀具库", "机床库", "后处理库"] }
         ]},
+        // CAD：几何建模模块（尚未实现，占位）——草图 / 基础体 / 特征 / 布尔。
+        { title: "CAD", groups: ribbon.cadGroups() },
+        // CAM：加工模块——插入 / 推荐工序 / 工序列表（工序列表在组右下角切换
+        // 《加工策略》五类，工具名与文档小节标题一致）。
+        { title: "CAM", groups: ribbon.aicamGroups() },
+        // SIM：仿真模块（刀路仿真已实现，开始/停止仿真可用；材料去除仿真待接入）。
+        { title: "SIM", groups: ribbon.simGroups() },
         { title: "视图", groups: [
             { name: "视角", actions: ["适应", "平移", "旋转", "缩放"] },
             { name: "显示模式", widget: "displayMode" },
             { name: "拾取", widget: "pickMode" },
             { name: "显示", widget: "display" },
             { name: "导航", actions: ["前视", "俯视", "侧视", "等轴测"] }
-        ]},
-        { title: "AICAM", groups: [
-            { name: "工序", actions: ["新建工序", "复制", "粘贴", "删除"] },
-            { name: "2.5D", actions: ["面铣", "型腔", "轮廓", "钻孔"] },
-            { name: "3D", actions: ["平行", "等高", "环绕", "清根"] }
         ]},
         { title: "配置", groups: [
             { name: "系统", actions: ["单位", "语言", "路径"] },
@@ -79,6 +170,7 @@ Rectangle {
     function iconForAction(text) {
         switch (text) {
         case "新建项目": return "new"
+        case "打开项目": return "path"
         case "导入模型": return "import"
         case "保存":     return "save"
         case "另存为":   return "saveas"
@@ -97,18 +189,116 @@ Rectangle {
         case "侧视":     return "side"
         case "等轴测":   return "cube"
 
-        case "新建工序": return "newop"
+        case "创建几何": return "cube"
+        case "创建工序": return "newop"
+        case "导入刀路": return "import"
+        case "生成刀路": return "play"
+        case "导出NC":   return "post"
         case "复制":     return "copy"
         case "粘贴":     return "paste"
         case "删除":     return "delete"
-        case "面铣":     return "face"
-        case "型腔":     return "pocket"
-        case "轮廓":     return "contour"
-        case "钻孔":     return "drill"
-        case "平行":     return "parallel"
-        case "等高":     return "zlevel"
-        case "环绕":     return "spiral"
-        case "清根":     return "rest"
+
+        // —— AICAM / 平面加工（mill_planar）——
+        case "面铣-中间刀路":     return "face"
+        case "面铣-单向":         return "face"
+        case "面铣-往复":         return "face"
+        case "不含壁的底面加工":  return "face"
+        case "底壁铣":            return "face"
+        case "腔铣":              return "pocket"
+        case "不含底面的壁2D轮廓": return "contour"
+        case "含底面的壁2D轮廓":  return "contour"
+        case "2D线框平面轮廓":    return "contour"
+        case "平面铣":            return "face"
+        case "槽铣削":            return "pocket"
+        case "手工面铣":          return "face"
+        case "平面文本":          return "face"
+        case "平面去毛刺":        return "contour"
+
+        // —— AICAM / 轮廓加工（mill_contour）——
+        case "型腔铣":            return "pocket"
+        case "3D自适应粗加工":    return "pocket"
+        case "插铣":              return "drill"
+        case "快速粗加工":        return "pocket"
+        case "剩余铣":            return "pocket"
+        case "深度轮廓铣-陡峭":   return "zlevel"
+        case "深度加工底切":      return "zlevel"
+        case "固定轴引导曲线":    return "parallel"
+        case "区域轮廓铣":        return "contour"
+        case "清根铣-单刀路":     return "rest"
+        case "清根铣-多刀路":     return "rest"
+        case "清根铣-参考刀具":   return "rest"
+        case "曲线驱动":          return "parallel"
+        case "实体3D轮廓铣":      return "contour"
+        case "3D轮廓铣":          return "spiral"
+        case "轮廓文本":          return "contour"
+        case "流线":              return "parallel"
+        case "曲面区域轮廓铣":    return "parallel"
+        case "3轴去毛刺":         return "contour"
+
+        // —— AICAM / 孔加工（hole_making）——
+        case "定心钻":            return "drill"
+        case "钻孔":              return "drill"
+        case "钻深孔":            return "drill"
+        case "顺序钻":            return "drill"
+        case "惚孔":              return "drill"
+        case "孔铣":              return "spiral"
+        case "凸台铣":            return "spiral"
+        case "钻埋头孔":          return "drill"
+        case "沉头孔加工":        return "drill"
+        case "背面埋头钻孔":      return "drill"
+        case "孔倒斜铣":          return "contour"
+        case "径向槽铣":          return "spiral"
+        case "镗孔/铰":           return "drill"
+        case "攻丝":              return "drill"
+        case "螺纹铣":            return "spiral"
+        case "凸台螺纹铣":        return "spiral"
+
+        // —— AICAM / 多轴加工（mill_multi_axis）——
+        case "多轴粗加工":        return "pocket"
+        case "可变引导曲线":      return "parallel"
+        case "外形轮廓铣":        return "contour"
+        case "可变流线铣":        return "spiral"
+        case "可变轮廓铣":        return "contour"
+        case "壁精加工鼓形刀侧刃": return "contour"
+        case "深度五轴铣":        return "zlevel"
+        case "顺序铣":            return "face"
+        case "管粗加工":          return "spiral"
+        case "管精加工":          return "spiral"
+        case "多轴去毛刺":        return "contour"
+
+        // —— AICAM / 叶轮与叶盘（mill_multi_blade）——
+        case "叶轮粗加工":        return "pocket"
+        case "叶轮轮毂精加工":    return "zlevel"
+        case "叶轮叶片精加工":    return "parallel"
+        case "叶轮圆角精加工":    return "rest"
+        case "叶轮叶片侧刃":      return "contour"
+        case "叶盘粗加工":        return "pocket"
+        case "叶盘轮毂精加工":    return "zlevel"
+        case "叶盘叶片精加工":    return "parallel"
+        case "叶盘圆角精加工":    return "rest"
+        case "非旋转叶盘粗加工":  return "pocket"
+        case "非旋转叶盘轮毂精加工": return "zlevel"
+        case "非旋转叶盘叶片精加工": return "parallel"
+        case "非旋转叶盘圆角精加工": return "rest"
+
+        // —— CAD / 建模（尚未实现，占位；旋转复用视图的 rotate 图标）——
+        case "草图":     return "sketch"
+        case "拉伸":     return "extrude"
+        case "扫掠":     return "sweep"
+        case "放样":     return "loft"
+        case "圆角":     return "fillet"
+        case "倒角":     return "chamfer"
+        case "抽壳":     return "shell"
+        case "拔模":     return "draft"
+        case "并集":     return "union"
+        case "差集":     return "subtract"
+        case "交集":     return "intersect"
+
+        // —— SIM / 仿真 ——
+        case "开始仿真": return "play"
+        case "停止仿真": return "stop"
+        case "毛坯设置": return "stock"
+        case "仿真精度": return "tol"
 
         case "单位":     return "units"
         case "语言":     return "lang"
@@ -130,19 +320,134 @@ Rectangle {
         }
     }
 
+    // 已实现的工序工具 → CamController::addOperation 的类型序号（-1 = 尚未实现）。
+    function camOperationType(text) {
+        switch (text) {
+        case "创建工序":          return 0   // 默认往复面铣
+        case "面铣-往复":         return 0
+        case "面铣-单向":         return 1
+        case "面铣-中间刀路":     return 2
+        case "2D线框平面轮廓":    return 3
+        case "腔铣":              return 4
+        case "型腔铣":            return 5
+        case "深度轮廓铣-陡峭":   return 6
+        case "钻孔":              return 7
+        case "钻深孔":            return 8
+        default:                  return -1
+        }
+    }
+
+    // 《加工策略》中已列出、但内核尚未实现的工序：点击时给出明确提示。
+    function isPendingCamAction(text) {
+        switch (text) {
+        // mill_planar
+        case "不含壁的底面加工": case "底壁铣":
+        case "不含底面的壁2D轮廓": case "含底面的壁2D轮廓":
+        case "平面铣": case "槽铣削": case "手工面铣": case "平面文本": case "平面去毛刺":
+        // mill_contour
+        case "3D自适应粗加工": case "插铣": case "快速粗加工": case "剩余铣":
+        case "深度加工底切": case "固定轴引导曲线": case "区域轮廓铣":
+        case "清根铣-单刀路": case "清根铣-多刀路": case "清根铣-参考刀具":
+        case "曲线驱动": case "实体3D轮廓铣": case "3D轮廓铣": case "轮廓文本":
+        case "流线": case "曲面区域轮廓铣": case "3轴去毛刺":
+        // hole_making
+        case "定心钻": case "顺序钻": case "惚孔": case "孔铣": case "凸台铣":
+        case "钻埋头孔": case "沉头孔加工": case "背面埋头钻孔": case "孔倒斜铣":
+        case "径向槽铣": case "镗孔/铰": case "攻丝": case "螺纹铣": case "凸台螺纹铣":
+        // mill_multi_axis
+        case "多轴粗加工": case "可变引导曲线": case "外形轮廓铣": case "可变流线铣":
+        case "可变轮廓铣": case "壁精加工鼓形刀侧刃": case "深度五轴铣": case "顺序铣":
+        case "管粗加工": case "管精加工": case "多轴去毛刺":
+        // mill_multi_blade
+        case "叶轮粗加工": case "叶轮轮毂精加工": case "叶轮叶片精加工":
+        case "叶轮圆角精加工": case "叶轮叶片侧刃": case "叶盘粗加工":
+        case "叶盘轮毂精加工": case "叶盘叶片精加工": case "叶盘圆角精加工":
+        case "非旋转叶盘粗加工": case "非旋转叶盘轮毂精加工":
+        case "非旋转叶盘叶片精加工": case "非旋转叶盘圆角精加工":
+            return true
+        default:
+            return false
+        }
+    }
+
+    // CAD / SIM 模块中已列入开发计划、但尚未实现的动作：点击时给出明确提示。
+    // 注意「旋转」同时出现在视图「视角」组与 CAD「建模」组——两个入口都还未接线，
+    // 统一按「尚未实现」提示（原为静默 console.log，改为气泡提示更明确）。
+    function isModulePlaceholder(text) {
+        switch (text) {
+        // CAD 建模
+        case "草图": case "拉伸": case "旋转": case "扫掠": case "放样":
+        case "圆角": case "倒角": case "抽壳": case "拔模":
+        case "并集": case "差集": case "交集":
+        // SIM 设置（材料去除仿真相关）
+        case "毛坯设置": case "仿真精度":
+            return true
+        default:
+            return false
+        }
+    }
+
     // 动作点击分发：ribbon 展开态按钮与收起态下拉菜单共用
     function triggerAction(text) {
+        var target = ribbon.target
         if (text === "新建项目")
             WindowManager.openNewWindow()
+        else if (text === "打开项目")
+            WindowManager.openProject(target)
         else if (text === "导入模型")
-            WindowManager.importModel(ribbon.target)
+            WindowManager.importModel(target)
         else if (text === "导出模型")
-            WindowManager.exportModel(ribbon.target)
+            WindowManager.exportModel(target)
+        else if (text === "保存" || text === "另存为")
+            WindowManager.saveProject(target)
         else if (text === "刀具库") {
-            if (ribbon.target && ribbon.target.openToolLibrary)
-                ribbon.target.openToolLibrary()
-        } else
-            console.log("操作：" + text + "（待接入）")
+            if (target && target.openToolLibrary)
+                target.openToolLibrary()
+        }
+
+        // —— CAM 工序 ——
+        else if (text === "创建几何") {
+            if (target && target.openCreateGeometryDialog)
+                target.openCreateGeometryDialog()
+        } else if (text === "导入刀路") {
+            WindowManager.importAptToolpath(target)
+        } else if (text === "生成刀路") {
+            if (target) target.generateCamOperation()
+        } else if (text === "导出NC") {
+            WindowManager.exportNc(target)
+        } else if (text === "删除") {
+            if (target) target.removeCamOperation()
+
+        // —— SIM 仿真 ——
+        } else if (text === "开始仿真") {
+            var vp = ribbon.viewport
+            var camCtrl = vp ? vp.cam : null
+            if (!camCtrl) {
+                NotificationManager.push("error", "无法仿真", "3D 视口尚未就绪")
+            } else if (!camCtrl.aptToolpathSegments || camCtrl.aptToolpathSegments.length === 0) {
+                NotificationManager.push("warning", "无法仿真", "请先导入 APT 刀路")
+            } else {
+                camCtrl.startAptSimulation()
+            }
+        } else if (text === "停止仿真") {
+            var vp2 = ribbon.viewport
+            if (vp2 && vp2.cam)
+                vp2.cam.stopAptSimulation()
+
+        } else if (ribbon.isModulePlaceholder(text)) {
+            NotificationManager.push("warning", "模块尚未实现",
+                                     "「" + text + "」已列入开发计划")
+        } else {
+            var camType = ribbon.camOperationType(text)
+            if (camType >= 0) {
+                if (target) target.createCamOperation(camType)
+            } else if (ribbon.isPendingCamAction(text)) {
+                NotificationManager.push("warning", "工序尚未实现",
+                                         "「" + text + "」已列入开发计划")
+            } else {
+                console.log("操作：" + text + "（待接入）")
+            }
+        }
     }
 
     // 「显示」开关当前是否打开（供收起态下拉菜单回显勾选态）
@@ -320,7 +625,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
 
-                ToolIconButton { icon: "save"; tooltip: "保存"; titleBarStyle: true; onClicked: console.log("保存（待接入 App 文档模块）") }
+                ToolIconButton { icon: "save"; tooltip: "保存"; titleBarStyle: true; onClicked: WindowManager.saveProject(ribbon.target) }
                 ToolIconButton { icon: "undo"; tooltip: "撤销"; titleBarStyle: true; onClicked: console.log("撤销（待接入撤销/重做）") }
                 ToolIconButton { icon: "redo"; tooltip: "重做"; titleBarStyle: true; onClicked: console.log("重做（待接入撤销/重做）") }
             }
@@ -334,6 +639,55 @@ Rectangle {
                 font.family: Theme.fontFamily
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
+            }
+
+            // —— Agent 模式拨钮：位于搜索框左侧，切换「左 3D / 右 Agent 聊天」布局 ——
+            Row {
+                id: agentToggle
+                anchors.right: searchField.left
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                Text {
+                    text: "Agent"
+                    color: Theme.titleBarText
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Item {
+                    id: agentSwitch
+                    width: 38
+                    height: 20
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    readonly property bool checked: ribbon.agentMode
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: agentSwitch.checked ? Theme.accent : Qt.rgba(255, 255, 255, 0.32)
+                        Behavior on color { ColorAnimation { duration: 160 } }
+                    }
+
+                    Rectangle {
+                        width: 16
+                        height: 16
+                        radius: 8
+                        x: agentSwitch.checked ? parent.width - width - 2 : 2
+                        y: 2
+                        color: "#ffffff"
+                        Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: if (ribbon.target) ribbon.target.agentMode = !ribbon.target.agentMode
+                    }
+                }
             }
 
             // —— 搜索框：位于窗口控制按钮左侧 ——
@@ -500,7 +854,7 @@ Rectangle {
         Item {
             id: content
             width: parent.width
-            height: ribbon.height - 68
+            height: Math.max(0, ribbon.height - 68)
             clip: true
 
             Rectangle {
@@ -510,9 +864,9 @@ Rectangle {
                 anchors.rightMargin: 8
                 anchors.topMargin: 6
                 anchors.bottomMargin: 6
-                radius: 10
+                radius: 6
                 color: "#ffffff"
-                border.color: Theme.borderLight
+                border.color: Qt.rgba(0, 0, 0, 0.14)
                 border.width: 1
 
                 Repeater {

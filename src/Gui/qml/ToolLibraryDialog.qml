@@ -48,6 +48,24 @@ Window {
         return null
     }
 
+    // 探针类刀具（球头探针 / 雷尼绍探头）：中间面板改用 ProbeParamsPanel（型号/测量速度等）。
+    function isProbeKind(kind) {
+        return kind === "probe_ball" || kind === "renishaw"
+    }
+    readonly property bool isProbeNode: currentNode ? isProbeKind(currentNode.toolKind) : false
+
+    // 3D 预览参数：优先用当前节点里匹配选中类型的参数；无匹配时退回该类型默认参数。
+    // 刀尖几何现由圆角半径 R 决定，若按钮区预览传空参数（R=0），球头刀/牛鼻刀会退化成平底，
+    // 因此这里必须回退到该类型的默认 R（球头 R=D/2、牛鼻 R=2）。
+    function previewParams(kind) {
+        var p = currentToolParams()
+        if (p)
+            return p
+        if (kind && kind.indexOf("holder_") === 0)
+            return defaultHolderParams({ kind: kind })
+        return defaultToolParams({ kind: kind })
+    }
+
     // 请求 3D 预览视口显示程序化生成的刀具回转体；无 OCCT 或视口未就绪时静默忽略。
     function showToolModel(kind, params) {
         if (occAvailable && tool3dLoader.item && tool3dLoader.item.displayToolShape)
@@ -95,8 +113,7 @@ Window {
         // 1：探针
         [
             { name: "探针", tools: [
-                { label: "球头探针",     kind: "probe_ball" },
-                { label: "雷尼绍探头",   kind: "renishaw" }
+                { label: "球头探针",     kind: "probe_ball" }
             ]}
         ],
         // 2：刀柄
@@ -363,7 +380,7 @@ Window {
     ]
     readonly property int fixedColumnWidth: 564   // 上表固定列宽之和
     readonly property int equipListWidth: 220     // 左侧「装备列表」宽度
-    readonly property int view3dWidth: 420        // 右侧「3D 窗口」宽度
+    readonly property int view3dWidth: 500        // 右侧「3D 窗口」宽度
 
     // 重新建立 3D 预览：刀具库关闭时 Loader 会卸载原生视口（见下方 tool3dLoader.active），
     // 重新打开时视口是新建的，需要按当前选中节点把模型重新显示一次。
@@ -383,7 +400,7 @@ Window {
                 showToolModel(currentNode.holderKind, currentNode.holderParams)
         }
         else if (selectedKind !== "") {
-            showToolModel(selectedKind, currentToolParams())
+            showToolModel(selectedKind, previewParams(selectedKind))
         }
     }
 
@@ -697,8 +714,9 @@ Window {
                                             onClicked: {
                                                 dlg.selectedTool = modelData.label
                                                 dlg.selectedKind = modelData.kind
-                                                // 按钮区预览：显示该类型单件模型（有对应节点参数时沿用其尺寸）
-                                                dlg.showToolModel(modelData.kind, dlg.currentToolParams())
+                                                // 按钮区预览：显示该类型单件模型（有对应节点参数时沿用其尺寸；
+                                                // 无对应节点则退回该类型默认参数，保证球头 R=D/2、牛鼻 R=2 的预览正确）
+                                                dlg.showToolModel(modelData.kind, dlg.previewParams(modelData.kind))
                                             }
                                         }
                                     }
@@ -1149,10 +1167,24 @@ Window {
                         node: dlg.currentNode
                     }
 
-                    // 2：刀具参数（点击「刀具」子节点）
+                    // 2：刀具参数（点击「刀具」子节点；探针节点改用下方的 ProbeParamsPanel）
                     ToolParamsPanel {
                         anchors.fill: parent
-                        visible: dlg.middlePage === 2
+                        visible: dlg.middlePage === 2 && !dlg.isProbeNode
+                        params: dlg.currentNode ? dlg.currentNode.toolParams : null
+                        toolKind: dlg.currentNode ? dlg.currentNode.toolKind : ""
+                        onCommitted: {
+                            if (dlg.currentNode)
+                                dlg.showToolModel(dlg.currentNode.toolKind,
+                                                  dlg.currentNode.toolParams)
+                            dlg.persist()
+                        }
+                    }
+
+                    // 2：探针参数（球头探针 / 雷尼绍探头）：型号 / 刃部 / 非刃部 / 测量速度
+                    ProbeParamsPanel {
+                        anchors.fill: parent
+                        visible: dlg.middlePage === 2 && dlg.isProbeNode
                         params: dlg.currentNode ? dlg.currentNode.toolParams : null
                         onCommitted: {
                             if (dlg.currentNode)

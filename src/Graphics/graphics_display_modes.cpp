@@ -41,6 +41,28 @@ bool isMeshObject(const GraphicsObjectPtr& object)
     return !OccHandle<MeshVS_Mesh>::DownCast(object).IsNull();
 }
 
+// 工程件默认灰色：中性、略偏冷，接近专业 CAD 查看器的“机加工件”观感。
+// 之前网格用 OCCT 默认的 BISQUE（米黄），渲染出来像橡皮泥/陶土。
+Quantity_Color engineeringGrayColor()
+{
+    return Quantity_Color(0.62, 0.64, 0.67, Quantity_TOC_RGB);
+}
+
+// 工程件材质：环境色 < 漫反射色（暗面更暗、明暗层次更清楚），再加一点弱高光，
+// 避免纯漫反射材质“发平、发塑料”。必须从命名材质（NOM_PLASTIC，PHYSIC 类型）构造，
+// 否则默认构造的 ASPECT 材质其 DiffuseColor 会被渲染器忽略（见 GraphicsViewport 同类注释）。
+Graphic3d_MaterialAspect engineeringGrayMaterial()
+{
+    const Quantity_Color gray = engineeringGrayColor();
+    Graphic3d_MaterialAspect m(Graphic3d_NOM_PLASTIC);
+    m.SetAmbientColor(Quantity_Color(0.27, 0.28, 0.30, Quantity_TOC_RGB));
+    m.SetDiffuseColor(gray);
+    m.SetSpecularColor(Quantity_Color(0.32, 0.33, 0.35, Quantity_TOC_RGB));
+    m.SetEmissiveColor(Quantity_Color(0.0, 0.0, 0.0, Quantity_TOC_RGB));
+    m.SetShininess(0.35f);
+    return m;
+}
+
 // 从单个带三角剖分的面创建 MeshVS_Mesh（对齐 GraphicsMeshObjectDriver::createObject，
 // 只是输入从 TDF_Label 改为原始 TopoDS_Shape）。
 GraphicsObjectPtr createMeshObject(const TopoDS_Shape& shape)
@@ -58,13 +80,23 @@ GraphicsObjectPtr createMeshObject(const TopoDS_Shape& shape)
     object->SetDataSource(new GraphicsMeshDataSource(polyTri));
     object->AddBuilder(new MeshVS_MeshPrsBuilder(object), true);
 
-    object->GetDrawer()->SetBoolean(MeshVS_DA_ShowEdges, false);
+    // 外观：中性灰工程件 + 三角边线。
+    //   · 关闭 ColorReflection：否则 MeshVS 会把 InteriorColor 直接套到材质上，显式设置的
+    //     ambient/diffuse/specular 全部失效，只剩“一片同色 + 弱光照”的平涂感。
+    //   · 打开 ShowEdges 但仅在面数适中时：三角边线能勾出结构轮廓，观感接近专业查看器；
+    //     但扫描/高密度网格（面数很大）画满三角边会变成一团深色噪点，且 BuildEdges 的成本
+    //     随三角形数线性增长，因此设一个上限。
+    const bool showEdges = polyTri->NbTriangles() <= 300000;
+    object->GetDrawer()->SetBoolean(MeshVS_DA_ShowEdges, showEdges);
     object->GetDrawer()->SetBoolean(MeshVS_DA_DisplayNodes, false);
-    object->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, Quantity_NOC_BISQUE);
-    object->GetDrawer()->SetMaterial(
-        MeshVS_DA_FrontMaterial, Graphic3d_MaterialAspect(Graphic3d_NOM_PLASTER));
-    object->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
-    object->GetDrawer()->SetBoolean(MeshVS_DA_ColorReflection, true);
+    object->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, engineeringGrayColor());
+    object->GetDrawer()->SetColor(MeshVS_DA_BackInteriorColor, engineeringGrayColor());
+    object->GetDrawer()->SetMaterial(MeshVS_DA_FrontMaterial, engineeringGrayMaterial());
+    object->GetDrawer()->SetMaterial(MeshVS_DA_BackMaterial, engineeringGrayMaterial());
+    object->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_Color(0.18, 0.19, 0.21, Quantity_TOC_RGB));
+    object->GetDrawer()->SetDouble(MeshVS_DA_EdgeWidth, 1.0);
+    object->GetDrawer()->SetBoolean(MeshVS_DA_SmoothShading, false);
+    object->GetDrawer()->SetBoolean(MeshVS_DA_ColorReflection, false);
     object->GetDrawer()->SetDouble(MeshVS_DA_ShrinkCoeff, 0.25);
 
     object->SetDisplayMode(MeshVS_DMF_Shading);

@@ -1,7 +1,9 @@
 import QtQuick
+import QtQuick.Controls
 
-// ribbon 单个标签页内容：切换时柔和地淡入淡出 + 轻微上移/缩放。
+// ribbon 单个标签页内容：切换时新页从上方下滑入场（无淡入淡出）。
 // 通过 groups 数组驱动，新增工具组只需在 tabs 数据里加一项。
+// 工具组总宽超过窗口时横向滚动（滚轮 / 拖动 / 滚动条），否则与原来完全一致。
 Item {
     id: page
     property bool current: false
@@ -12,34 +14,63 @@ Item {
     width: parent.width
     height: parent.height
 
-    opacity: current ? 1 : 0
-    visible: current || opacity > 0
-    scale: current ? 1 : 0.99
-    y: current ? 0 : 3
+    visible: current
+    y: current ? 0 : -20
     z: current ? 1 : 0
-    transformOrigin: Item.Center
 
-    Behavior on opacity { NumberAnimation { duration: 320; easing.type: Easing.OutQuad } }
-    Behavior on scale   { NumberAnimation { duration: 320; easing.type: Easing.OutQuad } }
-    Behavior on y       { NumberAnimation { duration: 320; easing.type: Easing.OutQuad } }
+    Behavior on y { NumberAnimation { duration: 320; easing.type: Easing.OutQuad } }
 
-    Row {
-        id: contentRow
+    Flickable {
+        id: flick
         anchors.fill: parent
         anchors.leftMargin: 10
         anchors.rightMargin: 10
-        spacing: 8
+        contentWidth: contentRow.width
+        contentHeight: height
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.HorizontalFlick
+        interactive: contentWidth > width
 
-        Repeater {
-            model: page.groups
-            RibbonGroup {
-                height: contentRow.height
-                title: modelData.name
-                actions: modelData.actions ? modelData.actions : []
-                widget: modelData.widget ? modelData.widget : ""
-                viewport: page.viewport
-                host: page.host
-                showDivider: index > 0
+        Row {
+            id: contentRow
+            // 内容不足一屏时按一屏宽排布（保持原有居中/左对齐外观）；超出后可横向滚动。
+            width: Math.max(flick.width, implicitWidth)
+            // 出现横向滚动条时给底部留 10px，避免遮住工具组标题。
+            height: flick.height - (flick.contentWidth > flick.width ? 10 : 0)
+            spacing: 8
+
+            Repeater {
+                model: page.groups
+                RibbonGroup {
+                    height: contentRow.height
+                    title: modelData.name
+                    actions: modelData.actions ? modelData.actions : []
+                    rows: modelData.rows ? modelData.rows : 1
+                    cornerOptions: modelData.cornerOptions ? modelData.cornerOptions : []
+                    cornerSelected: modelData.cornerSelected !== undefined ? modelData.cornerSelected : 0
+                    widget: modelData.widget ? modelData.widget : ""
+                    viewport: page.viewport
+                    host: page.host
+                    showDivider: index > 0
+                }
+            }
+        }
+
+        ScrollBar.horizontal: ScrollBar {
+            policy: ScrollBar.AsNeeded
+        }
+
+        // 鼠标滚轮横向滚动（仅在内容溢出时接管）
+        WheelHandler {
+            onWheel: (event) => {
+                if (flick.contentWidth <= flick.width)
+                    return
+                var delta = event.angleDelta.y !== 0 ? event.angleDelta.y
+                                                     : event.angleDelta.x
+                flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width,
+                                                      flick.contentX - delta))
+                event.accepted = true
             }
         }
     }
