@@ -5,6 +5,7 @@
 #include <QtQml>
 
 #include "Gui/SystemTheme.h"
+#include "Gui/ToolLibraryController.h"
 #include "Gui/WindowController.h"
 
 #ifdef CAMX_HAS_OCCT
@@ -36,6 +37,9 @@ int main(int argc, char** argv) {
     // 系统主题（浅色/深色）检测，暴露给 QML
     auto* systemTheme = new SystemTheme(&app);
 
+    // 刀具库桥（全局刀具库读写，内核在 src/ToolLib）
+    auto* toolLibrary = new ToolLibraryController(&app);
+
     // 深色主题单例（QML 中以 Theme.xxx 访问）
     qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/qml/Theme.qml")),
                              "CAMX.Theme", 1, 0, "Theme");
@@ -61,6 +65,7 @@ int main(int argc, char** argv) {
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("WindowController", windowController);
     engine.rootContext()->setContextProperty("SystemTheme", systemTheme);
+    engine.rootContext()->setContextProperty("ToolLib", toolLibrary);
 #ifdef CAMX_HAS_OCCT
     engine.rootContext()->setContextProperty("occAvailable", true);
 #else

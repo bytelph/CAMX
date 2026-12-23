@@ -7,8 +7,9 @@ import CAMX.Theme 1.0
 //   标题栏 → 菜单栏（刀具/探针/刀柄/配置/选项，前三个切换下方按钮区）
 //   → 工具按钮区 → 左「装备列表」 / 中「装备信息表」 / 右「3D 窗口」→ 底部按钮
 // 由 CamxWindow 以 ownerWindow / transientParent 绑定主窗口，首次打开时在主窗口中央弹出。
-// M0 阶段仅界面与轻量交互：点击工具按钮在右侧 3D 窗口中预览对应轮廓。
-// 真正的装备数据、装配与全局刀具库由 ToolLib 模块接入后再绑定。
+// 装备列表属于「项目」而非全局配置：数据读写 CamxWindow.projectToolLibrary（M0 由窗口
+// 对象持有，.ccpj 接入后随项目保存/打开）。新窗口（新项目）首次打开为空；同一窗口内
+// 关闭再打开保留。不要再落 %APPDATA%/CAMX/CAMX/tool_library.json（那是全局刀具库）。
 Window {
     id: dlg
     title: "刀具库"
@@ -28,6 +29,30 @@ Window {
     property string selectedTool: ""   // 当前点击的工具（3D 窗口预览名称）
     property string selectedKind: ""   // 当前点击工具的轮廓（3D 装配视图预览用）
     property int toolPage: 0           // 按钮区当前页：0=刀具 1=探针 2=刀柄
+
+    // 3D 预览的显示规则（按当前选中的节点逐级区分，不要混用）：
+    //   * 根节点（T+刀号） → 显示装配模型（刀具 + 刀柄，刀柄在刀具上方同轴）
+    //   * 刀具子节点      → 只显示刀具模型
+    //   * 刀柄子节点      → 只显示刀柄模型
+    // 各入口（点击/拖放/按钮区）都显式调用 showToolModel/showAssembly；
+    // 不再依赖 selectedKind 的 onChanged（同一类型换了参数时不会触发，会残留旧模型）。
+
+    // 当前选中节点里与 selectedKind 匹配的参数（刀具或刀柄）；无匹配返回 null（用默认尺寸）。
+    function currentToolParams() {
+        if (!currentNode)
+            return null
+        if (selectedKind !== "" && selectedKind === currentNode.toolKind && currentNode.toolParams)
+            return currentNode.toolParams
+        if (selectedKind !== "" && selectedKind === currentNode.holderKind && currentNode.holderParams)
+            return currentNode.holderParams
+        return null
+    }
+
+    // 请求 3D 预览视口显示程序化生成的刀具回转体；无 OCCT 或视口未就绪时静默忽略。
+    function showToolModel(kind, params) {
+        if (occAvailable && tool3dLoader.item && tool3dLoader.item.displayToolShape)
+            tool3dLoader.item.displayToolShape(kind, params ? params : ({}))
+    }
 
     readonly property color lineColor: "#dde1e6"
     readonly property color textColor: "#2b3038"
@@ -92,7 +117,10 @@ Window {
     // 根节点 T+序号（刀号）；二级子节点「刀具」由刀具拖入生成，「刀柄」由刀柄拖入生成（可缺省）。
     property var equipNodes: []
     property int equipSeq: 0
-    property int selectedEquip: -1      // 当前选中的装配节点下标（刀柄拖入时挂载到这里）
+    // 是否已完成首次加载：加载前禁止落盘，避免构造期 visible=false 触发的空写覆盖存档。
+    property bool libraryLoaded: false
+    property int selectedEquip: -1      // 当前选中的装配节点下标（中间面板显示该节点）
+    property int hoverEquip: -1         // 拖拽悬停的装配节点下标（-1=未悬停），用于落点高亮
     property var dragTool: null         // 当前正在拖动的工具 { label, kind }，用于拖拽状态/高亮
 
     // 中间窗口内容页：0=装备信息表 1=装配信息（根节点）2=刀具参数 3=刀柄参数
@@ -100,42 +128,49 @@ Window {
     readonly property var currentNode: (selectedEquip >= 0 && selectedEquip < equipNodes.length)
                                        ? equipNodes[selectedEquip] : null
 
-    // 刀具默认参数（M0：按刀具类型给出一组示意参数，后续由 ToolLib 模块接管）
+    // 刀具默认参数：由 ToolLib 内核统一提供（C++ 端 makeDefaultToolParams）。
+    // JSON 往返深拷贝：C++ 返回的嵌套 QVariantMap/QVariantList 在 QML 里是只读副本，
+    // 参数面板的就地修改（toolParams.D / holderParams.sections）必须作用在普通 JS 对象上。
     function defaultToolParams(tool) {
-        var kind = tool.kind || ""
-        var isBall = kind === "ball"
-        return {
-            id: kind.toUpperCase() + "001",
-            name: tool.label,
-            spec: "D10*R" + (isBall ? 5 : 0) + "*0°*30*D0*100L*4F",
-            desc: kind.toUpperCase(),
-            D: 10,
-            R: isBall ? 5 : 0,
-            LC: 30,
-            B: 0,
-            flutes: 4,
-            mode: 0,
-            LT: 100,
-            DB: 0,
-            feed: 0,
-            speed: 0
-        }
+        return JSON.parse(JSON.stringify(
+            ToolLib.makeDefaultToolParams(tool.kind || "", tool.label || "")))
     }
 
-    // 刀柄默认参数（两段：法兰 + 夹头）
+    // 刀柄默认参数（两段：法兰 + 夹头）：由 ToolLib 内核统一提供。
     function defaultHolderParams(holder) {
-        return {
-            id: "HSEC001",
-            name: "",
-            spec: "",
-            desc: "",
-            custom: false,
-            sections: [
-                { D: 15, L: 6,  B: 0, R: 0 },
-                { D: 25, L: 20, B: 3, R: 2 }
-            ]
-        }
+        return JSON.parse(JSON.stringify(ToolLib.makeDefaultHolderParams()))
     }
+
+    // —— 项目内持久化：装配列表写回当前项目（CamxWindow.projectToolLibrary）——
+    // 结构变更 / 参数提交后调用。M0 尚无 .ccpj 读写，项目状态暂存在窗口对象里：
+    // 新窗口（新项目）列表为空；同一窗口内关闭再打开刀具库不丢；不写全局 AppData。
+    function persist() {
+        if (!libraryLoaded)
+            return
+        if (ownerWindow)
+            ownerWindow.projectToolLibrary = {
+                assemblies: equipNodes,
+                equipSeq: equipSeq
+            }
+    }
+
+    // 从当前项目读取装配列表。没有项目数据（新窗口/新项目）时就是空列表，
+    // 不回退到全局存档或内置示例库。
+    function loadLibrary() {
+        var data = (ownerWindow && ownerWindow.projectToolLibrary)
+                 ? ownerWindow.projectToolLibrary : null
+        // 关键：深拷贝成普通 JS 对象再使用。
+        // 项目数据将来可能由 C++ / .ccpj 读写注入（QVariant 嵌套 map 是只读副本），
+        // 参数面板里对 holderParams.sections / toolParams.D 的就地修改会写不回节点，
+        // 表现为「加了几级刀柄，切走再切回又变回 2 级」。JSON 往返后所有嵌套对象可写。
+        equipNodes = JSON.parse(JSON.stringify((data && data.assemblies) || []))
+        equipSeq = (data && data.equipSeq) || 0
+        selectedEquip = -1
+        middlePage = 0
+        libraryLoaded = true
+    }
+
+    Component.onCompleted: loadLibrary()
 
     function addEquipNode(tool) {
         equipSeq += 1
@@ -159,9 +194,11 @@ Window {
         equipNodes = arr
         selectedEquip = arr.length - 1
         middlePage = 1          // 新刀号：中间显示「装配信息」
-        // 装配新刀后，右侧 3D 窗口同步预览该刀具
+        // 装配新刀后，右侧 3D 窗口同步预览该刀具（新节点仅含刀具 → 只显示刀具模型）
         selectedTool = tool.label
         selectedKind = tool.kind
+        showToolModel(tool.kind, params)
+        persist()
     }
 
     // 把刀柄挂到当前选中的装配节点；没有选中节点时新建一个仅含刀柄的刀号
@@ -195,21 +232,89 @@ Window {
         middlePage = 3          // 刚挂上的刀柄：中间显示「刀柄参数」
         selectedTool = holder.label
         selectedKind = holder.kind
+        // 刀柄子节点被选中 → 只显示刀柄模型
+        showToolModel(holder.kind, params)
+        persist()
     }
 
-    // 点击根节点：选中该刀号并显示「装配信息」
+    // 把工具直接装配到指定节点（拖到某个装配节点上时调用）：
+    //   * 刀具 → 写入该节点的刀具槽（空则挂上、已有则替换），选中该节点并显示「刀具参数」
+    //   * 刀柄 → 写入该节点的刀柄槽，选中该节点并显示「刀柄参数」
+    // 节点自动展开、3D 预览刷新，并立即落盘。
+    function dropOnNode(index, item) {
+        if (!item || index < 0 || index >= equipNodes.length)
+            return
+        var isHolder = item.kind && item.kind.indexOf("holder_") === 0
+        var arr = equipNodes.slice()
+        var node = arr[index]
+        if (isHolder) {
+            node.holder = item.label
+            node.holderKind = item.kind
+            node.holderParams = defaultHolderParams(item)
+        }
+        else {
+            var params = defaultToolParams(item)
+            node.tool = item.label
+            node.toolKind = item.kind
+            node.toolParams = params
+            if (node.asmDesc === "")
+                node.asmDesc = params.spec
+        }
+        node.expanded = true
+        arr[index] = node
+        equipNodes = arr
+        selectedEquip = index
+        middlePage = isHolder ? 3 : 2
+        // 落点选中了刀具/刀柄子节点 → 3D 窗口只显示对应单件模型
+        var dropped = equipNodes[index]
+        if (isHolder) {
+            selectedTool = dropped.holder
+            selectedKind = dropped.holderKind
+            showToolModel(dropped.holderKind, dropped.holderParams)
+        }
+        else {
+            selectedTool = dropped.tool
+            selectedKind = dropped.toolKind
+            showToolModel(dropped.toolKind, dropped.toolParams)
+        }
+        persist()
+    }
+
+    // 请求 3D 视口显示「刀具 + 刀柄」装配（刀柄自动平移到刀具正上方、同轴）
+    function showAssembly(node) {
+        if (!node)
+            return
+        selectedTool = (node.tool !== "" && node.holder !== "")
+            ? (node.tool + " + " + node.holder)
+            : (node.tool !== "" ? node.tool : node.holder)
+        if (occAvailable && tool3dLoader.item && tool3dLoader.item.displayToolAssembly) {
+            tool3dLoader.item.displayToolAssembly(
+                node.tool !== "" ? node.toolKind : "",
+                node.toolParams ? node.toolParams : ({}),
+                node.holder !== "" ? node.holderKind : "",
+                node.holderParams ? node.holderParams : ({}))
+        }
+    }
+
+    // 点击根节点：选中该刀号并显示「装配信息」；展开子节点（刀具/刀柄）并预览装配
     function selectRoot(index) {
         if (index < 0 || index >= equipNodes.length)
             return
         selectedEquip = index
         middlePage = 1
-        // 3D 窗口预览该刀号的刀具（未装刀时退回刀柄）
-        var node = equipNodes[index]
-        selectedTool = node.tool !== "" ? node.tool : node.holder
-        selectedKind = node.tool !== "" ? node.toolKind : node.holderKind
+
+        // 展开以显示「刀具」「刀柄」子节点
+        if (!equipNodes[index].expanded) {
+            var arr = equipNodes.slice()
+            arr[index].expanded = true
+            equipNodes = arr
+        }
+
+        // 3D 窗口预览该刀号的装配（刀具 + 刀柄，刀柄在刀具上方同轴）
+        showAssembly(equipNodes[index])
     }
 
-    // 点击「刀具」子节点：中间显示刀具参数
+    // 点击「刀具」子节点：中间显示刀具参数，3D 窗口只显示刀具模型
     function selectToolNode(index) {
         if (index < 0 || index >= equipNodes.length)
             return
@@ -219,10 +324,11 @@ Window {
         if (node.tool !== "") {
             selectedTool = node.tool
             selectedKind = node.toolKind
+            showToolModel(node.toolKind, node.toolParams)
         }
     }
 
-    // 点击「刀柄」子节点：中间显示刀柄参数
+    // 点击「刀柄」子节点：中间显示刀柄参数，3D 窗口只显示刀柄模型
     function selectHolderNode(index) {
         if (index < 0 || index >= equipNodes.length)
             return
@@ -232,6 +338,7 @@ Window {
         if (node.holder !== "") {
             selectedTool = node.holder
             selectedKind = node.holderKind
+            showToolModel(node.holderKind, node.holderParams)
         }
     }
 
@@ -240,6 +347,7 @@ Window {
         if (index >= 0 && index < arr.length)
             arr[index].expanded = !arr[index].expanded
         equipNodes = arr
+        persist()
     }
 
     // 装备信息表表头（width = -1 表示自适应剩余宽度）
@@ -257,6 +365,28 @@ Window {
     readonly property int equipListWidth: 220     // 左侧「装备列表」宽度
     readonly property int view3dWidth: 420        // 右侧「3D 窗口」宽度
 
+    // 重新建立 3D 预览：刀具库关闭时 Loader 会卸载原生视口（见下方 tool3dLoader.active），
+    // 重新打开时视口是新建的，需要按当前选中节点把模型重新显示一次。
+    // 原因：窗口隐藏会让 OCCT 的 GL 上下文 / FBO 失效，若复用旧视口，重新打开后画面会停在
+    // 关闭前的最后一帧，既不响应鼠标旋转，也不会在新的节点选择/参数修改时更新。
+    function refreshPreview() {
+        if (currentNode) {
+            if (middlePage === 1)
+                showAssembly(currentNode)
+            else if (middlePage === 2 && currentNode.tool !== "")
+                showToolModel(currentNode.toolKind, currentNode.toolParams)
+            else if (middlePage === 3 && currentNode.holder !== "")
+                showToolModel(currentNode.holderKind, currentNode.holderParams)
+            else if (currentNode.tool !== "")
+                showToolModel(currentNode.toolKind, currentNode.toolParams)
+            else if (currentNode.holder !== "")
+                showToolModel(currentNode.holderKind, currentNode.holderParams)
+        }
+        else if (selectedKind !== "") {
+            showToolModel(selectedKind, currentToolParams())
+        }
+    }
+
     // 打开弹窗：首次打开时相对主窗口居中，之后保留用户拖动的位置
     function open() {
         if (!centered && ownerWindow) {
@@ -269,8 +399,13 @@ Window {
         requestActivate()
     }
 
-    // Windows 11 圆角（与主窗口一致）
-    onVisibleChanged: if (visible) WindowController.applyWindowCorners(dlg)
+    // Windows 11 圆角（与主窗口一致）；关闭时落盘，确保数据不随界面关闭而丢失
+    onVisibleChanged: {
+        if (visible)
+            WindowController.applyWindowCorners(dlg)
+        else
+            persist()
+    }
 
     // Esc 关闭
     Shortcut {
@@ -508,7 +643,11 @@ Window {
                                         Drag.mimeData: { "application/x-camx-tool": JSON.stringify(modelData) }
                                         Drag.supportedActions: Qt.CopyAction
                                         Drag.onDragStarted: dlg.dragTool = modelData
-                                        Drag.onDragFinished: { dlg.dragTool = null; toolMouse.moved = false }
+                                        Drag.onDragFinished: {
+                                            dlg.dragTool = null
+                                            dlg.hoverEquip = -1
+                                            toolMouse.moved = false
+                                        }
 
                                         Column {
                                             anchors.centerIn: parent
@@ -558,6 +697,8 @@ Window {
                                             onClicked: {
                                                 dlg.selectedTool = modelData.label
                                                 dlg.selectedKind = modelData.kind
+                                                // 按钮区预览：显示该类型单件模型（有对应节点参数时沿用其尺寸）
+                                                dlg.showToolModel(modelData.kind, dlg.currentToolParams())
                                             }
                                         }
                                     }
@@ -612,7 +753,7 @@ Window {
                     text: "确定"
                     primary: true
                     onClicked: {
-                        console.log("刀具库 · 确定")
+                        dlg.persist()
                         dlg.close()
                     }
                 }
@@ -658,8 +799,8 @@ Window {
                     width: parent.width
                     height: parent.height - 22
                     color: "#ffffff"
-                    border.color: equipDrop.containsDrag ? dlg.accentBlue : "#d3d7dc"
-                    border.width: equipDrop.containsDrag ? 2 : 1
+                    border.color: (equipDrop.containsDrag || dlg.hoverEquip >= 0) ? dlg.accentBlue : "#d3d7dc"
+                    border.width: (equipDrop.containsDrag || dlg.hoverEquip >= 0) ? 2 : 1
                     radius: 3
                     clip: true
 
@@ -671,6 +812,7 @@ Window {
                         contentHeight: treeColumn.height
                         clip: true
                         interactive: true
+                        z: 1            // 高于下方整框 DropArea，节点自己的 DropArea 优先接管拖放
 
                         Column {
                             id: treeColumn
@@ -679,8 +821,14 @@ Window {
                             Repeater {
                                 model: dlg.equipNodes
 
-                                Column {
+                                Item {
+                                    id: equipNodeItem
                                     width: equipListBox.width
+                                    height: equipNodeColumn.height
+
+                                    Column {
+                                        id: equipNodeColumn
+                                        width: parent.width
 
                                     // —— 根节点：T+序号（刀号）——
                                     Item {
@@ -689,7 +837,7 @@ Window {
 
                                         Rectangle {
                                             anchors.fill: parent
-                                            color: (index === dlg.selectedEquip && dlg.middlePage === 1) ? "#cfe0f8"
+                                            color: (index === dlg.hoverEquip || (index === dlg.selectedEquip && dlg.middlePage === 1)) ? "#cfe0f8"
                                                  : (index === dlg.selectedEquip ? "#dce8fa"
                                                  : (rootRowMouse.containsMouse ? "#f2f4f7" : "transparent"))
                                         }
@@ -750,7 +898,8 @@ Window {
 
                                         Rectangle {
                                             anchors.fill: parent
-                                            color: (index === dlg.selectedEquip && dlg.middlePage === 2) ? "#dce8fa"
+                                            color: (index === dlg.hoverEquip) ? "#e8f1fd"
+                                                 : (index === dlg.selectedEquip && dlg.middlePage === 2) ? "#dce8fa"
                                                  : (toolRowMouse.containsMouse ? "#f6f7f9" : "transparent")
                                         }
 
@@ -793,7 +942,8 @@ Window {
 
                                         Rectangle {
                                             anchors.fill: parent
-                                            color: (index === dlg.selectedEquip && dlg.middlePage === 3) ? "#dce8fa"
+                                            color: (index === dlg.hoverEquip) ? "#e8f1fd"
+                                                 : (index === dlg.selectedEquip && dlg.middlePage === 3) ? "#dce8fa"
                                                  : (holderRowMouse.containsMouse ? "#f6f7f9" : "transparent")
                                         }
 
@@ -826,6 +976,40 @@ Window {
                                             onClicked: dlg.selectHolderNode(index)  // → 中间显示「刀柄参数」
                                         }
                                     }
+                                    }
+
+                                    // 拖拽悬停高亮：整个装配节点（根 + 子节点）描边
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        z: 5
+                                        visible: dlg.hoverEquip === index
+                                        color: "transparent"
+                                        border.color: dlg.accentBlue
+                                        border.width: 1
+                                    }
+
+                                    // 拖放目标：把工具拖到该装配节点上 → 直接装配进本节点
+                                    // （刀具挂该节点的刀具槽，刀柄挂刀柄槽；与空白处的「新建节点」区分）
+                                    DropArea {
+                                        anchors.fill: parent
+                                        z: 6
+                                        keys: ["application/x-camx-tool"]
+                                        onEntered: {
+                                            dlg.hoverEquip = index
+                                        }
+                                        onExited: {
+                                            if (dlg.hoverEquip === index)
+                                                dlg.hoverEquip = -1
+                                        }
+                                        onDropped: (drop) => {
+                                            var item = JSON.parse(drop.getDataAsString("application/x-camx-tool"))
+                                            drop.accept(Qt.CopyAction)
+                                            // 先结束拖放事件、下一轮事件循环再改模型：
+                                            // 在 onDropped 内同步重建 Repeater 会重入拖放派发，
+                                            // 导致同一拖放被投递到其它节点（串改装配数据）。
+                                            Qt.callLater(dlg.dropOnNode, index, item)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -841,19 +1025,23 @@ Window {
                         font.family: Theme.fontFamily
                     }
 
-                    // 拖放目标：刀具 → 新建 T+序号 装配节点；刀柄 → 挂到当前选中的装配节点
+                    // 拖放目标（列表空白处）：刀具 → 新建 T+序号 装配节点；刀柄 → 挂到当前选中的装配节点。
+                    // 悬停/落在某个装配节点上时由该节点自己的 DropArea 接管（见上方 Repeater delegate）。
                     DropArea {
                         id: equipDrop
                         anchors.fill: parent
-                        z: 2
+                        z: 0
                         keys: ["application/x-camx-tool"]
                         onDropped: (drop) => {
                             var item = JSON.parse(drop.getDataAsString("application/x-camx-tool"))
-                            if (item.kind && item.kind.indexOf("holder_") === 0)
-                                dlg.addHolder(item)
-                            else
-                                dlg.addEquipNode(item)
                             drop.accept(Qt.CopyAction)
+                            // 延迟到下一轮事件循环再改模型（原因见节点 DropArea 注释）
+                            Qt.callLater(function() {
+                                if (item.kind && item.kind.indexOf("holder_") === 0)
+                                    dlg.addHolder(item)
+                                else
+                                    dlg.addEquipNode(item)
+                            })
                         }
                     }
                 }
@@ -966,6 +1154,12 @@ Window {
                         anchors.fill: parent
                         visible: dlg.middlePage === 2
                         params: dlg.currentNode ? dlg.currentNode.toolParams : null
+                        onCommitted: {
+                            if (dlg.currentNode)
+                                dlg.showToolModel(dlg.currentNode.toolKind,
+                                                  dlg.currentNode.toolParams)
+                            dlg.persist()
+                        }
                     }
 
                     // 3：刀柄参数（点击「刀柄」子节点）
@@ -973,6 +1167,16 @@ Window {
                         anchors.fill: parent
                         visible: dlg.middlePage === 3
                         params: dlg.currentNode ? dlg.currentNode.holderParams : null
+                        // 段参数增删/编辑后：2D 图纸自动重绘（面板内部），3D 窗口只刷新刀柄模型并落盘
+                        onSectionsChanged: {
+                            if (dlg.currentNode) {
+                                dlg.selectedTool = dlg.currentNode.holder
+                                dlg.selectedKind = dlg.currentNode.holderKind
+                                dlg.showToolModel(dlg.currentNode.holderKind,
+                                                  dlg.currentNode.holderParams)
+                            }
+                            dlg.persist()
+                        }
                     }
                 }
             }
@@ -1005,17 +1209,20 @@ Window {
                     radius: 3
                     clip: true
 
-                    // 选中刀具的示意轮廓（真的 3D 装配渲染接入前的占位）
-                    ToolGlyph {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.verticalCenterOffset: -20
-                        width: 120
-                        height: 180
-                        visible: dlg.selectedKind !== ""
-                        kind: dlg.selectedKind !== "" ? dlg.selectedKind : "flat"
+                    // 3D 预览：OCCT 可用时嵌入原生 AIS 视口（显示程序化生成的刀具回转体），
+                    // 否则退回 2D 轮廓占位。occAvailable 由 main.cpp 注入。
+                    // active 跟随窗口可见性：关闭弹窗时卸载（销毁 FBO 视口），再次打开时重建。
+                    // 隐藏再显示的旧视口会沿用失效的 GL 上下文/FBO，表现为画面冻结、不能旋转、
+                    // 切换节点也不更新；重建视口后由 onLoaded 调 refreshPreview() 恢复模型。
+                    Loader {
+                        id: tool3dLoader
+                        anchors.fill: parent
+                        active: dlg.visible
+                        sourceComponent: occAvailable ? occToolViewport : toolGlyphPlaceholder
+                        onLoaded: dlg.refreshPreview()
                     }
 
+                    // 底部名称（叠加在 3D 视口之上）
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
@@ -1026,6 +1233,30 @@ Window {
                         font.family: Theme.fontFamily
                     }
                 }
+            }
+        }
+    }
+
+    // —— 3D 预览组件（按 OCCT 可用性经 Loader 二选一）——
+    // OCCT 原生 AIS 视口（复用 OccViewport.qml，与主视口一致）；仅在 occAvailable 时实例化，
+    // 避免无 OCCT 构建下解析 CAMX.Graphics 模块失败。
+    Component {
+        id: occToolViewport
+        OccViewport { anchors.fill: parent; previewMode: true }
+    }
+
+    // 无 OCCT 时的 2D 轮廓占位
+    Component {
+        id: toolGlyphPlaceholder
+        Item {
+            ToolGlyph {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -20
+                width: 120
+                height: 180
+                visible: dlg.selectedKind !== ""
+                kind: dlg.selectedKind !== "" ? dlg.selectedKind : "flat"
             }
         }
     }

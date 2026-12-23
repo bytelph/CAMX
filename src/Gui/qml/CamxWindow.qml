@@ -58,6 +58,15 @@ ApplicationWindow {
         m = m % 60
         return h + ":" + (m < 10 ? "0" + m : m) + ":" + (s < 10 ? "0" + s : s)
     }
+    // —— 项目数据（M0 占位）——
+    // 刀具库的「装配列表」属于当前项目，而不是全局配置：
+    //   * 新建窗口 = 新建项目 → 首次打开刀具库为空（不再回退到示例库 / 全局存档）
+    //   * 同一窗口内关闭再打开刀具库 → 数据保留
+    //   * .ccpj 读写尚未实现，因此项目状态先由窗口对象持有；接入文档模块后
+    //     保存/打开项目时序列化 / 恢复本属性即可。
+    // 注意：不要再写 %APPDATA%/CAMX/CAMX/tool_library.json——那是「全局刀具库」，
+    // 若与项目列表共用会让所有窗口共享同一份装配数据。
+    property var projectToolLibrary: ({ assemblies: [], equipSeq: 0 })
 
     // 「刀具库」：打开模态刀具库对话框（Ribbon 的「文件/配置」或「配置」页按钮调用）
     function openToolLibrary() {

@@ -1,11 +1,13 @@
 set(GUI_HEADERS
     WindowController.h
     SystemTheme.h
+    ToolLibraryController.h
 )
 
 set(GUI_SOURCES
     WindowController.cpp
     SystemTheme.cpp
+    ToolLibraryController.cpp
 )
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）
@@ -25,7 +27,13 @@ target_link_libraries(camx_gui PUBLIC
     Qt6::QuickLayouts
     Qt6::OpenGL
     Qt6::QuickDialogs2
+    camx_toollib
 )
+
+# 源码 / 注释为 UTF-8（含中文）；显式 /utf-8，避免 GBK 代码页破坏词法。
+if(MSVC)
+    target_compile_options(camx_gui PUBLIC /utf-8)
+endif()
 
 # OCCT 渲染（camx_graphics 的 PUBLIC 依赖会透传 OCCT include/lib 与链接库）
 if(CAMX_WITH_OCCT)

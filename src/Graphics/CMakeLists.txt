@@ -56,7 +56,7 @@ foreach(_occt_lib IN ITEMS
         # ModelingData
         TKG2d TKG3d TKGeomBase TKBRep
         # ModelingAlgorithms
-        TKBO TKBool TKGeomAlgo TKHLR TKMesh TKPrim TKShHealing TKTopAlgo
+        TKBO TKBool TKFillet TKGeomAlgo TKHLR TKMesh TKPrim TKShHealing TKTopAlgo
         # Visualization
         TKMeshVS TKOpenGl TKService TKV3d
         # ApplicationFramework

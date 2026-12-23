@@ -10,6 +10,7 @@
 #include <QPointF>
 #include <QString>
 #include <QUrl>
+#include <QVariant>
 #include <QVariantAnimation>
 
 #include <map>
@@ -68,6 +69,15 @@ class GraphicsViewport : public QQuickFramebufferObject {
     //（与扫掠体同款：平滑法线 + 默认材质高光）。
     Q_PROPERTY(bool simulationSmoothShading READ simulationSmoothShading
                    WRITE setSimulationSmoothShading NOTIFY simulationSmoothShadingChanged)
+    // 预览模式（刀具库「3D 窗口」）：白色背景、不显示视图立方体与原点坐标轴，只显示刀具模型。
+    Q_PROPERTY(bool previewMode READ previewMode WRITE setPreviewMode NOTIFY previewModeChanged)
+    // 中键（滚轮按键）框选放大时显示的橡皮筋矩形（视口逻辑像素坐标，左上角为原点），
+    // 供 QML 覆盖层绘制。框选松开后由渲染线程执行 WindowFit 放大到该区域。
+    Q_PROPERTY(bool rubberBandVisible READ rubberBandVisible NOTIFY rubberBandVisibleChanged)
+    Q_PROPERTY(qreal rubberBandX READ rubberBandX NOTIFY rubberBandChanged)
+    Q_PROPERTY(qreal rubberBandY READ rubberBandY NOTIFY rubberBandChanged)
+    Q_PROPERTY(qreal rubberBandWidth READ rubberBandWidth NOTIFY rubberBandChanged)
+    Q_PROPERTY(qreal rubberBandHeight READ rubberBandHeight NOTIFY rubberBandChanged)
 public:
     // 显示模式枚举（与 Mayo::DisplayMode 数值一一对应）
     enum DisplayMode {
@@ -121,6 +131,13 @@ public:
     bool originVisible() const { return m_originVisible; }
     bool simulationSmoothShading() const { return m_simSmoothShading; }
     void setSimulationSmoothShading(bool on);
+    bool previewMode() const { return m_input->previewMode; }
+    void setPreviewMode(bool on);
+    bool rubberBandVisible() const { return m_rubberBandVisible; }
+    qreal rubberBandX() const { return m_rubberBandX; }
+    qreal rubberBandY() const { return m_rubberBandY; }
+    qreal rubberBandWidth() const { return m_rubberBandWidth; }
+    qreal rubberBandHeight() const { return m_rubberBandHeight; }
 
     // 由渲染线程经 QueuedConnection 调用：写回当前生效的显示模式/模型类型，供 QML 回显。
     void updateDisplayMode(int mode);
@@ -135,6 +152,16 @@ public:
 
     // 导出模型（QML「导出模型」调用）：把当前显示几何交给渲染线程写入指定格式文件。
     Q_INVOKABLE void exportFile(const QUrl& url);
+
+    // 显示程序化生成的刀具模型（刀具库「3D 窗口」调用）：按刀具类型 kind（ball/flat/drill/
+    // taper/holder_param/probe_ball/…）与参数 params（D/R/LC/LT/DB…，可为空）在渲染线程生成
+    // 对应的 OCCT 回转体并替换当前显示几何。球头刀按参数生成，切削部金色、刀杆银色。
+    Q_INVOKABLE void displayToolShape(const QString& kind, const QVariantMap& params);
+
+    // 显示刀具 + 刀柄装配（刀具库点击根节点调用）：刀柄自动平移到刀具正上方、同轴（Z 轴），
+    // 生成刀具与刀柄回转体后一并替换当前显示几何。holderKind 为空时退化为仅显示刀具。
+    Q_INVOKABLE void displayToolAssembly(const QString& toolKind, const QVariantMap& toolParams,
+                                         const QString& holderKind, const QVariantMap& holderParams);
 
     // 切换显示模式（QML 显示模式下拉框调用）：0..7 对应 DisplayMode 枚举。
     Q_INVOKABLE void setDisplayMode(int mode);
@@ -211,6 +238,9 @@ signals:
     void gridVisibleChanged();
     void originVisibleChanged();
     void simulationSmoothShadingChanged();
+    void previewModeChanged();
+    void rubberBandVisibleChanged();
+    void rubberBandChanged();
 
 protected:
     void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
@@ -231,6 +261,10 @@ private:
 
     mutable std::mutex m_cameraMutex;
     camx::sim::ViewCameraSnapshot m_cameraSnapshot;
+    // 更新框选橡皮筋矩形（按两点归一化为左上角原点 + 非负宽高），并置为可见。
+    void setRubberBand(const QPointF& a, const QPointF& b);
+    // 显示/隐藏框选橡皮筋矩形。
+    void setRubberBandVisible(bool visible);
 
     // GUI 线程累积的输入状态，renderer 在 synchronize() 中读取
     struct Input {
@@ -242,6 +276,11 @@ private:
         double cameraAnimProgress = 0.0; // 相机动画进度 0..1（已含 OutExpo 缓动），由 GUI 线程动画写入
         QString importPath;              // 待导入文件的本地绝对路径（GUI 线程写入，渲染线程消费后清空）
         QString exportPath;              // 待导出文件的本地绝对路径（GUI 线程写入，渲染线程消费后清空）
+        QString toolShapeKind;           // 待显示的刀具类型（GUI 线程写入，渲染线程消费后清空）
+        QVariantMap toolParams;          // 刀具参数（D/R/LC/LT/DB…），GUI 线程写入，渲染线程消费后清空
+        QString holderShapeKind;         // 待显示的刀柄类型（装配模式；空=仅刀具），渲染线程消费后清空
+        QVariantMap holderParams;        // 刀柄参数（装配模式），渲染线程消费后清空
+        bool previewMode = false;        // 预览模式：白背景、不显示视图立方体/原点坐标轴（一次性配置）
         int pendingDisplayMode = -1;     // 待切换的显示模式（0..7，GUI 线程写入，渲染线程消费后置 -1）
         int pendingPickMode = -1;        // 待切换的拾取模式（0..4，GUI 线程写入，渲染线程消费后置 -1）
         int pendingGridVisible = -1;     // 待切换的网格显示状态（0/1，GUI 线程写入，渲染线程消费后置 -1）
@@ -291,4 +330,13 @@ private:
     bool m_gridVisible = false;          // 视图网格是否显示（默认隐藏）
     bool m_originVisible = true;         // 原点坐标系是否显示（默认显示）
     bool m_simSmoothShading = false;     // 仿真毛坯是否用光滑着色（默认 MeshVS 哑光）
+
+    // 中键框选放大的橡皮筋矩形状态（GUI 线程维护，供 QML 覆盖层绘制）
+    bool m_rubberBandVisible = false;
+    qreal m_rubberBandX = 0.0;
+    qreal m_rubberBandY = 0.0;
+    qreal m_rubberBandWidth = 0.0;
+    qreal m_rubberBandHeight = 0.0;
+    bool m_middleDragging = false;       // 中键框选是否进行中（GUI 线程）
+    QPointF m_middlePressPos;            // 中键按下位置（逻辑像素，GUI 线程）
 };
