@@ -10,6 +10,14 @@ Item {
     property var groups: []   // [{ name: string, actions: [string], widget?: string }]
     property var viewport: null   // 透传给工具组（如显示模式下拉框）
     property var host: null       // 所属 Ribbon（提供图标映射与动作分发）
+    readonly property bool machineMode: (host && host.target) ? !!host.target.machineMode : false
+
+    function groupVisible(g) {
+        if (!g.showWhen || g.showWhen === "always") return true
+        if (g.showWhen === "machine") return page.machineMode
+        if (g.showWhen === "normal") return !page.machineMode
+        return true
+    }
 
     width: parent.width
     height: parent.height
@@ -41,12 +49,13 @@ Item {
             spacing: 8
 
             Repeater {
-                model: page.groups
+                model: page.groups.filter(function(g) { return page.groupVisible(g) })
                 RibbonGroup {
                     height: contentRow.height
                     title: modelData.name
                     actions: modelData.actions ? modelData.actions : []
                     rows: modelData.rows ? modelData.rows : 1
+                    columns: modelData.columns ? modelData.columns : 1
                     cornerOptions: modelData.cornerOptions ? modelData.cornerOptions : []
                     cornerSelected: modelData.cornerSelected !== undefined ? modelData.cornerSelected : 0
                     widget: modelData.widget ? modelData.widget : ""

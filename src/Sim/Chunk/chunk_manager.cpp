@@ -1,6 +1,9 @@
 #include "Sim/Chunk/chunk_manager.h"
 
+#include "Sim/ZMap/zmap_surface.h"
+
 #include <algorithm>
+#include <cmath>
 
 namespace camx::sim {
 
@@ -20,16 +23,19 @@ Aabb chunkWorldAabb(ChunkCoord c, const Vec3& origin, double chunkSize) {
 void ChunkManager::markDirty(const TriDexelModel& model,
                              const std::vector<ChangedDexelRay>& changed,
                              std::uint64_t version) {
-    // 预扫描各方向材料深度范围,避免空区间射线逐次 O(total rays) 重复扫描。
-    double depthLo[3], depthHi[3];
-    for (int a = 0; a < 3; ++a) {
-        axisDepthExtent(model.grid(static_cast<DexelAxis>(a)), depthLo[a], depthHi[a]);
-    }
+    // 深度范围只对 changedBounds 缺失的射线才需要;惰性计算,避免每段都全网格扫描。
+    double depthLo[3] = {0.0, 0.0, 0.0};
+    double depthHi[3] = {0.0, 0.0, 0.0};
+    bool haveExtent[3] = {false, false, false};
 
     for (const ChangedDexelRay& r : changed) {
         const DexelGrid& g = model.grid(r.axis);
         if (g.uCount < 1 || g.vCount < 1) continue;
         const int ai = static_cast<int>(r.axis);
+        if (r.changedBounds.empty() && !haveExtent[ai]) {
+            axisDepthExtent(g, depthLo[ai], depthHi[ai]);
+            haveExtent[ai] = true;
+        }
         const Aabb affected = changedRayWorldAabb(r, g, depthLo[ai], depthHi[ai]);
         if (affected.empty()) continue;
         const ChunkCoordRange range = aabbToChunkRange(affected, cfg_.origin, cfg_.chunkSize);
@@ -42,6 +48,25 @@ void ChunkManager::markDirty(const TriDexelModel& model,
 
 void ChunkManager::markDirtyRegion(const Aabb& roi, std::uint64_t version) {
     tracker_.markAabb(roi, cfg_.origin, cfg_.chunkSize, version);
+}
+
+void ChunkManager::markDirtyZMap(const Aabb& xyRegion, std::uint64_t version) {
+    if (xyRegion.empty() || !(cfg_.chunkSize > 0.0)) return;
+    const int x0 = static_cast<int>(
+        std::floor((xyRegion.min.x - cfg_.origin.x) / cfg_.chunkSize));
+    const int x1 = static_cast<int>(
+        std::floor((xyRegion.max.x - cfg_.origin.x) / cfg_.chunkSize));
+    const int y0 = static_cast<int>(
+        std::floor((xyRegion.min.y - cfg_.origin.y) / cfg_.chunkSize));
+    const int y1 = static_cast<int>(
+        std::floor((xyRegion.max.y - cfg_.origin.y) / cfg_.chunkSize));
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) tracker_.mark({x, y, 0}, version);
+}
+
+void ChunkManager::markDirtyCoords(const std::vector<ChunkCoord>& coords,
+                                   std::uint64_t version) {
+    for (const ChunkCoord& c : coords) tracker_.mark(c, version);
 }
 
 std::vector<ChunkRebuildRequest> ChunkManager::consumeDirtyChunks() {
@@ -76,6 +101,16 @@ ChunkSnapshot ChunkManager::createSnapshot(const TriDexelModel& model, ChunkCoor
     return createChunkSnapshot(model, coord, cfg_.origin, cfg_.chunkSize, cfg_.haloCells);
 }
 
+ChunkSnapshot ChunkManager::createSnapshot(const ZMapModel& model, ChunkCoord coord) const {
+    return createZMapChunkSnapshot(model, coord, cfg_.origin, cfg_.chunkSize,
+                                   cfg_.haloCells);
+}
+
+ChunkMesh ChunkManager::rebuild(const ChunkSnapshot& snap) const {
+    if (snap.kind == ChunkSnapshotKind::ZMap) return buildZMapChunkMesh(snap);
+    return builder_.build(snap);
+}
+
 PublishResult ChunkManager::publish(ChunkCoord coord, const ChunkMesh& mesh,
                                     std::uint64_t sourceVersion) {
     auto it = chunks_.find(coord);
@@ -83,10 +118,15 @@ PublishResult ChunkManager::publish(ChunkCoord coord, const ChunkMesh& mesh,
     Chunk& c = it->second;
     if (c.state != ChunkState::Building) return PublishResult::Failed;
 
-    // 版本校验(§13.2 步骤 6-7):过期结果丢弃并重排。
-    if (sourceVersion != c.requestedVersion) {
+    // 版本校验(§13.2 步骤 6-7):sourceVersion < requestedVersion 表示已有更新的变化,
+    // 丢弃并重排;sourceVersion >= requestedVersion 时网格基于当前真值,接受并把
+    // requestedVersion 提升到 sourceVersion(设计 §11 评审决定)。
+    if (sourceVersion < c.requestedVersion) {
         c.state = ChunkState::Dirty;
         return PublishResult::Stale;
+    }
+    if (sourceVersion > c.requestedVersion) {
+        c.requestedVersion = sourceVersion;
     }
 
     // 空网格合法(该 chunk 内无材料表面);仍接受并交换。

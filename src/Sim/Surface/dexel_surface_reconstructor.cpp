@@ -1,6 +1,8 @@
 #include "Sim/Surface/dexel_surface_reconstructor.h"
 
 #include "Sim/Common/dexel_axis.h"
+#include "Sim/Surface/prism_overlap_resolver.h"
+#include "Sim/Surface/unified_boundary_surface.h"
 #include "Sim/Sweep/dexel_projection.h"
 
 #include <algorithm>
@@ -33,16 +35,15 @@ Vec3 unproject(double u, double v, double depth, const AxisProjection& pr) {
 }
 
 // 一个待焊接的 cap 面片(三个世界坐标顶点;法向在焊接后按绕向重算)。
-struct RawTri {
-    Vec3 a, b, c;
-};
+using RawTri = PrismTriangle;
 
 // 单个单元格四角区间按「顶(end)」或「底(begin)」端点深度聚类,生成 cap 面片。
 //
 // 单元格角序(与 p[0..3] 对齐):
 //   0=(i,j)  1=(i+1,j)  2=(i,j+1)  3=(i+1,j+1)
 // 对 useEnd 取区间 end、否则取 begin,得端点深度;按深度升序扫描、gap > matchEps 断簇。
-// 仅当某簇四角均出现端点时生成一个四棱柱 cap(缺角 / 多区间歧义由其余两向互补)。
+// 仅当某簇四角均出现端点、且四角深度与同一平面相容(边差 / 双线性扭曲 ≤ matchEps)
+// 时生成一个四棱柱 cap(缺角 / 台阶 / 多区间歧义由其余两向互补)。
 //
 // 外法向定向:desired = dir * sign(sign=+1 顶 / -1 底),即「离开材料」方向;按几何法向
 // 与 desired 的点积符号翻转绕向,保证所有 cap 面片外法向一致,不依赖各向 u/v 的左右手
@@ -81,7 +82,24 @@ void emitCellCap(const DexelIntervals* corner[4], double u0, double v0, double d
             }
         }
 
+        // 四角端点必须与同一个平面/连续曲面相容才生成 cap:
+        //   - 四条 cell 边的深度差 ≤ matchEps(单元内相邻射线的真实坡度);
+        //   - 双线性扭曲 d0+d3−d1−d2 ≈ 0(平面四角的相容条件)。
+        // 真实台阶(如 1.0 mm 网格上的 2 mm 槽壁)会违反边差或扭曲条件,不出斜 quad;
+        // 而 45° 对角平面(span 可达 2×cell,但每条边差只有 1×cell)仍能正常成面。
+        bool planar = false;
         if (has[0] && has[1] && has[2] && has[3]) {
+            planar = true;
+            const double edgeDiff[4] = {depth[0] - depth[1], depth[2] - depth[3],
+                                        depth[0] - depth[2], depth[1] - depth[3]};
+            for (double d : edgeDiff) {
+                if (std::fabs(d) > matchEps) planar = false;
+            }
+            if (std::fabs((depth[0] + depth[3]) - (depth[1] + depth[2])) > matchEps)
+                planar = false;
+        }
+
+        if (planar) {
             const Vec3 p[4] = {
                 unproject(u0, v0, depth[0], pr),
                 unproject(u0 + du, v0, depth[1], pr),
@@ -108,8 +126,9 @@ struct AxisPatch {
 
 // 单方向:生成全部 cap 面片,并按法线可靠性筛选(|dot(n, dir)| >= cosThreshold)。
 // 面片法向与采样方向近似垂直(坡度大 / 竖直边缘)时丢弃,由其余两向互补(§9.5)。
+// clipBounds 非空时只保留质心在盒内的面片,避免 Chunk 重建生成/解析整块毛坯的面。
 AxisPatch buildAxisPatch(const DexelGrid& grid, DexelAxis axis, double cosThreshold,
-                         double matchEps) {
+                         double matchEps, const Aabb* clipBounds) {
     AxisPatch patch;
     const AxisProjection pr = axisProjection(axis);
     const Vec3 dir = axisDir(axis);
@@ -134,6 +153,10 @@ AxisPatch buildAxisPatch(const DexelGrid& grid, DexelAxis axis, double cosThresh
         const double len = n.length();
         if (len <= 1e-24) continue;
         if (std::fabs(n.dot(dir) / len) < cosThreshold) continue;
+        if (clipBounds != nullptr) {
+            const Vec3 centroid = (t.a + t.b + t.c) / 3.0;
+            if (!clipBounds->contains(centroid)) continue;
+        }
         kept.push_back(t);
     }
     patch.tris.swap(kept);
@@ -200,7 +223,7 @@ ReconstructionResult DexelSurfaceReconstructor::reconstructAxis(const DexelGrid&
     const double matchEps =
         std::max(cfg_.intervalMatchEpsilon, cfg_.matchSlopeTolerance * std::max(grid.du, grid.dv));
     const AxisPatch patch =
-        buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps);
+        buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps, nullptr);
     r.mesh = weldAndDedupe(patch.tris, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
     if (patch.ambiguous > 0) {
         r.warnings.push_back(std::string(axisName(axis)) + " 向 " +
@@ -210,21 +233,55 @@ ReconstructionResult DexelSurfaceReconstructor::reconstructAxis(const DexelGrid&
 }
 
 ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel& model) const {
+    return reconstruct(model, nullptr);
+}
+
+ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel& model,
+                                                            const Aabb* clipBounds) const {
+    if (cfg_.extraction == SurfaceExtractionMode::UnifiedBoundaryLoop) {
+        ReconstructionResult unified;
+        UnifiedBoundaryReconstructor builder(tol_);
+        if (builder.build(model, clipBounds, unified)) return unified;
+
+        // 统一 lattice 无法从三向网格派生:保留原因并回退到四棱柱 cap 基线。
+        ReconstructionResult fallback = reconstructPillarCaps(model, clipBounds);
+        fallback.warnings.insert(fallback.warnings.begin(), unified.warnings.begin(),
+                                 unified.warnings.end());
+        return fallback;
+    }
+    return reconstructPillarCaps(model, clipBounds);
+}
+
+ReconstructionResult DexelSurfaceReconstructor::reconstructPillarCaps(
+    const TriDexelModel& model, const Aabb* clipBounds) const {
     std::vector<RawTri> all;
     std::size_t totalAmbiguous = 0;
+    int contributingAxes = 0;
     for (DexelAxis axis : kAllAxes) {
         const DexelGrid& grid = model.grid(axis);
         if (grid.uCount < 2 || grid.vCount < 2) continue;
         const double matchEps = std::max(cfg_.intervalMatchEpsilon,
                                          cfg_.matchSlopeTolerance * std::max(grid.du, grid.dv));
         const AxisPatch patch =
-            buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps);
+            buildAxisPatch(grid, axis, tol_.faceReliabilityCosThreshold, matchEps,
+                           clipBounds);
+        if (!patch.tris.empty()) ++contributingAxes;
         all.insert(all.end(), patch.tris.begin(), patch.tris.end());
         totalAmbiguous += patch.ambiguous;
     }
 
     ReconstructionResult r;
-    r.mesh = weldAndDedupe(all, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
+    // 单方向补片的 cap 面片位于各自网格单元内,互不重叠;只有跨方向合并后才可能
+    // 出现共面部分重叠。单轴时直接焊接,避免对每个 Chunk 做 O(n²) 重叠解析。
+    std::vector<RawTri> faces = std::move(all);
+    if (contributingAxes > 1) {
+        const OverlapResolveResult resolved =
+            resolvePrismOverlaps(faces, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
+        faces = resolved.faces;
+        r.warnings.insert(r.warnings.end(), resolved.warnings.begin(),
+                          resolved.warnings.end());
+    }
+    r.mesh = weldAndDedupe(faces, tol_.vertexWeldEpsilon, tol_.degenerateTriangleArea);
     if (totalAmbiguous > 0) {
         r.warnings.push_back("共 " + std::to_string(totalAmbiguous) +
                              " 处簇内同一射线含多个区间端点(复杂拓扑,取首端点)");

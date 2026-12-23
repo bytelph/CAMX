@@ -14,8 +14,8 @@ set(GUI_SOURCES
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）+ CAM Qt 桥（CamSession → QML）
 if(CAMX_WITH_OCCT)
-    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h CamController.h)
-    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp CamController.cpp)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h CamController.h SimulationController.h MachineSimulationController.h)
+    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp CamController.cpp SimulationController.cpp MachineSimulationController.cpp)
 endif()
 
 add_library(camx_gui STATIC ${GUI_SOURCES} ${GUI_HEADERS} qml.qrc)
@@ -39,7 +39,8 @@ endif()
 
 # OCCT 渲染（camx_graphics 的 PUBLIC 依赖会透传 OCCT include/lib 与链接库）
 if(CAMX_WITH_OCCT)
-    target_link_libraries(camx_gui PUBLIC camx_graphics camx_cam_geom)
+    # camx_sim：仿真内核（Qt-free）；GUI 只通过 SimulationController 调用。
+    target_link_libraries(camx_gui PUBLIC camx_graphics camx_cam_geom camx_sim)
     # 供 main.cpp 条件编译（OCCT 视口注册 / platformSetup）
     target_compile_definitions(camx_gui PUBLIC CAMX_HAS_OCCT)
 endif()

@@ -15,6 +15,14 @@ struct InterpolationConfig {
     double maxAngularStep = 0.03; // 最大角步长(弧度,约 1.7°)
 };
 
+// 按刀具最大半径与弦高容差选择线性/角度步长：
+//   maxLinearStep = min(cap, sqrt(8·R·tol))，maxAngularStep = min(cap, tol/R)。
+// 用于 5 轴/大刀具：长直线少插点、转角/姿态变化按弦高保证精度。
+InterpolationConfig adaptiveInterpolationForTool(double maxToolRadius,
+                                                 double chordTolerance,
+                                                 double maxLinearCap = 8.0,
+                                                 double maxAngularCap = 0.05);
+
 // 离散位姿集合:含 N+1 个位姿(首尾均包含,对应离散参数 t = n/N)。
 struct ToolPoseSet {
     std::vector<ToolPose> poses;

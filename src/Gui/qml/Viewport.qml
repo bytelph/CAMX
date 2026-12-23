@@ -19,6 +19,10 @@ Rectangle {
     // 模型导入进度（-1 = 隐藏，0..1 = 进行中），透传给状态栏进度条。
     property real importProgress: -1
 
+    // 底层 OCCT 视口实例（GraphicsViewport），供 SimulationController 绑定；
+    // Loader 未加载 / 占位 Canvas 时为 null。
+    property var gfxViewport: loader.item
+
     // 当前显示模式（0..7，对应 Mayo::DisplayMode），由底层 GraphicsViewport 写回，供显示模式下拉框回显。
     property int displayMode: 0
 
@@ -146,6 +150,16 @@ Rectangle {
         if (loader.item && loader.item.clearModels)
             loader.item.clearModels()
     }
+
+    // 请求底层 OCCT 视口重绘一帧（布局/显隐变化后使用）。
+    function requestRender() {
+        if (loader.item && loader.item.requestRender)
+            loader.item.requestRender()
+    }
+
+    onWidthChanged: requestRender()
+    onHeightChanged: requestRender()
+    onVisibleChanged: if (visible) requestRender()
 
     Loader {
         id: loader

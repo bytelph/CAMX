@@ -69,10 +69,8 @@ CompareStat compare(const SweepDepthResult& g, const SweepDepthResult& c) {
             continue;
         }
         ++s.bothCovered;
-        errs.push_back(std::fabs(static_cast<double>(g.bottom[i]) -
-                                 static_cast<double>(c.bottom[i])));
-        errs.push_back(std::fabs(static_cast<double>(g.top[i]) -
-                                 static_cast<double>(c.top[i])));
+        errs.push_back(std::fabs(g.bottomAt(px, py) - c.bottomAt(px, py)));
+        errs.push_back(std::fabs(g.topAt(px, py) - c.topAt(px, py)));
     }
     if (errs.empty()) {
         return s;

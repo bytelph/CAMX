@@ -49,11 +49,8 @@ void reportBeforeError(const char* name, const SweepDepthResult& facet,
     for (int py = 0; py < facet.height; ++py) {
         for (int px = 0; px < facet.width; ++px) {
             if (!facet.hasCoverage(px, py) || !analytic.hasCoverage(px, py)) continue;
-            const std::size_t i = static_cast<std::size_t>(py) * facet.width + px;
-            errs.push_back(std::fabs(static_cast<double>(facet.bottom[i]) -
-                                     static_cast<double>(analytic.bottom[i])));
-            errs.push_back(std::fabs(static_cast<double>(facet.top[i]) -
-                                     static_cast<double>(analytic.top[i])));
+            errs.push_back(std::fabs(facet.bottomAt(px, py) - analytic.bottomAt(px, py)));
+            errs.push_back(std::fabs(facet.topAt(px, py) - analytic.topAt(px, py)));
         }
     }
     std::sort(errs.begin(), errs.end());
@@ -92,14 +89,14 @@ int main() {
         // 刀尖 (0,0):解析 bottom=0(闭式),top=20。
         const int c = rayIndex(a, grid, 0.0, 0.0);
         CHECK(c >= 0);
-        CHECK_NEAR(a.bottom[static_cast<std::size_t>(c)], 0.0, 1e-5);
-        CHECK_NEAR(a.top[static_cast<std::size_t>(c)], 20.0, 1e-5);
+        CHECK_NEAR(a.bottomAt(c % a.width, c / a.width), 0.0, 1e-5);
+        CHECK_NEAR(a.topAt(c % a.width, c / a.width), 20.0, 1e-5);
 
         // 半球 (4,0):解析 bottom = 5 - sqrt(25-16) = 2(闭式),不再是「2±弦误差」。
         const int i4 = rayIndex(a, grid, 4.0, 0.0);
         CHECK(i4 >= 0);
-        CHECK_NEAR(a.bottom[static_cast<std::size_t>(i4)], 2.0, 1e-5);
-        CHECK_NEAR(a.top[static_cast<std::size_t>(i4)], 20.0, 1e-5);
+        CHECK_NEAR(a.bottomAt(i4 % a.width, i4 / a.width), 2.0, 1e-5);
+        CHECK_NEAR(a.topAt(i4 % a.width, i4 / a.width), 20.0, 1e-5);
 
         reportBeforeError("ball", facet, a);
     }
@@ -121,12 +118,12 @@ int main() {
         const double expect = 2.5 - std::sqrt(6.25 - 1.5 * 1.5);
         const int c = rayIndex(a, grid, 4.0, 0.0);
         CHECK(c >= 0);
-        CHECK_NEAR(a.bottom[static_cast<std::size_t>(c)], expect, 1e-5);
+        CHECK_NEAR(a.bottomAt(c % a.width, c / a.width), expect, 1e-5);
 
         // 底面 (0,0):bottom=0。
         const int z = rayIndex(a, grid, 0.0, 0.0);
         CHECK(z >= 0);
-        CHECK_NEAR(a.bottom[static_cast<std::size_t>(z)], 0.0, 1e-5);
+        CHECK_NEAR(a.bottomAt(z % a.width, z / a.width), 0.0, 1e-5);
 
         reportBeforeError("corner", facet, a);
     }

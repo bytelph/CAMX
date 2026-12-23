@@ -44,13 +44,15 @@ int solveQuadratic(double a, double b, double c, double& r0, double& r1) {
     return 2;
 }
 
-// 从候选根列表里选离 tGuess 最近、且 t >= 0 的有效根。
+// 从候选根列表里选离 tGuess 最近的有效根。
+// 注意:t 是沿深度轴的世界坐标(射线起点深度分量为 0,方向 +轴),毛坯可位于
+// 负坐标区域,负根同样是有效交点,不能按 t>=0 过滤。
 bool nearestRoot(const double* roots, int count, double tGuess, double& tOut) {
     bool any = false;
     double best = 0.0;
     double bestDist = 0.0;
     for (int i = 0; i < count; ++i) {
-        if (roots[i] < -1e-9 || !std::isfinite(roots[i])) {
+        if (!std::isfinite(roots[i])) {
             continue;
         }
         const double d = std::fabs(roots[i] - tGuess);
@@ -148,7 +150,7 @@ bool intersectRevolvedArc(const ProfileSegment& seg, const Vec3& O, const Vec3& 
     }
 
     // 环面(四次方程,论文建议有界区间数值迭代): (ρ - R)^2 + (z - zc)^2 = r^2。
-    // 以离散网格深度 tGuess 为初值做 Newton 迭代(凹/凸一侧收敛),并钳制 t >= 0。
+    // 以离散网格深度 tGuess 为初值做 Newton 迭代(凹/凸一侧收敛)。
     double t = tGuess;
     bool converged = false;
     for (int i = 0; i < cfg.torusIterations; ++i) {
@@ -170,7 +172,7 @@ bool intersectRevolvedArc(const ProfileSegment& seg, const Vec3& O, const Vec3& 
         }
         const double dt = F / Fprime;
         t -= dt;
-        if (t < -1e-9 || !std::isfinite(t)) {
+        if (!std::isfinite(t)) {
             break;
         }
         if (std::fabs(dt) < cfg.rangeEpsilon) {
@@ -188,7 +190,7 @@ bool intersectRevolvedArc(const ProfileSegment& seg, const Vec3& O, const Vec3& 
         const double dz = z - zc;
         const double F = dr * dr + dz * dz - r * r;
         const double phi = std::atan2(dz, dr);
-        if (t >= -1e-9 && std::fabs(F) <= cfg.torusValueTol &&
+        if (std::fabs(F) <= cfg.torusValueTol &&
             phi >= phiLo - cfg.angleEpsilon && phi <= phiHi + cfg.angleEpsilon) {
             tOut = t;
             return true;

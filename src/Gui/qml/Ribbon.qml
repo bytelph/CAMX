@@ -94,11 +94,22 @@ Rectangle {
         ]
     }
 
-    // SIM 工具组（三大模块之一）：刀路仿真已实现（开始/停止仿真驱动 APT 刀路仿真），
-    // 材料去除仿真与设置项尚待接入（占位）。
+    // SIM 工具组（三大模块之一）：刀路仿真（开始/停止仿真驱动 APT 刀路仿真）
+    // + 机床/材料去除仿真（模式切换、机床选择、三/五轴内置案例、NC/机床仿真、显示与导出）。
     function simGroups() {
         return [
             { name: "仿真", actions: ["开始仿真", "停止仿真"] },
+            { name: "模式", widget: "simMode" },
+            { name: "机床", widget: "simMachine" },
+            { name: "三轴切削", widget: "actionGrid", columns: 3,
+              actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆",
+                        "平底刀铣方", "平底刀铣三角", "球头竖直下刀"] },
+            { name: "五轴切削", actions: ["S件加工仿真"] },
+            { name: "实测案例", actions: ["NC 文件仿真…", "机床仿真…"] },
+            { name: "模型 / 精度", widget: "simModelPrecision" },
+            { name: "显示", widget: "simDisplay" },
+            { name: "控制 / 速度", widget: "simControl", actions: ["暂停", "重置"] },
+            { name: "导出", actions: ["导出毛坯 STL…"] },
             { name: "仿真设置", actions: ["毛坯设置", "仿真精度"] }
         ]
     }
@@ -168,6 +179,8 @@ Rectangle {
 
     // 动作文字 → 图标名映射（ribbon 展开态工具按钮与收起态下拉菜单共用）
     function iconForAction(text) {
+        if (text.indexOf("精度 · ") === 0) return "tol"
+        if (text.indexOf("模型 · ") === 0) return "sliders"
         switch (text) {
         case "新建项目": return "new"
         case "打开项目": return "path"
@@ -197,8 +210,7 @@ Rectangle {
         case "复制":     return "copy"
         case "粘贴":     return "paste"
         case "删除":     return "delete"
-
-        // —— AICAM / 平面加工（mill_planar）——
+        // —— CAM / 平面加工（mill_planar）——
         case "面铣-中间刀路":     return "face"
         case "面铣-单向":         return "face"
         case "面铣-往复":         return "face"
@@ -214,7 +226,7 @@ Rectangle {
         case "平面文本":          return "face"
         case "平面去毛刺":        return "contour"
 
-        // —— AICAM / 轮廓加工（mill_contour）——
+        // —— CAM / 轮廓加工（mill_contour）——
         case "型腔铣":            return "pocket"
         case "3D自适应粗加工":    return "pocket"
         case "插铣":              return "drill"
@@ -235,7 +247,7 @@ Rectangle {
         case "曲面区域轮廓铣":    return "parallel"
         case "3轴去毛刺":         return "contour"
 
-        // —— AICAM / 孔加工（hole_making）——
+        // —— CAM / 孔加工（hole_making）——
         case "定心钻":            return "drill"
         case "钻孔":              return "drill"
         case "钻深孔":            return "drill"
@@ -253,7 +265,7 @@ Rectangle {
         case "螺纹铣":            return "spiral"
         case "凸台螺纹铣":        return "spiral"
 
-        // —— AICAM / 多轴加工（mill_multi_axis）——
+        // —— CAM / 多轴加工（mill_multi_axis）——
         case "多轴粗加工":        return "pocket"
         case "可变引导曲线":      return "parallel"
         case "外形轮廓铣":        return "contour"
@@ -266,7 +278,7 @@ Rectangle {
         case "管精加工":          return "spiral"
         case "多轴去毛刺":        return "contour"
 
-        // —— AICAM / 叶轮与叶盘（mill_multi_blade）——
+        // —— CAM / 叶轮与叶盘（mill_multi_blade）——
         case "叶轮粗加工":        return "pocket"
         case "叶轮轮毂精加工":    return "zlevel"
         case "叶轮叶片精加工":    return "parallel"
@@ -299,6 +311,28 @@ Rectangle {
         case "停止仿真": return "stop"
         case "毛坯设置": return "stock"
         case "仿真精度": return "tol"
+
+        // —— SIM / 机床与材料去除仿真 ——
+        case "面铣":     return "face"
+        case "型腔":     return "pocket"
+        case "轮廓":     return "contour"
+        case "钻孔":     return "drill"
+        case "平行":     return "parallel"
+        case "等高":     return "zlevel"
+        case "环绕":     return "spiral"
+        case "清根":     return "rest"
+        case "S件加工仿真": return "play"
+        case "3轴综合测试": return "play"
+        case "3轴双刀测试": return "play"
+        case "平底刀铣圆": return "play"
+        case "平底刀铣方": return "play"
+        case "平底刀铣三角": return "play"
+        case "球头竖直下刀": return "play"
+        case "NC 文件仿真…": return "play"
+        case "机床仿真…": return "play"
+        case "暂停":     return "pause"
+        case "重置":     return "reset"
+        case "导出毛坯 STL…": return "export"
 
         case "单位":     return "units"
         case "语言":     return "lang"
@@ -418,7 +452,7 @@ Rectangle {
         } else if (text === "删除") {
             if (target) target.removeCamOperation()
 
-        // —— SIM 仿真 ——
+        // —— SIM：APT 刀路仿真 ——
         } else if (text === "开始仿真") {
             var vp = ribbon.viewport
             var camCtrl = vp ? vp.cam : null
@@ -433,6 +467,52 @@ Rectangle {
             var vp2 = ribbon.viewport
             if (vp2 && vp2.cam)
                 vp2.cam.stopAptSimulation()
+
+        // —— SIM：机床 / 材料去除仿真（内置案例 + NC / 机床仿真）——
+        } else if (text === "S件加工仿真") {
+            if (ribbon.target && ribbon.target.runSDemo)
+                ribbon.target.runSDemo()
+        } else if (text === "3轴综合测试") {
+            if (ribbon.target && ribbon.target.runCombinedDemo)
+                ribbon.target.runCombinedDemo()
+        } else if (text === "3轴双刀测试") {
+            if (ribbon.target && ribbon.target.run3AxisDemo)
+                ribbon.target.run3AxisDemo()
+        } else if (text === "平底刀铣圆") {
+            if (ribbon.target && ribbon.target.runFlatCircleDemo)
+                ribbon.target.runFlatCircleDemo()
+        } else if (text === "平底刀铣方") {
+            if (ribbon.target && ribbon.target.runSquareRingDemo)
+                ribbon.target.runSquareRingDemo()
+        } else if (text === "平底刀铣三角") {
+            if (ribbon.target && ribbon.target.runTriangleRingDemo)
+                ribbon.target.runTriangleRingDemo()
+        } else if (text === "球头竖直下刀") {
+            if (ribbon.target && ribbon.target.runBallHoleDemo)
+                ribbon.target.runBallHoleDemo()
+        } else if (text === "NC 文件仿真…") {
+            if (ribbon.target && ribbon.target.openNcSimulationDialog)
+                ribbon.target.openNcSimulationDialog()
+        } else if (text === "机床仿真…") {
+            if (ribbon.target && ribbon.target.openMachineSimulationDialog)
+                ribbon.target.openMachineSimulationDialog()
+        } else if (text === "暂停") {
+            if (ribbon.target && ribbon.target.pauseSimulation)
+                ribbon.target.pauseSimulation()
+        } else if (text === "重置") {
+            if (ribbon.target && ribbon.target.resetSimulation)
+                ribbon.target.resetSimulation()
+        } else if (text === "导出毛坯 STL…") {
+            if (ribbon.target && ribbon.target.exportStockStl)
+                ribbon.target.exportStockStl()
+        } else if (text.indexOf("精度 · ") === 0) {
+            var v = parseFloat(text.substring(text.indexOf("·") + 1))
+            if (!isNaN(v) && ribbon.target && ribbon.target.setSimulationResolution)
+                ribbon.target.setSimulationResolution(v)
+        } else if (text.indexOf("模型 · ") === 0) {
+            var isTri = text.indexOf("Tri-Dexel") >= 0
+            if (ribbon.target && ribbon.target.setSimulationThreeAxisModel)
+                ribbon.target.setSimulationThreeAxisModel(isTri ? 1 : 0)
 
         } else if (ribbon.isModulePlaceholder(text)) {
             NotificationManager.push("warning", "模块尚未实现",
@@ -459,6 +539,14 @@ Rectangle {
             return !!vp.gridVisible
         if (key === "origin")
             return !!vp.originVisible
+        if (key === "finalOnly")
+            return ribbon.target ? !!ribbon.target.simulationFinalOnly : false
+        if (key === "sweptVolume")
+            return ribbon.target ? !!ribbon.target.simulationSweptVolume : false
+        if (key === "toolVisible")
+            return ribbon.target ? !!ribbon.target.simulationToolVisible : true
+        if (key === "smoothWorkpiece")
+            return ribbon.target ? !!ribbon.target.simulationSmoothShading : false
         return false
     }
 
@@ -471,6 +559,17 @@ Rectangle {
             vp.setGridVisible(!vp.gridVisible)
         else if (key === "origin" && vp.setOriginVisible)
             vp.setOriginVisible(!vp.originVisible)
+        else if (key === "finalOnly" && ribbon.target && ribbon.target.setSimulationFinalOnly)
+            ribbon.target.setSimulationFinalOnly(!ribbon.target.simulationFinalOnly)
+        else if (key === "sweptVolume" && ribbon.target
+                 && ribbon.target.setSimulationSweptVolume)
+            ribbon.target.setSimulationSweptVolume(!ribbon.target.simulationSweptVolume)
+        else if (key === "toolVisible" && ribbon.target
+                 && ribbon.target.setSimulationToolVisible)
+            ribbon.target.setSimulationToolVisible(!ribbon.target.simulationToolVisible)
+        else if (key === "smoothWorkpiece" && ribbon.target
+                 && ribbon.target.setSimulationSmoothShading)
+            ribbon.target.setSimulationSmoothShading(!ribbon.target.simulationSmoothShading)
     }
 
     // 把某个标签页的 groups 展平为收起态下拉菜单条目：
@@ -478,8 +577,13 @@ Rectangle {
     // { type:"mode", target, text, mode } 显示/拾取模式项
     function buildMenuModel(tab) {
         var list = []
+        var isMachineMode = ribbon.target ? !!ribbon.target.machineMode : false
         for (var g = 0; g < tab.groups.length; g++) {
             var group = tab.groups[g]
+            if (group.widget === "simPlaybackSpeed" || group.widget === "simMode"
+                    || group.widget === "simMachine") continue
+            if (group.showWhen === "machine" && !isMachineMode) continue
+            if (group.showWhen === "normal" && isMachineMode) continue
             list.push({ type: "header", text: group.name })
             if (group.widget === "displayMode") {
                 for (var i = 0; i < ribbon.shapeModes.length; i++)
@@ -492,6 +596,32 @@ Rectangle {
             } else if (group.widget === "display") {
                 list.push({ type: "toggle", key: "grid", text: "网格" })
                 list.push({ type: "toggle", key: "origin", text: "坐标系" })
+            } else if (group.widget === "simModel") {
+                list.push({ type: "action", text: "模型 · 2.5D Z-MAP" })
+                list.push({ type: "action", text: "模型 · Tri-Dexel" })
+            } else if (group.widget === "simResolution") {
+                var presets = [0.1, 0.2, 0.5, 1.0, 2.0]
+                for (var r = 0; r < presets.length; r++)
+                    list.push({ type: "action", text: "精度 · " + presets[r].toFixed(1) + " mm" })
+            } else if (group.widget === "simModelPrecision") {
+                list.push({ type: "action", text: "模型 · 2.5D Z-MAP" })
+                list.push({ type: "action", text: "模型 · Tri-Dexel" })
+                var simPresets = [0.1, 0.2, 0.5, 1.0, 2.0]
+                for (var sr = 0; sr < simPresets.length; sr++)
+                    list.push({ type: "action", text: "精度 · " + simPresets[sr].toFixed(1) + " mm" })
+            } else if (group.widget === "simDisplay") {
+                list.push({ type: "toggle", key: "finalOnly", text: "只显示最终结果" })
+                list.push({ type: "toggle", key: "smoothWorkpiece", text: "毛坯光滑着色" })
+                list.push({ type: "toggle", key: "sweptVolume", text: "显示扫掠体" })
+                list.push({ type: "toggle", key: "toolVisible", text: "显示刀具" })
+            } else if (group.widget === "simResultMode") {
+                list.push({ type: "toggle", key: "finalOnly", text: "只显示最终结果" })
+            } else if (group.widget === "simSweptVolume") {
+                list.push({ type: "toggle", key: "sweptVolume", text: "显示扫掠体" })
+            } else if (group.widget === "simTool") {
+                list.push({ type: "toggle", key: "toolVisible", text: "显示刀具" })
+            } else if (group.widget === "simSmoothShading") {
+                list.push({ type: "toggle", key: "smoothWorkpiece", text: "毛坯光滑着色" })
             } else if (group.actions) {
                 for (var a = 0; a < group.actions.length; a++)
                     list.push({ type: "action", text: group.actions[a] })

@@ -20,9 +20,7 @@ using camx::sim::TriDexelModel;
 DexelGrid makeBlockZ(int uCount, int vCount, double z0, double z1) {
     DexelGrid g;
     g.configure(uCount, vCount, 0.0, 0.0, 1.0, 1.0);
-    for (auto& r : g.rays) {
-        r.push_back({z0, z1});
-    }
+    g.fillSolid({z0, z1});
     return g;
 }
 
@@ -62,7 +60,7 @@ int main() {
     {
         DexelGrid grid = makeBlockZ(2, 2, 0.0, 4.0);
         DexelGrid sweep = makeEmptyZ(2, 2);
-        sweep.ray(0, 0) = DexelIntervals{{1.0, 3.0}}; // 仅切 (u=0,v=0)
+        sweep.mutableRay(0, 0) = DexelIntervals{{1.0, 3.0}}; // 仅切 (u=0,v=0)
 
         auto r = boolean.subtractAxis(DexelAxis::Z, grid, sweep);
         CHECK(r.ok);
@@ -83,7 +81,7 @@ int main() {
     {
         DexelGrid grid = makeBlockZ(2, 2, 0.0, 4.0);
         DexelGrid sweep = makeEmptyZ(2, 2);
-        sweep.ray(0, 0) = DexelIntervals{{5.0, 6.0}}; // 完全在材料之外
+        sweep.mutableRay(0, 0) = DexelIntervals{{5.0, 6.0}}; // 完全在材料之外
 
         auto r = boolean.subtractAxis(DexelAxis::Z, grid, sweep);
         CHECK(r.ok);
@@ -105,8 +103,8 @@ int main() {
     {
         TriDexelModel m = makeBlockModel();
         TriDexelModel sweep = makeEmptySweep();
-        sweep.zGrid.ray(0, 0) = DexelIntervals{{1.0, 3.0}};
-        sweep.xGrid.ray(1, 1) = DexelIntervals{{1.0, 3.0}};
+        sweep.zGrid.mutableRay(0, 0) = DexelIntervals{{1.0, 3.0}};
+        sweep.xGrid.mutableRay(1, 1) = DexelIntervals{{1.0, 3.0}};
 
         auto r = boolean.subtract(m, sweep);
         CHECK(r.ok);

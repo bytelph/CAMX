@@ -1,5 +1,11 @@
 #pragma once
 
+#include "Sim/Common/mat4.h"
+#include "Sim/Common/sim_types.h"
+#include "Sim/NC/tool_pose.h"
+#include "Sim/Render/chunk_page.h"
+#include "Sim/Render/view_camera.h"
+
 #include <QQuickFramebufferObject>
 #include <QPointF>
 #include <QString>
@@ -8,12 +14,31 @@
 #include <QVariant>
 #include <QVariantAnimation>
 
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <vector>
 
 class QMouseEvent;
 class QWheelEvent;
 class QHoverEvent;
 class GraphicsViewportRenderer;
+
+// 机床部件显示网格（由 MachineSimulationController 在 GUI 线程提供）：
+// 部件/组件局部网格（已烘焙 STL ModelMatrix）+ 颜色/透明度/可见性。
+struct MachinePartMesh {
+    int id = 0;                      // 部件/组件下标
+    camx::sim::TriMesh mesh;         // 部件局部网格（已烘焙 STL ModelMatrix）
+    float r = 0.7f, g = 0.7f, b = 0.7f;
+    double transparency = 0.0;       // >0 时 SetTransparency
+    // 材质：环境/漫反射/高光强度(0..1)与光泽度(0..1)。
+    float ambient = 0.22f;
+    float diffuse = 0.80f;
+    float specular = 0.45f;
+    float shininess = 0.45f;
+    bool visible = true;
+};
 
 // 中央 3D 视口：以 QQuickFramebufferObject 承载 OpenCASCADE AIS 渲染
 // OCCT 的驱动 / 场景 / 视图等对象全部封装在 GraphicsViewportRenderer（.cpp）中，
@@ -46,6 +71,10 @@ class GraphicsViewport : public QQuickFramebufferObject {
     Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
     // 当前选中模型 id（0 = 无），供「模型」树高亮选中行。
     Q_PROPERTY(int selectedModelId READ selectedModelId NOTIFY selectedModelIdChanged)
+    // 仿真毛坯着色模式：false = MeshVS 哑光（默认）；true = AIS_Shape 光滑着色
+    //（与扫掠体同款：平滑法线 + 默认材质高光）。
+    Q_PROPERTY(bool simulationSmoothShading READ simulationSmoothShading
+                   WRITE setSimulationSmoothShading NOTIFY simulationSmoothShadingChanged)
     // 预览模式（刀具库「3D 窗口」）：白色背景、不显示视图立方体与原点坐标轴，只显示刀具模型。
     Q_PROPERTY(bool previewMode READ previewMode WRITE setPreviewMode NOTIFY previewModeChanged)
     // 中键（滚轮按键）框选放大时显示的橡皮筋矩形（视口逻辑像素坐标，左上角为原点），
@@ -108,6 +137,8 @@ public:
     bool originVisible() const { return m_originVisible; }
     QVariantList models() const { return m_models; }
     int selectedModelId() const { return m_selectedModelId; }
+    bool simulationSmoothShading() const { return m_simSmoothShading; }
+    void setSimulationSmoothShading(bool on);
     bool previewMode() const { return m_input->previewMode; }
     void setPreviewMode(bool on);
     bool rubberBandVisible() const { return m_rubberBandVisible; }
@@ -201,6 +232,58 @@ public:
     // 清除所有已导入模型（打开项目时先清空旧工程的几何）。
     Q_INVOKABLE void clearModels();
 
+    // —— 仿真工件显示（由 SimulationController 在 GUI 线程调用）——
+    // 独立的 AIS 对象，与导入模型 / 导出 / 显示模式解耦。
+    //
+    // 分页显示（阶段 4）：每页一个独立 AIS 对象，OCCT 每帧按页做视锥剔除；
+    // 视口按 GPU 预算对不可见页做 LRU 换出（CPU 网格保留，重新可见时重建对象）。
+    // stockBounds 是原始毛坯包围盒，用于区分毛坯表面与切削面（必须来自仿真真值，
+    // 不能用某一帧显示网格的包围盒）。
+    void simulationSetPages(const camx::sim::Aabb& stockBounds,
+                            std::vector<camx::sim::ChunkPageMesh> pages, bool fit);
+    void simulationShowPages(std::vector<camx::sim::ChunkPageMesh> pages);
+    void simulationRemovePages(std::vector<camx::sim::ChunkCoord> keys);
+
+    // 兼容路径（模具镶块 NC 预览提供的是已合并的整网格）：单对象显示。
+    // 首帧：显示初始毛坯并 FitAll；后续：仅替换工件网格，保持相机。
+    void simulationBegin(const camx::sim::TriMesh& initialMesh);
+    void simulationShowWorkpiece(const camx::sim::TriMesh& mesh);
+
+    // 最近一帧渲染线程发布的相机快照(view-projection + 视口像素尺寸),供
+    // SimulationController 在合并 chunk 网格时做 LOD 选择 / 视锥裁剪。
+    // 线程安全;尚未渲染过时 valid=false。
+    camx::sim::ViewCameraSnapshot cameraSnapshot() const;
+    // 刀具:模板网格只在开始时设置一次,之后每段更新位姿(刀尖 + 刀轴)。
+    void simulationSetToolMesh(const camx::sim::TriMesh& mesh);
+    void simulationShowTool(const camx::sim::ToolPose& pose);
+    // 显示/隐藏仿真刀具（只影响显示，不改变仿真状态）。
+    void simulationSetToolVisible(bool on);
+    // 半透明「透视」扫掠体(独立 AIS 对象,Topmost 层,可透过毛坯看到)。
+    void simulationSetSweptVolume(const camx::sim::TriMesh& mesh);
+    void simulationClearSweptVolume();
+    void simulationClear();
+    // 仿真毛坯/页面（分页）的工件装夹世界矩阵（机床仿真中随转台运动；普通仿真为单位阵）。
+    void simulationSetStockPose(const camx::sim::Mat4& workpieceWorld);
+    // 仿真毛坯/页面显示开关（机床仿真「显示毛坯」）。
+    void simulationSetStockVisible(bool on);
+
+    // —— 机床部件/刀具显示（由 MachineSimulationController 在 GUI 线程调用）——
+    // 独立的 AIS 对象，与导入模型 / 仿真工件 / 显示模式解耦，仅由 machineClear 清除。
+    void machineSetParts(std::vector<MachinePartMesh> parts); // 清旧建新
+    void machineSetPartTransforms(const std::vector<camx::sim::Mat4>& worlds); // 与 parts 同序
+    void machineSetVisibility(const std::vector<bool>& visible);              // 与 parts 同序
+    void machineSetToolMesh(const camx::sim::TriMesh& mesh);   // 主轴基准系内网格
+    void machineSetToolPose(const camx::sim::Mat4& spindleWorld);
+    void machineSetToolVisible(bool on);
+    // 毛坯（工件坐标系内网格，随工件装夹/转台世界矩阵运动）。
+    void machineSetStockMesh(const camx::sim::TriMesh& mesh);
+    void machineSetStockPose(const camx::sim::Mat4& workpieceWorld);
+    void machineSetStockVisible(bool on);
+    void machineClear();
+    Q_INVOKABLE void machineFitAll();
+    // 请求重绘一帧（布局/可见性变化后强制渲染线程刷新 FBO 内容）。
+    Q_INVOKABLE void requestRender();
+
 signals:
     void cursorCoordinatesChanged();
     void importStatusChanged();
@@ -213,11 +296,14 @@ signals:
     void originVisibleChanged();
     void modelsChanged();
     void selectedModelIdChanged();
+    void simulationSmoothShadingChanged();
     void previewModeChanged();
     void rubberBandVisibleChanged();
     void rubberBandChanged();
 
 protected:
+    void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -229,6 +315,11 @@ protected:
 private:
     friend class GraphicsViewportRenderer;
 
+    // 渲染线程每帧调用(内部加锁);只能由 friend renderer 调用。
+    void publishCameraSnapshot(const camx::sim::ViewCameraSnapshot& snapshot);
+
+    mutable std::mutex m_cameraMutex;
+    camx::sim::ViewCameraSnapshot m_cameraSnapshot;
     // 更新框选橡皮筋矩形（按两点归一化为左上角原点 + 非负宽高），并置为可见。
     void setRubberBand(const QPointF& a, const QPointF& b);
     // 显示/隐藏框选橡皮筋矩形。
@@ -282,6 +373,37 @@ private:
         int aptRevealFullCount = 0;      // 渐进显示：已完整显示的段数
         QVariantMap aptRevealPartial;    // 渐进显示：当前段的部分几何（空 map = 无）
         bool pendingClearModels = false;   // 清除全部模型请求（GUI 线程写入，渲染线程消费后复位）
+        int pendingSimSmooth = -1;       // 待切换的仿真毛坯着色模式（0=哑光/1=光滑）
+        // 仿真工件显示（GUI 线程写入，渲染线程消费后清空）
+        std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece; // 兼容路径:整网格
+        // 分页显示:整体替换 / 增量更新 / 移除。
+        std::shared_ptr<const std::vector<camx::sim::ChunkPageMesh>> pendingSimPageSet;
+        camx::sim::Aabb pendingSimStockBounds;
+        bool pendingSimPageFit = false;
+        std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::TriMesh>>
+            pendingSimPageUpserts;
+        std::set<camx::sim::ChunkCoord> pendingSimPageRemovals;
+        std::shared_ptr<camx::sim::TriMesh> pendingSimToolMesh;  // 刀具模板网格(一次)
+        std::shared_ptr<camx::sim::ToolPose> pendingSimToolPose; // 刀具位姿(每段)
+        int pendingSimToolVisible = -1;   // 待切换的仿真刀具显示状态（0/1，-1=无请求）
+        std::shared_ptr<camx::sim::TriMesh> pendingSimSweptVolume; // 扫掠体网格(一次)
+        bool pendingSimSweptClear = false;                        // 待清除扫掠体
+        bool pendingSimFit = false;                              // 首个仿真帧是否 FitAll
+        bool pendingSimClear = false;                            // 待清除仿真显示对象
+        std::shared_ptr<camx::sim::Mat4> pendingSimStockPose;    // 分页毛坯世界矩阵
+        int pendingSimStockVisible = -1;                         // 分页毛坯显示(0/1/-1)
+        // 机床部件/刀具显示（GUI 线程写入，渲染线程消费后清空）
+        std::shared_ptr<std::vector<MachinePartMesh>> pendingMachineParts;
+        std::shared_ptr<std::vector<camx::sim::Mat4>> pendingMachineTransforms;
+        std::shared_ptr<std::vector<bool>> pendingMachineVisibility;
+        std::shared_ptr<camx::sim::TriMesh> pendingMachineToolMesh;
+        std::shared_ptr<camx::sim::Mat4> pendingMachineToolPose;
+        int pendingMachineToolVisible = -1;
+        std::shared_ptr<camx::sim::TriMesh> pendingMachineStockMesh;
+        std::shared_ptr<camx::sim::Mat4> pendingMachineStockPose;
+        int pendingMachineStockVisible = -1;
+        bool pendingMachineClear = false;
+        bool pendingMachineFit = false;
     };
 
     std::unique_ptr<Input> m_input;
@@ -297,6 +419,7 @@ private:
     bool m_originVisible = true;         // 原点坐标系是否显示（默认显示）
     QVariantList m_models;               // 已导入模型列表（GUI 线程镜像，供「模型」树显示）
     int m_selectedModelId = 0;           // 当前选中模型 id（0 = 无）
+    bool m_simSmoothShading = false;     // 仿真毛坯是否用光滑着色（默认 MeshVS 哑光）
 
     // 中键框选放大的橡皮筋矩形状态（GUI 线程维护，供 QML 覆盖层绘制）
     bool m_rubberBandVisible = false;

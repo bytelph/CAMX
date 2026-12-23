@@ -78,6 +78,9 @@ bool loadGlProc(GlProc& p, std::string* err) {
     LOAD(disableVertexAttribArray, PFNGLDISABLEVERTEXATTRIBARRAY, "glDisableVertexAttribArray");
     LOAD(vertexAttribPointer, PFNGLVERTEXATTRIBPOINTER, "glVertexAttribPointer");
     LOAD(vertexAttribIPointer, PFNGLVERTEXATTRIBIPOINTER, "glVertexAttribIPointer");
+    LOAD(vertexAttribDivisor, PFNGLVERTEXATTRIBDIVISOR, "glVertexAttribDivisor");
+    LOAD(drawElementsInstanced, PFNGLDRAWELEMENTSINSTANCED, "glDrawElementsInstanced");
+    LOAD(drawArraysInstanced, PFNGLDRAWARRAYSINSTANCED, "glDrawArraysInstanced");
     LOAD(genFramebuffers, PFNGLGENFRAMEBUFFERS, "glGenFramebuffers");
     LOAD(bindFramebuffer, PFNGLBINDFRAMEBUFFER, "glBindFramebuffer");
     LOAD(framebufferTexture2D, PFNGLFRAMEBUFFERTEXTURE2D, "glFramebufferTexture2D");
@@ -157,14 +160,27 @@ WglContext::WglContext() {
         return;
     }
 
-    // 3) 创建 3.3 core 上下文,随后释放临时上下文。
-    const int attribs[] = {
-        WGL_CONTEXT_MAJOR_VERSION_ARB, 3,
-        WGL_CONTEXT_MINOR_VERSION_ARB, 3,
-        WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-        WGL_CONTEXT_FLAGS_ARB, 0,
-        0};
-    hglrc_ = createAttribs(hdc_, nullptr, attribs);
+    // 3) 优先创建 4.3 core(SSBO / std430),失败回退 3.3 core;随后释放临时上下文。
+    auto tryCreate = [&](int major, int minor) -> HGLRC {
+        const int attribs[] = {
+            WGL_CONTEXT_MAJOR_VERSION_ARB, major,
+            WGL_CONTEXT_MINOR_VERSION_ARB, minor,
+            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+            WGL_CONTEXT_FLAGS_ARB, 0,
+            0};
+        return createAttribs(hdc_, nullptr, attribs);
+    };
+    hglrc_ = tryCreate(4, 3);
+    if (hglrc_ != nullptr) {
+        major_ = 4;
+        minor_ = 3;
+    } else {
+        hglrc_ = tryCreate(3, 3);
+        if (hglrc_ != nullptr) {
+            major_ = 3;
+            minor_ = 3;
+        }
+    }
     wglMakeCurrent(nullptr, nullptr);
     wglDeleteContext(dummy);
     if (hglrc_ == nullptr) {
@@ -212,5 +228,28 @@ bool WglContext::makeCurrent() {
 }
 
 void WglContext::doneCurrent() { wglMakeCurrent(nullptr, nullptr); }
+
+GpuAdapterInfo queryGpuAdapterInfo() {
+    GpuAdapterInfo info;
+    WglContext ctx;
+    if (!ctx.valid()) {
+        info.error = ctx.error();
+        return info;
+    }
+    if (!ctx.makeCurrent()) {
+        info.error = ctx.error();
+        return info;
+    }
+    const auto str = [](GLenum name) -> std::string {
+        const GLubyte* p = glGetString(name);
+        return p == nullptr ? std::string() : std::string(reinterpret_cast<const char*>(p));
+    };
+    info.vendor = str(GL_VENDOR);
+    info.renderer = str(GL_RENDERER);
+    info.version = str(GL_VERSION);
+    ctx.doneCurrent();
+    info.available = true;
+    return info;
+}
 
 } // namespace camx::sim

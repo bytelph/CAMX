@@ -23,6 +23,8 @@
 #ifdef CAMX_HAS_OCCT
 #  include "Gui/CamController.h"
 #  include "Gui/GraphicsViewport.h"
+#  include "Gui/MachineSimulationController.h"
+#  include "Gui/SimulationController.h"
 #  include "Gui/qtopengl_utils.h"
 #endif
 
@@ -68,6 +70,11 @@ int main(int argc, char** argv) {
     qmlRegisterType<GraphicsViewport>("CAMX.Graphics", 1, 0, "GraphicsViewport");
     // CAM 控制器（每个文档窗口一个实例；内核为 src/Cam 的 CamSession）
     qmlRegisterType<CamController>("CAMX.Cam", 1, 0, "CamController");
+    // 五轴 S 件加工仿真控制器（每窗口一个）
+    qmlRegisterType<SimulationController>("CAMX.Simulation", 1, 0, "SimulationController");
+    // 机床仿真控制器（机床部件运动学 + NC/位姿流轨迹回放）
+    qmlRegisterType<MachineSimulationController>("CAMX.Simulation", 1, 0,
+                                                 "MachineSimulationController");
 #endif
 
     // Agent 聊天后端：每个聊天面板实例化一个（驱动本地 claude CLI，stream-json 双向）

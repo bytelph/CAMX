@@ -61,14 +61,14 @@ int main() {
         const int c = rayIndex(r, grid, 0.0, 0.0);
         CHECK(c >= 0);
         CHECK(r.hasCoverage(c % r.width, c / r.width));
-        CHECK_NEAR(r.bottom[static_cast<std::size_t>(c)], 0.0, 1e-6);
-        CHECK_NEAR(r.top[static_cast<std::size_t>(c)], 20.0, 1e-6);
+        CHECK_NEAR(r.bottomAt(c % r.width, c / r.width), 0.0, 1e-6);
+        CHECK_NEAR(r.topAt(c % r.width, c / r.width), 20.0, 1e-6);
 
         // 内部射线 (4,0):同样 0→20
         const int i4 = rayIndex(r, grid, 4.0, 0.0);
         CHECK(i4 >= 0);
-        CHECK_NEAR(r.bottom[static_cast<std::size_t>(i4)], 0.0, 1e-6);
-        CHECK_NEAR(r.top[static_cast<std::size_t>(i4)], 20.0, 1e-6);
+        CHECK_NEAR(r.bottomAt(i4 % r.width, i4 / r.width), 0.0, 1e-6);
+        CHECK_NEAR(r.topAt(i4 % r.width, i4 / r.width), 20.0, 1e-6);
 
         // 外部射线 (-5,-5)(r≈7.07>5):无覆盖
         const int o = rayIndex(r, grid, -5.0, -5.0);
@@ -89,14 +89,14 @@ int main() {
         // 轴心 (0,0):刀尖 z=0 → 顶面 z=20
         const int c = rayIndex(r, grid, 0.0, 0.0);
         CHECK(c >= 0);
-        CHECK_NEAR(r.bottom[static_cast<std::size_t>(c)], 0.0, 1e-6);
-        CHECK_NEAR(r.top[static_cast<std::size_t>(c)], 20.0, 1e-6);
+        CHECK_NEAR(r.bottomAt(c % r.width, c / r.width), 0.0, 1e-6);
+        CHECK_NEAR(r.topAt(c % r.width, c / r.width), 20.0, 1e-6);
 
         // (4,0):半球底 z≈2
         const int i4 = rayIndex(r, grid, 4.0, 0.0);
         CHECK(i4 >= 0);
-        CHECK_NEAR(r.bottom[static_cast<std::size_t>(i4)], 2.0, 0.05);
-        CHECK_NEAR(r.top[static_cast<std::size_t>(i4)], 20.0, 1e-6);
+        CHECK_NEAR(r.bottomAt(i4 % r.width, i4 / r.width), 2.0, 0.05);
+        CHECK_NEAR(r.topAt(i4 % r.width, i4 / r.width), 20.0, 1e-6);
     }
 
     // ================= 平底刀扫掠(两刀位并集) =================
@@ -118,13 +118,13 @@ int main() {
         // 中间 (5,0):两端圆柱均覆盖
         const int mid = rayIndex(r, grid, 5.0, 0.0);
         CHECK(mid >= 0);
-        CHECK_NEAR(r.bottom[static_cast<std::size_t>(mid)], 0.0, 1e-6);
-        CHECK_NEAR(r.top[static_cast<std::size_t>(mid)], 20.0, 1e-6);
+        CHECK_NEAR(r.bottomAt(mid % r.width, mid / r.width), 0.0, 1e-6);
+        CHECK_NEAR(r.topAt(mid % r.width, mid / r.width), 20.0, 1e-6);
 
         // 末端 (14,0):末端圆柱覆盖(中心 (10,0),半径 5)
         const int end = rayIndex(r, grid, 14.0, 0.0);
         CHECK(end >= 0);
-        CHECK_NEAR(r.bottom[static_cast<std::size_t>(end)], 0.0, 1e-6);
+        CHECK_NEAR(r.bottomAt(end % r.width, end / r.width), 0.0, 1e-6);
     }
 
     // ================= Phase1 + Phase2 减材集成 =================
@@ -135,11 +135,18 @@ int main() {
         const Aabb swept = computeSweptAabb(tool.bounds, poses, 0.0);
 
         DexelGrid grid = makeZGrid(-5.0, 11, 1.0, -5.0, 11, 1.0);
-        for (auto& ray : grid.rays) ray.push_back({0.0, 40.0});
+        grid.fillSolid({0.0, 40.0});
 
         const SweepDepthResult r =
             SweepDepthSampler(tol).sample(DexelAxis::Z, grid, swept, tool, poses);
         const DexelGrid sweepGrid = r.toSweepGrid(grid, tol);
+
+        // 轴心射线:扫掠网格中应为单个区间 [0,20](不再用 bottom/top 填洞)。
+        const int su = static_cast<int>(std::lround((0.0 - grid.uMin) / grid.du));
+        const int sv = static_cast<int>(std::lround((0.0 - grid.vMin) / grid.dv));
+        CHECK(sweepGrid.ray(su, sv).size() == 1);
+        CHECK_NEAR(sweepGrid.ray(su, sv)[0].begin, 0.0, 1e-6);
+        CHECK_NEAR(sweepGrid.ray(su, sv)[0].end, 20.0, 1e-6);
 
         TriDexelBoolean boolean(tol);
         const BooleanUpdateResult upd = boolean.subtractAxis(DexelAxis::Z, grid, sweepGrid);

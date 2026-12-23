@@ -8,6 +8,7 @@
 #include "Graphics/graphics_shape_reader.h"
 #include "Graphics/graphics_shape_writer.h"
 #include "Graphics/graphics_utils.h"
+#include "Graphics/mesh_to_shape.h"
 #include "Graphics/opengl_utils.h"
 
 #include <AIS_DisplayMode.hxx>
@@ -45,9 +46,14 @@
 #include <Graphic3d_ZLayerId.hxx>
 #include <Geom_Axis2Placement.hxx>
 #include <gp.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 #include <NCollection_Vec2.hxx>
+#include <MeshVS_Drawer.hxx>
+#include <MeshVS_DrawerAttribute.hxx>
 #include <MeshVS_Mesh.hxx>
 #include <MeshVS_SelectionModeFlags.hxx>
 #include <OpenGl_Context.hxx>
@@ -88,11 +94,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -118,6 +126,100 @@ Mayo::OccHandle<Graphic3d_GraphicDriver> createQmlGraphicsDriver()
     driver->ChangeOptions().contextNoAccel = !isGpuAccel;
 
     return driver;
+}
+
+Quantity_Color rgbColor(int r, int g, int b)
+{
+    return Quantity_Color(r / 255.0, g / 255.0, b / 255.0, Quantity_TOC_RGB);
+}
+
+// 列主序 Mat4（m[row + col*4]）→ gp_Trsf（仅旋转 + 平移，无缩放）。
+gp_Trsf gpTrsfFromMat4(const camx::sim::Mat4& m)
+{
+    gp_Trsf trsf;
+    // gp_Trsf::SetValues 为 3x4 行主序: a11 a12 a13 a14, a21 a22 a23 a24,
+    // a31 a32 a33 a34（平移分量在每行最后一列）。Mat4 为列主序 m[row + col*4]。
+    trsf.SetValues(m.m[0], m.m[4], m.m[8], m.m[12],
+                   m.m[1], m.m[5], m.m[9], m.m[13],
+                   m.m[2], m.m[6], m.m[10], m.m[14]);
+    return trsf;
+}
+
+bool mat4IsIdentity(const camx::sim::Mat4& m, double eps = 1e-12)
+{
+    for (int i = 0; i < 16; ++i) {
+        const double expect = (i % 5 == 0) ? 1.0 : 0.0;
+        if (std::abs(m.m[i] - expect) > eps) return false;
+    }
+    return true;
+}
+
+camx::sim::Aabb transformAabb(const camx::sim::Aabb& box, const camx::sim::Mat4& pose)
+{
+    if (box.empty()) return box;
+    camx::sim::Aabb out;
+    out.min = camx::sim::Vec3{1e300, 1e300, 1e300};
+    out.max = camx::sim::Vec3{-1e300, -1e300, -1e300};
+    for (int i = 0; i < 8; ++i) {
+        const camx::sim::Vec3 p = pose.transformPoint(box.corner(i));
+        out.min.x = std::min(out.min.x, p.x);
+        out.min.y = std::min(out.min.y, p.y);
+        out.min.z = std::min(out.min.z, p.z);
+        out.max.x = std::max(out.max.x, p.x);
+        out.max.y = std::max(out.max.y, p.y);
+        out.max.z = std::max(out.max.z, p.z);
+    }
+    return out;
+}
+
+// 把仿真工件拆成「原始毛坯表面」与「切削后新表面」两组三角形：三顶点都落在初始毛坯
+// 包围盒 6 个表面平面上的面视为毛坯表面，其余（槽壁/槽底等）视为切削表面。
+void splitStockAndCutTris(const camx::sim::TriMesh& mesh, const camx::sim::Aabb& stockBox,
+                          double eps, camx::sim::TriMesh& stock, camx::sim::TriMesh& cut)
+{
+    auto isNear = [eps](double a, double b) { return std::abs(a - b) <= eps; };
+    auto onStockSurface = [&stockBox, &isNear](const camx::sim::Vec3& p) {
+        return isNear(p.x, stockBox.min.x) || isNear(p.x, stockBox.max.x) ||
+               isNear(p.y, stockBox.min.y) || isNear(p.y, stockBox.max.y) ||
+               isNear(p.z, stockBox.min.z) || isNear(p.z, stockBox.max.z);
+    };
+
+    stock.vertices = mesh.vertices;
+    cut.vertices = mesh.vertices;
+    stock.triangles.reserve(mesh.triangles.size());
+    for (const auto& tri : mesh.triangles) {
+        const bool onStock = onStockSurface(mesh.vertices[tri[0]]) &&
+                             onStockSurface(mesh.vertices[tri[1]]) &&
+                             onStockSurface(mesh.vertices[tri[2]]);
+        (onStock ? stock : cut).triangles.push_back(tri);
+    }
+}
+
+// 轴对齐包围盒的 12 三角面网格(仅用于首帧 FitAll 的临时显示对象)。
+camx::sim::TriMesh makeAabbMesh(const camx::sim::Aabb& box)
+{
+    camx::sim::TriMesh mesh;
+    if (box.empty())
+        return mesh;
+    for (int i = 0; i < 8; ++i) {
+        const camx::sim::Vec3 c = box.corner(i);
+        mesh.vertices.push_back(c);
+    }
+    auto quad = [&mesh](int a, int b, int c, int d) {
+        mesh.triangles.push_back(
+            {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b),
+             static_cast<std::uint32_t>(c)});
+        mesh.triangles.push_back(
+            {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(c),
+             static_cast<std::uint32_t>(d)});
+    };
+    quad(0, 2, 3, 1); // -Z
+    quad(4, 5, 7, 6); // +Z
+    quad(0, 1, 5, 4); // -Y
+    quad(2, 6, 7, 3); // +Y
+    quad(0, 4, 6, 2); // -X
+    quad(1, 3, 7, 5); // +X
+    return mesh;
 }
 
 // 把 QML 拾取模式映射为 AIS/MeshVS 的选择模式。
@@ -749,6 +851,21 @@ gp_Trsf makeAptToolTrsf(double x, double y, double z, double i, double j, double
 
 class GraphicsViewportRenderer : public QQuickFramebufferObject::Renderer {
 public:
+    // —— 分页工件（阶段 4）——
+    struct SimPageEntry {
+        std::shared_ptr<const camx::sim::TriMesh> mesh; // CPU 网格（始终保留）
+        camx::sim::Aabb bounds;
+        Mayo::GraphicsObjectPtr stock; // 毛坯面显示对象（GPU 驻留）
+        Mayo::GraphicsObjectPtr cut;   // 切削面显示对象（GPU 驻留）
+        std::uint64_t lastSeenFrame = 0;
+    };
+    struct MachinePartEntry {
+        int id = 0;
+        Mayo::GraphicsObjectPtr object;
+        bool visible = true;
+    };
+    static constexpr std::size_t kMaxResidentSimPages = 512; // 页对象数上限
+
     QOpenGLFramebufferObject* createFramebufferObject(const QSize& size) override
     {
         QOpenGLFramebufferObjectFormat fmt;
@@ -799,6 +916,33 @@ public:
         viewport->m_input->revealAptToolpath = false;    // 消费「仿真渐进显示 APT 刀路」请求
         viewport->m_input->aptRevealPartial.clear();
         viewport->m_input->pendingClearModels = false;   // 消费清除全部模型请求
+        viewport->m_input->pendingSimSmooth = -1;     // 消费待切换毛坯着色模式请求
+        // 仿真帧已拷贝进 m_input，清空源侧待处理字段（渲染线程在本帧消费）
+        viewport->m_input->pendingSimWorkpiece.reset();
+        viewport->m_input->pendingSimPageSet.reset();
+        viewport->m_input->pendingSimPageUpserts.clear();
+        viewport->m_input->pendingSimPageRemovals.clear();
+        viewport->m_input->pendingSimPageFit = false;
+        viewport->m_input->pendingSimToolMesh.reset();
+        viewport->m_input->pendingSimToolPose.reset();
+        viewport->m_input->pendingSimSweptVolume.reset();
+        viewport->m_input->pendingSimSweptClear = false;
+        viewport->m_input->pendingSimFit = false;
+        viewport->m_input->pendingSimClear = false;
+        viewport->m_input->pendingSimStockPose.reset();
+        viewport->m_input->pendingSimStockVisible = -1;
+        // 机床部件/刀具待处理字段同样已拷贝进 m_input，清空源侧
+        viewport->m_input->pendingMachineParts.reset();
+        viewport->m_input->pendingMachineTransforms.reset();
+        viewport->m_input->pendingMachineVisibility.reset();
+        viewport->m_input->pendingMachineToolMesh.reset();
+        viewport->m_input->pendingMachineToolPose.reset();
+        viewport->m_input->pendingMachineToolVisible = -1;
+        viewport->m_input->pendingMachineStockMesh.reset();
+        viewport->m_input->pendingMachineStockPose.reset();
+        viewport->m_input->pendingMachineStockVisible = -1;
+        viewport->m_input->pendingMachineClear = false;
+        viewport->m_input->pendingMachineFit = false;
     }
 
     void render() override
@@ -935,6 +1079,34 @@ public:
             m_input.aptRevealPartial.clear();
         }
 
+        // 仿真工件显示（独立于导入模型）：清除 → 替换网格 → 首帧 FitAll。
+        if (m_input.pendingSimClear) {
+            this->clearSimulation();
+            m_input.pendingSimClear = false;
+        }
+        // 毛坯着色模式切换:用上一帧网格重新创建显示对象(不改变仿真状态)。
+        if (m_input.pendingSimSmooth >= 0) {
+            const bool smooth = m_input.pendingSimSmooth != 0;
+            m_input.pendingSimSmooth = -1;
+            if (smooth != m_simSmoothShading) {
+                m_simSmoothShading = smooth;
+                if (m_lastSimWorkpiece)
+                    this->rebuildWorkpieceShapes(*m_lastSimWorkpiece);
+                this->rebuildResidentSimulationPageObjects();
+            }
+        }
+        if (m_input.pendingSimToolVisible >= 0) {
+            this->applySimulationToolVisibility(m_input.pendingSimToolVisible != 0);
+            m_input.pendingSimToolVisible = -1;
+        }
+        if (m_input.pendingSimToolMesh) {
+            this->setSimulationTool(*m_input.pendingSimToolMesh);
+            m_input.pendingSimToolMesh.reset();
+        }
+        if (m_input.pendingSimToolPose) {
+            this->setSimulationToolPose(*m_input.pendingSimToolPose);
+            m_input.pendingSimToolPose.reset();
+        }
         // 处理「显示刀具/装配模型」请求（刀具库 3D 窗口写入）：生成对应回转体并替换当前显示几何。
         if (!m_input.toolShapeKind.isEmpty() || !m_input.holderShapeKind.isEmpty()) {
             try {
@@ -950,8 +1122,98 @@ public:
             m_input.holderShapeKind.clear();
             m_input.holderParams.clear();
         }
+        if (m_input.pendingSimSweptClear) {
+            this->clearSimulationSweptVolume();
+            m_input.pendingSimSweptClear = false;
+        }
+        if (m_input.pendingSimSweptVolume) {
+            this->setSimulationSweptVolume(*m_input.pendingSimSweptVolume);
+            m_input.pendingSimSweptVolume.reset();
+        }
+        if (m_input.pendingSimStockPose) {
+            this->setSimulationPagesPose(*m_input.pendingSimStockPose);
+            m_input.pendingSimStockPose.reset();
+        }
+        if (m_input.pendingSimStockVisible >= 0) {
+            this->applySimulationStockVisibility(m_input.pendingSimStockVisible != 0);
+            m_input.pendingSimStockVisible = -1;
+        }
+        // 分页工件:先应用整体替换,再应用其后的增量(simulationSetPages 会清掉更早
+        // 的增量,所以同一帧内「集合之后到达的增量」一定更新,不能被丢弃)。
+        if (m_input.pendingSimPageSet) {
+            this->applySimulationPageSet(*m_input.pendingSimPageSet,
+                                         m_input.pendingSimStockBounds,
+                                         m_input.pendingSimPageFit);
+            m_input.pendingSimPageSet.reset();
+            m_input.pendingSimPageFit = false;
+        }
+        if (!m_input.pendingSimPageUpserts.empty() ||
+            !m_input.pendingSimPageRemovals.empty()) {
+            this->applySimulationPageDelta(m_input.pendingSimPageUpserts,
+                                           m_input.pendingSimPageRemovals);
+            m_input.pendingSimPageUpserts.clear();
+            m_input.pendingSimPageRemovals.clear();
+        }
+        if (m_input.pendingSimWorkpiece) {
+            m_lastSimWorkpiece = m_input.pendingSimWorkpiece; // 供着色模式切换时重建
+            this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece,
+                                         m_input.pendingSimFit);
+            if (m_input.pendingSimFit) {
+                m_view->FitAll(0.1, false);
+                m_view->ZFitAll();
+                m_input.pendingSimFit = false;
+            }
+            m_input.pendingSimWorkpiece.reset();
+        }
+
+        // 机床部件/刀具显示（独立于仿真工件，仅由 pendingMachineClear 清除）
+        if (m_input.pendingMachineClear) {
+            this->clearMachine();
+            m_input.pendingMachineClear = false;
+        }
+        if (m_input.pendingMachineParts) {
+            this->applyMachineParts(*m_input.pendingMachineParts);
+            m_input.pendingMachineParts.reset();
+        }
+        if (m_input.pendingMachineTransforms) {
+            this->applyMachinePartTransforms(*m_input.pendingMachineTransforms);
+            m_input.pendingMachineTransforms.reset();
+        }
+        if (m_input.pendingMachineVisibility) {
+            this->applyMachineVisibility(*m_input.pendingMachineVisibility);
+            m_input.pendingMachineVisibility.reset();
+        }
+        if (m_input.pendingMachineToolMesh) {
+            this->setMachineTool(*m_input.pendingMachineToolMesh);
+            m_input.pendingMachineToolMesh.reset();
+        }
+        if (m_input.pendingMachineToolPose) {
+            this->setMachineToolPose(*m_input.pendingMachineToolPose);
+            m_input.pendingMachineToolPose.reset();
+        }
+        if (m_input.pendingMachineToolVisible >= 0) {
+            this->applyMachineToolVisibility(m_input.pendingMachineToolVisible != 0);
+            m_input.pendingMachineToolVisible = -1;
+        }
+        if (m_input.pendingMachineStockMesh) {
+            this->setMachineStock(*m_input.pendingMachineStockMesh);
+            m_input.pendingMachineStockMesh.reset();
+        }
+        if (m_input.pendingMachineStockPose) {
+            this->setMachineStockPose(*m_input.pendingMachineStockPose);
+            m_input.pendingMachineStockPose.reset();
+        }
+        if (m_input.pendingMachineStockVisible >= 0) {
+            this->applyMachineStockVisibility(m_input.pendingMachineStockVisible != 0);
+            m_input.pendingMachineStockVisible = -1;
+        }
+        const bool fitAfterResize = m_input.pendingMachineFit;
+        m_input.pendingMachineFit = false;
 
         this->applyNavigation();
+
+        // 每帧按页更新可见性:创建新进入视锥的页对象,换出超出 GPU 预算的不可见页。
+        this->updateSimulationPageResidency();
 
         // Qt 6 的 QQuickFramebufferObject 不会在 render() 前自动绑定 FBO（GL_FRAMEBUFFER_BINDING==0），
         // OCCT 的 initializeGlFramebufferObject 依赖当前已绑定的 FBO，因此这里显式绑定。
@@ -959,6 +1221,13 @@ public:
             m_fbo->bind();
 
         Mayo::QtOpenGlUtils::initializeGlFramebufferObject(m_view);
+        // 视图尺寸可能在本次 render 中随 FBO 大小刚更新；FitAll 放在尺寸同步之后，
+        // 保证切换视图/分屏后机床与毛坯按新视口比例居中适配。
+        if (fitAfterResize) {
+            m_view->FitAll(0.1, false);
+            m_view->ZFitAll();
+            m_view->Invalidate();
+        }
         Mayo::QtOpenGlUtils::resetGlStateBeforeOcct(m_view);
 
         // 视图切换相机动画（Mayo 式：Graphic3d_CameraLerp + OutExpo 缓动），
@@ -967,6 +1236,20 @@ public:
             this->advanceCameraAnimation();
         m_view->Redraw();
 
+        // 发布相机快照(view-projection + 视口像素尺寸),供 LOD / 视锥裁剪使用。
+        this->publishCameraSnapshotToViewport();
+
+        // TEMP 诊断：导入模型后截取一帧，用于定位「着色带边」边线虚线问题。
+        // camx_fbo_dump.png = OCCT 实际渲染进 FBO 的画面（即 Qt Quick 采样显示的纹理）；
+        // camx_occt_dump.png = 同一 GL 上下文下 OCCT 自己的离屏渲染，用于对比二者是否一致。
+        if (m_debugDumpFrame) {
+            m_debugDumpFrame = false;
+            if (m_fbo) {
+                const QImage img = m_fbo->toImage();
+                img.save(QStringLiteral("C:/Users/BYTELPH/Desktop/CAMX/build/camx_fbo_dump.png"));
+            }
+            m_debugDumpOcct = true;
+        }
         Mayo::QtOpenGlUtils::resetGlStateAfterOcct(m_view);
 
         if (m_fbo)
@@ -976,6 +1259,41 @@ public:
     }
 
 private:
+    // 当前相机 view-projection / 视口尺寸。渲染线程内用于逐页可见性判断,
+    // 同时发布给 GUI 侧(供后续按帧剔除使用)。
+    camx::sim::ViewCameraSnapshot buildCameraSnapshot() const
+    {
+        camx::sim::ViewCameraSnapshot snap;
+        if (m_view.IsNull())
+            return snap;
+        const Handle(Graphic3d_Camera)& camera = m_view->Camera();
+        if (camera.IsNull())
+            return snap;
+        const Graphic3d_Mat4d& viewMatrix = camera->OrientationMatrix();
+        const Graphic3d_Mat4d& projMatrix = camera->ProjectionMatrix();
+        const Graphic3d_Mat4d vp = projMatrix * viewMatrix;
+
+        snap.valid = true;
+        const gp_Pnt eye = camera->Eye();
+        snap.eye[0] = eye.X();
+        snap.eye[1] = eye.Y();
+        snap.eye[2] = eye.Z();
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) snap.vp[r][c] = vp.GetValue(r, c);
+        snap.width = m_size.width();
+        snap.height = m_size.height();
+        return snap;
+    }
+
+    void publishCameraSnapshotToViewport()
+    {
+        if (m_viewport == nullptr || m_view.IsNull())
+            return;
+        const camx::sim::ViewCameraSnapshot snap = this->buildCameraSnapshot();
+        if (snap.valid)
+            m_viewport->publishCameraSnapshot(snap);
+    }
+
     void initOcct()
     {
         Mayo::setFunctionCreateGraphicsDriver(&createQmlGraphicsDriver);
@@ -1108,12 +1426,680 @@ private:
     }
 
     // 把单个显示对象加入场景并登记（供刀具库预览视口使用）。
+    // 加入非交互显示对象（机床部件/仿真毛坯/刀具等）：不激活任何选择模式，
+    // 鼠标悬停与点击不会触发 MeshVS 三角面片高亮。
+    void addNonSelectableObject(const Mayo::GraphicsObjectPtr& object)
+    {
+        if (object.IsNull()) return;
+        m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+        m_scene->deactivateObjectSelection(object);
+    }
+
     void addDisplayObject(const Mayo::GraphicsObjectPtr& object)
     {
         if (object.IsNull())
             return;
         m_scene->addObject(object);
         m_currentObjects.push_back(object);
+    }
+
+    // —— 仿真工件/刀具显示（独立于 m_currentObjects，不影响导入/导出/显示模式）——
+    // 刀具模板网格只设置一次;位姿每段更新。
+    void setSimulationTool(const camx::sim::TriMesh& mesh)
+    {
+        if (!m_simTool.IsNull()) {
+            m_scene->eraseObject(m_simTool);
+            m_simTool = Mayo::GraphicsObjectPtr();
+        }
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
+            return;
+        }
+        m_simTool = Mayo::createDisplayObject(shape);
+        if (!m_simTool.IsNull()) {
+            configureMachineObject(m_simTool,
+                                   Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
+            applySimulationToolTransform();
+            if (m_simToolVisible)
+                addNonSelectableObject(m_simTool);
+        }
+        m_view->Invalidate();
+    }
+
+    // 显示/隐藏刀具对象：仅从场景 Add/Erase，不销毁对象，保留其位姿。
+    void applySimulationToolVisibility(bool on)
+    {
+        if (m_simToolVisible == on) return;
+        m_simToolVisible = on;
+        if (!m_simTool.IsNull()) {
+            if (on)
+                addNonSelectableObject(m_simTool);
+            else
+                m_scene->eraseObject(m_simTool);
+        }
+        m_view->Invalidate();
+    }
+
+    // 半透明扫掠体:独立 AIS_Shape,Topmost 层(可透过毛坯看到),黄色。
+    void setSimulationSweptVolume(const camx::sim::TriMesh& mesh)
+    {
+        this->clearSimulationSweptVolume();
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
+            return;
+        }
+        Mayo::OccHandle<AIS_Shape> ais = new AIS_Shape(shape);
+        ais->SetColor(rgbColor(0xFF, 0xD4, 0x00)); // #FFD400 黄色
+        ais->SetTransparency(0.78);
+        ais->SetDisplayMode(AIS_Shaded);
+        ais->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        m_simSwept = ais;
+        addNonSelectableObject(m_simSwept);
+        m_view->Invalidate();
+    }
+
+    void clearSimulationSweptVolume()
+    {
+        if (!m_simSwept.IsNull()) {
+            m_scene->eraseObject(m_simSwept);
+            m_simSwept = Mayo::GraphicsObjectPtr();
+        }
+        m_view->Invalidate();
+    }
+
+    // 把刀具(刀尖在原点、刀轴 +Z)摆放到位姿:局部 XOY → (刀尖, 刀轴)，
+    // 再叠加当前工件装夹世界矩阵（机床模式）。
+    void setSimulationToolPose(const camx::sim::ToolPose& pose)
+    {
+        m_simToolPose = pose;
+        m_simToolPoseValid = true;
+        if (m_simTool.IsNull()) return;
+        applySimulationToolTransform();
+        m_view->Invalidate();
+    }
+
+    // 创建一个仿真工件显示对象。smooth=true 时用 AIS_Shape + 平滑着色 + 默认材质
+    //（与扫掠体同款，带高光）；否则走 MeshVS_Mesh + 哑光材质。
+    Mayo::GraphicsObjectPtr createSimulationShape(const camx::sim::TriMesh& mesh,
+                                                  const Quantity_Color& color, bool smooth)
+    {
+        if (mesh.triangles.empty())
+            return Mayo::GraphicsObjectPtr();
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull())
+            return Mayo::GraphicsObjectPtr();
+
+        Mayo::GraphicsObjectPtr object;
+        if (smooth) {
+            auto ais = new AIS_Shape(shape);
+            ais->SetColor(color);
+            ais->SetDisplayMode(AIS_Shaded);
+            object = ais;
+        } else {
+            object = Mayo::createDisplayObject(shape);
+            // 三角网格面(无几何曲面)由 createDisplayObject 转为 MeshVS_Mesh,颜色在
+            // drawer 上设置;若为 AIS_Shape 则走 SetColor。
+            if (auto meshvs = Mayo::OccHandle<MeshVS_Mesh>::DownCast(object)) {
+                meshvs->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, color);
+                meshvs->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
+            } else if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(object)) {
+                ais->SetColor(color);
+                ais->SetDisplayMode(AIS_Shaded);
+            }
+        }
+        if (!object.IsNull())
+            addNonSelectableObject(object);
+        return object;
+    }
+
+    void eraseSimulationWorkpiece()
+    {
+        if (!m_simWorkpiece.IsNull()) {
+            m_scene->eraseObject(m_simWorkpiece);
+            m_simWorkpiece = Mayo::GraphicsObjectPtr();
+        }
+        if (!m_simWorkpieceCut.IsNull()) {
+            m_scene->eraseObject(m_simWorkpieceCut);
+            m_simWorkpieceCut = Mayo::GraphicsObjectPtr();
+        }
+    }
+
+    void setSimulationWorkpiece(const camx::sim::TriMesh& mesh, bool isInitial)
+    {
+        if (isInitial) {
+            // 切到兼容路径:清掉分页显示对象。
+            this->eraseAllSimulationPages();
+        }
+        // 首帧（未加工毛坯）的包围盒作为「原始毛坯表面」基准，后续帧沿用。
+        if (isInitial || !m_simStockBoundsValid) {
+            m_simStockBounds = mesh.boundingBox();
+            m_simStockBoundsValid = !mesh.vertices.empty() && !mesh.triangles.empty();
+        }
+        this->rebuildWorkpieceShapes(mesh);
+    }
+
+    // 按当前着色模式（哑光 / 光滑）重建工件显示对象，不改变仿真状态。
+    void rebuildWorkpieceShapes(const camx::sim::TriMesh& mesh)
+    {
+        this->eraseSimulationWorkpiece();
+
+        const Quantity_Color stockColor = rgbColor(0x0A, 0xAE, 0xEE); // #0AAEEE 毛坯
+        const Quantity_Color cutColor = rgbColor(0x7C, 0x3A, 0xED);   // #7C3AED 紫色切削面
+
+        if (!m_simStockBoundsValid) {
+            m_simWorkpiece =
+                createSimulationShape(mesh, stockColor, m_simSmoothShading);
+            m_view->Invalidate();
+            return;
+        }
+
+        // 容差取包围盒对角线的 1e-5（至少 1e-6 mm），吸收网格顶点的浮点误差。
+        const camx::sim::Vec3 extent{
+            m_simStockBounds.max.x - m_simStockBounds.min.x,
+            m_simStockBounds.max.y - m_simStockBounds.min.y,
+            m_simStockBounds.max.z - m_simStockBounds.min.z};
+        const double diag = std::sqrt(extent.x * extent.x + extent.y * extent.y +
+                                      extent.z * extent.z);
+        const double eps = std::max(1e-6, 1e-5 * diag);
+
+        camx::sim::TriMesh stockMesh;
+        camx::sim::TriMesh cutMesh;
+        splitStockAndCutTris(mesh, m_simStockBounds, eps, stockMesh, cutMesh);
+
+        m_simWorkpiece = createSimulationShape(stockMesh, stockColor, m_simSmoothShading);
+        m_simWorkpieceCut = createSimulationShape(cutMesh, cutColor, m_simSmoothShading);
+        m_view->Invalidate();
+    }
+
+    // —— 分页工件显示（阶段 4）——
+    // 每页一个（最多两个：毛坯面 / 切削面）独立 AIS 对象，由 OCCT 每帧按页包围盒做
+    // 视锥剔除；视口按 GPU 预算换出不可见页的显示对象，CPU 网格保留，重新可见时重建。
+
+    void eraseSimulationPageObjects(SimPageEntry& page)
+    {
+        if (!page.stock.IsNull()) {
+            m_scene->eraseObject(page.stock);
+            page.stock = Mayo::GraphicsObjectPtr();
+        }
+        if (!page.cut.IsNull()) {
+            m_scene->eraseObject(page.cut);
+            page.cut = Mayo::GraphicsObjectPtr();
+        }
+    }
+
+    void eraseAllSimulationPages()
+    {
+        for (auto& kv : m_simPages) this->eraseSimulationPageObjects(kv.second);
+        m_simPages.clear();
+    }
+
+    void ensureSimulationPageObjects(SimPageEntry& page)
+    {
+        if (!page.stock.IsNull() || !page.cut.IsNull()) return;
+        if (!page.mesh || page.mesh->triangles.empty()) return;
+
+        camx::sim::TriMesh stockMesh;
+        camx::sim::TriMesh cutMesh;
+        if (m_simStockBoundsValid) {
+            splitStockAndCutTris(*page.mesh, m_simStockBounds, m_simPageEps, stockMesh,
+                                 cutMesh);
+        } else {
+            stockMesh = *page.mesh;
+        }
+        page.stock = createSimulationShape(stockMesh, rgbColor(0x0A, 0xAE, 0xEE),
+                                           m_simSmoothShading);
+        page.cut = createSimulationShape(cutMesh, rgbColor(0x7C, 0x3A, 0xED),
+                                         m_simSmoothShading);
+        const auto configure = [this](const Mayo::GraphicsObjectPtr& object) {
+            if (object.IsNull()) return;
+            if (m_simPagesPoseActive)
+                m_scene->setObjectTransformation(object, gpTrsfFromMat4(m_simPagesPose));
+            if (!m_simPagesVisible) m_scene->eraseObject(object);
+        };
+        configure(page.stock);
+        configure(page.cut);
+    }
+
+    // 设置分页毛坯的工件装夹世界矩阵（机床转台/装夹运动）；单位阵恢复普通仿真。
+    void setSimulationPagesPose(const camx::sim::Mat4& pose)
+    {
+        const bool identity = mat4IsIdentity(pose);
+        if (identity && !m_simPagesPoseActive) return;
+        m_simPagesPose = pose;
+        m_simPagesPoseActive = !identity;
+        const gp_Trsf trsf = gpTrsfFromMat4(pose);
+        for (auto& kv : m_simPages) {
+            if (!kv.second.stock.IsNull())
+                m_scene->setObjectTransformation(kv.second.stock, trsf);
+            if (!kv.second.cut.IsNull())
+                m_scene->setObjectTransformation(kv.second.cut, trsf);
+        }
+        // 刀具与毛坯同处工件坐标系，一起随装夹矩阵运动。
+        applySimulationToolTransform();
+        m_view->Invalidate();
+    }
+
+    // 显示/隐藏仿真毛坯页（含兼容路径对象）。
+    void applySimulationStockVisibility(bool on)
+    {
+        if (m_simPagesVisible == on) return;
+        m_simPagesVisible = on;
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            for (const Mayo::GraphicsObjectPtr& obj : {page.stock, page.cut}) {
+                if (obj.IsNull()) continue;
+                if (on)
+                    addNonSelectableObject(obj);
+                else
+                    m_scene->eraseObject(obj);
+            }
+        }
+        for (const Mayo::GraphicsObjectPtr& obj : {m_simWorkpiece, m_simWorkpieceCut}) {
+            if (obj.IsNull()) continue;
+            if (on)
+                addNonSelectableObject(obj);
+            else
+                m_scene->eraseObject(obj);
+        }
+        m_view->Invalidate();
+    }
+
+    // 整体替换页面集合（首帧 / 拖动回放 seek）。stockBounds 来自仿真真值，
+    // 用于区分毛坯表面与切削面。
+    void applySimulationPageSet(const std::vector<camx::sim::ChunkPageMesh>& pages,
+                                const camx::sim::Aabb& stockBounds, bool fit)
+    {
+        // 切到分页路径：清掉兼容路径的单网格工件。
+        this->eraseSimulationWorkpiece();
+        m_lastSimWorkpiece.reset();
+        this->eraseAllSimulationPages();
+
+        m_simStockBounds = stockBounds;
+        m_simStockBoundsValid = true;
+        const camx::sim::Vec3 e = stockBounds.extent();
+        const double diag = std::sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
+        m_simPageEps = std::max(1e-6, 1e-5 * diag);
+
+        for (const camx::sim::ChunkPageMesh& p : pages) {
+            if (!p.mesh || p.mesh->triangles.empty()) continue;
+            SimPageEntry entry;
+            entry.mesh = p.mesh;
+            entry.bounds = p.mesh->boundingBox();
+            entry.lastSeenFrame = m_simPageFrame;
+            m_simPages[p.key] = std::move(entry);
+        }
+        if (fit) this->fitViewToSimulationPages();
+        m_view->Invalidate();
+    }
+
+    void applySimulationPageDelta(
+        const std::map<camx::sim::ChunkCoord,
+                       std::shared_ptr<const camx::sim::TriMesh>>& pages,
+        const std::set<camx::sim::ChunkCoord>& removals)
+    {
+        for (const camx::sim::ChunkCoord& key : removals) {
+            auto it = m_simPages.find(key);
+            if (it == m_simPages.end()) continue;
+            this->eraseSimulationPageObjects(it->second);
+            m_simPages.erase(it);
+        }
+        for (const auto& kv : pages) {
+            if (!kv.second) continue;
+            auto it = m_simPages.find(kv.first);
+            if (it != m_simPages.end()) this->eraseSimulationPageObjects(it->second);
+            SimPageEntry entry;
+            entry.mesh = kv.second;
+            entry.bounds = kv.second->boundingBox();
+            entry.lastSeenFrame = m_simPageFrame;
+            m_simPages[kv.first] = std::move(entry);
+        }
+        m_view->Invalidate();
+    }
+
+    // 首帧 FitAll：用一个临时包围盒显示对象覆盖所有页的并集，避免为了 FitAll
+    // 先把所有页都创建成 AIS 对象（大工件会卡顿）。
+    void fitViewToSimulationPages()
+    {
+        camx::sim::Aabb box{};
+        bool any = false;
+        for (const auto& kv : m_simPages) {
+            const camx::sim::Aabb b = m_simPagesPoseActive
+                                          ? transformAabb(kv.second.bounds, m_simPagesPose)
+                                          : kv.second.bounds;
+            if (b.empty()) continue;
+            if (!any) {
+                box = b;
+                any = true;
+                continue;
+            }
+            box.min.x = std::min(box.min.x, b.min.x);
+            box.min.y = std::min(box.min.y, b.min.y);
+            box.min.z = std::min(box.min.z, b.min.z);
+            box.max.x = std::max(box.max.x, b.max.x);
+            box.max.y = std::max(box.max.y, b.max.y);
+            box.max.z = std::max(box.max.z, b.max.z);
+        }
+        if (!any) return;
+        Mayo::GraphicsObjectPtr temp =
+            createSimulationShape(makeAabbMesh(box), Quantity_NOC_WHITE, false);
+        if (temp.IsNull()) return;
+        m_view->FitAll(0.1, false);
+        m_view->ZFitAll();
+        m_scene->eraseObject(temp);
+        m_view->Invalidate();
+    }
+
+    // 每帧：可见页按需创建显示对象；超出 GPU 驻留预算时按最近可见帧换出不可见页。
+    void updateSimulationPageResidency()
+    {
+        if (m_simPages.empty()) return;
+        const camx::sim::ViewCameraSnapshot cam = this->buildCameraSnapshot();
+        ++m_simPageFrame;
+
+        std::size_t resident = 0;
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            const camx::sim::Aabb bounds =
+                m_simPagesPoseActive ? transformAabb(page.bounds, m_simPagesPose)
+                                     : page.bounds;
+            if (camx::sim::aabbVisible(cam, bounds)) {
+                page.lastSeenFrame = m_simPageFrame;
+                this->ensureSimulationPageObjects(page);
+            }
+            if (!page.stock.IsNull() || !page.cut.IsNull()) ++resident;
+        }
+        if (resident <= kMaxResidentSimPages) return;
+
+        std::vector<SimPageEntry*> candidates;
+        candidates.reserve(m_simPages.size());
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            if ((!page.stock.IsNull() || !page.cut.IsNull()) &&
+                page.lastSeenFrame != m_simPageFrame) {
+                candidates.push_back(&page);
+            }
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const SimPageEntry* a, const SimPageEntry* b) {
+                      return a->lastSeenFrame < b->lastSeenFrame;
+                  });
+        const std::size_t target = kMaxResidentSimPages * 3 / 4;
+        for (SimPageEntry* page : candidates) {
+            if (resident <= target) break;
+            this->eraseSimulationPageObjects(*page);
+            --resident;
+        }
+    }
+
+    // 着色模式切换：重建当前驻留页的显示对象（不改变仿真状态）。
+    void rebuildResidentSimulationPageObjects()
+    {
+        bool any = false;
+        for (auto& kv : m_simPages) {
+            SimPageEntry& page = kv.second;
+            if (page.stock.IsNull() && page.cut.IsNull()) continue;
+            this->eraseSimulationPageObjects(page);
+            this->ensureSimulationPageObjects(page);
+            any = true;
+        }
+        if (any) m_view->Invalidate();
+    }
+
+    void clearSimulation()
+    {
+        this->clearSimulationSweptVolume();
+        this->eraseSimulationWorkpiece();
+        this->eraseAllSimulationPages();
+        m_lastSimWorkpiece.reset();
+        m_simStockBoundsValid = false;
+        m_simPageEps = 1e-6;
+        m_simPagesPose = camx::sim::Mat4::identity();
+        m_simPagesPoseActive = false;
+        m_simPagesVisible = true;
+        m_simToolPoseValid = false;
+        if (!m_simTool.IsNull()) {
+            m_scene->eraseObject(m_simTool);
+            m_simTool = Mayo::GraphicsObjectPtr();
+        }
+        m_view->Invalidate();
+    }
+
+    // —— 机床部件/刀具显示（独立于仿真对象与导入模型）——
+    // 清掉旧部件对象，按传入顺序重建：空网格保留 null 占位，保持与 transforms/visibility 下标对齐。
+    void applyMachineParts(const std::vector<MachinePartMesh>& parts)
+    {
+        for (auto& entry : m_machineParts) {
+            if (!entry.object.IsNull())
+                m_scene->eraseObject(entry.object);
+        }
+        m_machineParts.clear();
+        m_machineParts.reserve(parts.size());
+        for (const MachinePartMesh& part : parts) {
+            MachinePartEntry entry;
+            entry.id = part.id;
+            entry.visible = part.visible;
+            if (!part.mesh.triangles.empty()) {
+                const TopoDS_Shape shape = Mayo::shapeFromTriMesh(part.mesh);
+                if (!shape.IsNull()) {
+                    const Quantity_Color color(part.r, part.g, part.b, Quantity_TOC_RGB);
+                    // 三角网格面无非几何曲面，createDisplayObject 会转为 MeshVS_Mesh；
+                    // 直接 new AIS_Shape(face) 无有效显示演示（部件不可见）。
+                    entry.object = Mayo::createDisplayObject(shape);
+                    if (!entry.object.IsNull()) {
+                        configureMachineObject(entry.object, color, part.transparency,
+                                               part.ambient, part.diffuse, part.specular,
+                                               part.shininess, true);
+                    }
+                    if (!entry.object.IsNull() && entry.visible)
+                        addNonSelectableObject(entry.object);
+                }
+            }
+            m_machineParts.push_back(std::move(entry));
+        }
+        m_view->Invalidate();
+    }
+
+    // 给机床部件网格对象设置颜色/透明度与材质（MeshVS 走 drawer，AIS_Shape 走 SetColor）。
+    // ambient/diffuse/specular/shininess 为 0..1 强度；smooth=true 时启用平滑法线着色。
+    void configureMachineObject(const Mayo::GraphicsObjectPtr& object,
+                                const Quantity_Color& color, double transparency,
+                                float ambient = 0.25f, float diffuse = 0.80f,
+                                float specular = 0.45f, float shininess = 0.45f,
+                                bool smooth = false)
+    {
+        if (auto meshvs = Mayo::OccHandle<MeshVS_Mesh>::DownCast(object)) {
+            meshvs->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, color);
+            meshvs->GetDrawer()->SetColor(MeshVS_DA_BackInteriorColor, color);
+            meshvs->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
+            meshvs->GetDrawer()->SetBoolean(MeshVS_DA_ShowEdges, false);
+            meshvs->GetDrawer()->SetBoolean(MeshVS_DA_SmoothShading, smooth);
+            const auto scaleColor = [](const Quantity_Color& c, float k) {
+                const double kd = static_cast<double>(k);
+                return Quantity_Color(
+                    std::clamp(static_cast<double>(c.Red()) * kd, 0.0, 1.0),
+                    std::clamp(static_cast<double>(c.Green()) * kd, 0.0, 1.0),
+                    std::clamp(static_cast<double>(c.Blue()) * kd, 0.0, 1.0),
+                    Quantity_TOC_RGB);
+            };
+            Graphic3d_MaterialAspect mat(Graphic3d_NOM_PLASTER);
+            mat.SetAmbientColor(scaleColor(color, ambient));
+            mat.SetDiffuseColor(scaleColor(color, diffuse));
+            const double sp = std::clamp(static_cast<double>(specular), 0.0, 1.0);
+            mat.SetSpecularColor(Quantity_Color(sp, sp, sp, Quantity_TOC_RGB));
+            mat.SetShininess(static_cast<Standard_ShortReal>(
+                std::clamp(static_cast<double>(shininess), 0.0, 1.0)));
+            if (transparency > 1e-9)
+                mat.SetTransparency(static_cast<Standard_ShortReal>(transparency));
+            meshvs->GetDrawer()->SetMaterial(MeshVS_DA_FrontMaterial, mat);
+            meshvs->GetDrawer()->SetMaterial(MeshVS_DA_BackMaterial, mat);
+            meshvs->GetDrawer()->SetBoolean(MeshVS_DA_ColorReflection, true);
+        } else if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(object)) {
+            ais->SetColor(color);
+            ais->SetDisplayMode(AIS_Shaded);
+            if (transparency > 1e-9)
+                ais->SetTransparency(transparency);
+        }
+    }
+
+    void applyMachinePartTransforms(const std::vector<camx::sim::Mat4>& worlds)
+    {
+        const std::size_t n = std::min(worlds.size(), m_machineParts.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            MachinePartEntry& entry = m_machineParts[i];
+            if (entry.object.IsNull())
+                continue;
+            m_scene->setObjectTransformation(entry.object, gpTrsfFromMat4(worlds[i]));
+        }
+        m_view->Invalidate();
+    }
+
+    void applyMachineVisibility(const std::vector<bool>& visible)
+    {
+        const std::size_t n = std::min(visible.size(), m_machineParts.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            MachinePartEntry& entry = m_machineParts[i];
+            const bool v = visible[i];
+            if (entry.visible == v)
+                continue;
+            entry.visible = v;
+            if (entry.object.IsNull())
+                continue;
+            if (v)
+                addNonSelectableObject(entry.object);
+            else
+                m_scene->eraseObject(entry.object);
+        }
+        m_view->Invalidate();
+    }
+
+    // 重建独立的机床刀具显示对象（橙色，跟随主轴位姿）。
+    void setMachineTool(const camx::sim::TriMesh& mesh)
+    {
+        if (!m_machineTool.IsNull()) {
+            m_scene->eraseObject(m_machineTool);
+            m_machineTool = Mayo::GraphicsObjectPtr();
+        }
+        if (mesh.triangles.empty()) {
+            m_view->Invalidate();
+            return;
+        }
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
+            return;
+        }
+        m_machineTool = Mayo::createDisplayObject(shape);
+        if (!m_machineTool.IsNull()) {
+            configureMachineObject(m_machineTool,
+                                   Quantity_Color(0.95f, 0.55f, 0.12f, Quantity_TOC_RGB), 0.0);
+            if (m_machineToolVisible)
+                addNonSelectableObject(m_machineTool);
+        }
+        m_view->Invalidate();
+    }
+
+    // 把仿真刀具位姿（工件坐标系）与当前工件装夹世界矩阵合成到视口对象。
+    void applySimulationToolTransform()
+    {
+        if (m_simTool.IsNull() || !m_simToolPoseValid) return;
+        const camx::sim::ToolPose& pose = m_simToolPose;
+        const camx::sim::Mat4 local =
+            camx::sim::Mat4::translation(pose.tipPosition) *
+            camx::sim::Mat4::rotation(
+                camx::sim::Quat::fromTwoVectors({0.0, 0.0, 1.0}, pose.toolAxis.normalized()));
+        const camx::sim::Mat4 world =
+            m_simPagesPoseActive ? (m_simPagesPose * local) : local;
+        m_scene->setObjectTransformation(m_simTool, gpTrsfFromMat4(world));
+    }
+
+    // 毛坯(工件坐标系内网格,青蓝色半透明)。
+    void setMachineStock(const camx::sim::TriMesh& mesh)
+    {
+        if (!m_machineStock.IsNull()) {
+            m_scene->eraseObject(m_machineStock);
+            m_machineStock = Mayo::GraphicsObjectPtr();
+        }
+        if (mesh.triangles.empty()) {
+            m_view->Invalidate();
+            return;
+        }
+        const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) {
+            m_view->Invalidate();
+            return;
+        }
+        m_machineStock = Mayo::createDisplayObject(shape);
+        if (!m_machineStock.IsNull()) {
+            configureMachineObject(m_machineStock,
+                                   Quantity_Color(0.04f, 0.68f, 0.93f, Quantity_TOC_RGB), 0.25);
+            if (m_machineStockVisible)
+                addNonSelectableObject(m_machineStock);
+        }
+        m_view->Invalidate();
+    }
+
+    void setMachineStockPose(const camx::sim::Mat4& workpieceWorld)
+    {
+        if (m_machineStock.IsNull())
+            return;
+        m_scene->setObjectTransformation(m_machineStock, gpTrsfFromMat4(workpieceWorld));
+        m_view->Invalidate();
+    }
+
+    void applyMachineStockVisibility(bool on)
+    {
+        if (m_machineStockVisible == on)
+            return;
+        m_machineStockVisible = on;
+        if (!m_machineStock.IsNull()) {
+            if (on)
+                addNonSelectableObject(m_machineStock);
+            else
+                m_scene->eraseObject(m_machineStock);
+        }
+        m_view->Invalidate();
+    }
+
+    void setMachineToolPose(const camx::sim::Mat4& spindleWorld)
+    {
+        if (m_machineTool.IsNull())
+            return;
+        m_scene->setObjectTransformation(m_machineTool, gpTrsfFromMat4(spindleWorld));
+        m_view->Invalidate();
+    }
+
+    void applyMachineToolVisibility(bool on)
+    {
+        if (m_machineToolVisible == on)
+            return;
+        m_machineToolVisible = on;
+        if (!m_machineTool.IsNull()) {
+            if (on)
+                addNonSelectableObject(m_machineTool);
+            else
+                m_scene->eraseObject(m_machineTool);
+        }
+        m_view->Invalidate();
+    }
+
+    void clearMachine()
+    {
+        for (auto& entry : m_machineParts) {
+            if (!entry.object.IsNull())
+                m_scene->eraseObject(entry.object);
+        }
+        m_machineParts.clear();
+        if (!m_machineTool.IsNull()) {
+            m_scene->eraseObject(m_machineTool);
+            m_machineTool = Mayo::GraphicsObjectPtr();
+        }
+        if (!m_machineStock.IsNull()) {
+            m_scene->eraseObject(m_machineStock);
+            m_machineStock = Mayo::GraphicsObjectPtr();
+        }
+        m_view->Invalidate();
     }
 
     // —— 多模型管理（主视口导入路径） ——
@@ -2500,11 +3486,35 @@ private:
     int m_nextModelId = 1;                          // 模型自增 id
     int m_selectedModelId = 0;                      // 选中模型 id（0 = 无）
     int m_activeDisplayMode = int(Mayo::DisplayMode::ShapeShadedWithEdges);   // 当前生效显示模式（跨模型重放）
-    bool m_isMesh = false;                          // 选中模型是否为网格型
     // 探头座 STEP 模型缓存（按模型名 → XCAF 文档 + 包围盒 zmin/zmax）。探头座在刀具库
     // 3D 预览中反复使用，首次加载后缓存，避免每次切节点都重新解析 STEP 文件（渲染线程阻塞）。
     // 存 XCAF 文档而非单个 shape，是为了用 XCAFPrs_AISObject 还原模型原始的多部件颜色。
     std::map<QString, ProbeStepModel> m_probeHeadCache;
+
+    std::map<camx::sim::ChunkCoord, SimPageEntry> m_simPages;
+    std::uint64_t m_simPageFrame = 0;
+    double m_simPageEps = 1e-6;
+
+    Mayo::GraphicsObjectPtr m_simWorkpiece;                     // 仿真工件（独立于导入模型）
+    Mayo::GraphicsObjectPtr m_simWorkpieceCut;                  // 仿真工件切削表面（异色）
+    Mayo::GraphicsObjectPtr m_simTool;                          // 仿真刀具（独立于导入模型）
+    bool m_simToolVisible = true;                               // 仿真刀具是否显示（偏好，不随场景清除）
+    Mayo::GraphicsObjectPtr m_simSwept;                         // 扫掠体（半透明透视）
+    camx::sim::Aabb m_simStockBounds{};                         // 首帧毛坯包围盒（区分原始表面）
+    bool m_simStockBoundsValid = false;
+    std::shared_ptr<const camx::sim::TriMesh> m_lastSimWorkpiece; // 最近一帧网格（切着色模式用）
+    bool m_simSmoothShading = false;                              // 当前毛坯着色模式（默认哑光）
+    std::vector<MachinePartEntry> m_machineParts;                 // 机床部件（独立于仿真对象）
+    Mayo::GraphicsObjectPtr m_machineTool;                        // 机床刀具（独立于仿真刀具）
+    bool m_machineToolVisible = true;                             // 机床刀具是否显示
+    Mayo::GraphicsObjectPtr m_machineStock;                       // 机床仿真毛坯
+    bool m_machineStockVisible = true;                            // 毛坯是否显示（偏好）
+    camx::sim::Mat4 m_simPagesPose = camx::sim::Mat4::identity(); // 分页毛坯/刀具工件装夹矩阵
+    bool m_simPagesPoseActive = false;
+    bool m_simPagesVisible = true;
+    camx::sim::ToolPose m_simToolPose{};
+    bool m_simToolPoseValid = false;
+    bool m_isMesh = false;                          // 选中模型是否为网格型
     Mayo::OccHandle<AIS_ViewCube> m_viewCube;
     Mayo::OccHandle<AIS_Trihedron> m_originTrihedron;
     QSize m_size;
@@ -2524,6 +3534,8 @@ private:
     // Qt 场景图持有该 FBO 的所有权（createFramebufferObject 返回值），此处仅保存指针用于在
     // render() 中显式绑定（Qt 6 不会自动绑定，GL_FRAMEBUFFER_BINDING==0 会导致 OCCT FBO 包装失败）。
     QOpenGLFramebufferObject* m_fbo = nullptr;
+    bool m_debugDumpFrame = false;   // TEMP 诊断：导入模型后截取一帧 FBO 渲染
+    bool m_debugDumpOcct = false;    // TEMP 诊断：FBO 截图后再补一张 OCCT 离屏渲染用于对比
 
     GraphicsViewport::Input m_input;
     Qt::MouseButtons m_prevButtons;
@@ -2580,6 +3592,25 @@ void GraphicsViewport::startCameraAnimation()
     m_cameraAnim.stop();
     m_input->cameraAnimProgress = 0.0;
     m_cameraAnim.start();
+}
+
+void GraphicsViewport::requestRender()
+{
+    update();
+}
+
+void GraphicsViewport::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry)
+{
+    QQuickFramebufferObject::geometryChange(newGeometry, oldGeometry);
+    // 分屏/单视图切换会改变视口尺寸；主动请求重绘，避免 FBO 内容为空或停留在旧画面。
+    update();
+}
+
+void GraphicsViewport::itemChange(ItemChange change, const ItemChangeData& value)
+{
+    QQuickFramebufferObject::itemChange(change, value);
+    if (change == ItemVisibleHasChanged && value.boolValue)
+        update();
 }
 
 void GraphicsViewport::setRubberBand(const QPointF& a, const QPointF& b)
@@ -2705,6 +3736,220 @@ void GraphicsViewport::setOriginVisible(bool on)
 {
     // QML「显示」工具栏「坐标系」开关：写入待处理值并触发渲染线程应用。
     m_input->pendingOriginVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::setSimulationSmoothShading(bool on)
+{
+    // 仿真毛坯着色模式：只改写渲染线程的显示对象，不改变仿真数据。
+    if (m_simSmoothShading == on) return;
+    m_simSmoothShading = on;
+    m_input->pendingSimSmooth = on ? 1 : 0;
+    emit simulationSmoothShadingChanged();
+    update();
+}
+
+void GraphicsViewport::simulationBegin(const camx::sim::TriMesh& initialMesh)
+{
+    // 兼容路径：清掉待处理的分页数据，避免两条显示路径同时生效。
+    m_input->pendingSimPageSet.reset();
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
+    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(initialMesh);
+    m_input->pendingSimFit = true;
+    m_input->pendingSimClear = false;
+    update();
+}
+
+void GraphicsViewport::simulationShowWorkpiece(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingSimPageSet.reset();
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
+    m_input->pendingSimWorkpiece = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationSetPages(const camx::sim::Aabb& stockBounds,
+                                          std::vector<camx::sim::ChunkPageMesh> pages,
+                                          bool fit)
+{
+    m_input->pendingSimPageSet =
+        std::make_shared<const std::vector<camx::sim::ChunkPageMesh>>(std::move(pages));
+    m_input->pendingSimStockBounds = stockBounds;
+    m_input->pendingSimPageFit = fit;
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
+    // 分页与兼容路径互斥。
+    m_input->pendingSimWorkpiece.reset();
+    m_input->pendingSimFit = false;
+    update();
+}
+
+void GraphicsViewport::simulationShowPages(std::vector<camx::sim::ChunkPageMesh> pages)
+{
+    for (camx::sim::ChunkPageMesh& page : pages) {
+        if (!page.mesh) continue;
+        m_input->pendingSimPageRemovals.erase(page.key);
+        m_input->pendingSimPageUpserts[page.key] = std::move(page.mesh);
+    }
+    update();
+}
+
+void GraphicsViewport::simulationRemovePages(std::vector<camx::sim::ChunkCoord> keys)
+{
+    for (const camx::sim::ChunkCoord& key : keys) {
+        m_input->pendingSimPageUpserts.erase(key);
+        m_input->pendingSimPageRemovals.insert(key);
+    }
+    update();
+}
+
+camx::sim::ViewCameraSnapshot GraphicsViewport::cameraSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(m_cameraMutex);
+    return m_cameraSnapshot;
+}
+
+void GraphicsViewport::publishCameraSnapshot(const camx::sim::ViewCameraSnapshot& snapshot)
+{
+    std::lock_guard<std::mutex> lock(m_cameraMutex);
+    m_cameraSnapshot = snapshot;
+}
+
+void GraphicsViewport::simulationSetToolMesh(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingSimToolMesh = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationShowTool(const camx::sim::ToolPose& pose)
+{
+    m_input->pendingSimToolPose = std::make_shared<camx::sim::ToolPose>(pose);
+    update();
+}
+
+void GraphicsViewport::simulationSetToolVisible(bool on)
+{
+    m_input->pendingSimToolVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::simulationSetSweptVolume(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingSimSweptVolume = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationClearSweptVolume()
+{
+    m_input->pendingSimSweptClear = true;
+    m_input->pendingSimSweptVolume.reset();
+    update();
+}
+
+void GraphicsViewport::simulationClear()
+{
+    m_input->pendingSimClear = true;
+    m_input->pendingSimWorkpiece.reset();
+    m_input->pendingSimPageSet.reset();
+    m_input->pendingSimPageUpserts.clear();
+    m_input->pendingSimPageRemovals.clear();
+    m_input->pendingSimPageFit = false;
+    m_input->pendingSimStockPose.reset();
+    m_input->pendingSimStockVisible = -1;
+    update();
+}
+
+void GraphicsViewport::simulationSetStockPose(const camx::sim::Mat4& workpieceWorld)
+{
+    m_input->pendingSimStockPose = std::make_shared<camx::sim::Mat4>(workpieceWorld);
+    update();
+}
+
+void GraphicsViewport::simulationSetStockVisible(bool on)
+{
+    m_input->pendingSimStockVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::machineSetParts(std::vector<MachinePartMesh> parts)
+{
+    m_input->pendingMachineParts =
+        std::make_shared<std::vector<MachinePartMesh>>(std::move(parts));
+    update();
+}
+
+void GraphicsViewport::machineSetPartTransforms(const std::vector<camx::sim::Mat4>& worlds)
+{
+    m_input->pendingMachineTransforms =
+        std::make_shared<std::vector<camx::sim::Mat4>>(worlds);
+    update();
+}
+
+void GraphicsViewport::machineSetVisibility(const std::vector<bool>& visible)
+{
+    m_input->pendingMachineVisibility =
+        std::make_shared<std::vector<bool>>(visible);
+    update();
+}
+
+void GraphicsViewport::machineSetToolMesh(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingMachineToolMesh = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::machineSetToolPose(const camx::sim::Mat4& spindleWorld)
+{
+    m_input->pendingMachineToolPose =
+        std::make_shared<camx::sim::Mat4>(spindleWorld);
+    update();
+}
+
+void GraphicsViewport::machineSetToolVisible(bool on)
+{
+    m_input->pendingMachineToolVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::machineSetStockMesh(const camx::sim::TriMesh& mesh)
+{
+    m_input->pendingMachineStockMesh = std::make_shared<camx::sim::TriMesh>(mesh);
+    update();
+}
+
+void GraphicsViewport::machineSetStockPose(const camx::sim::Mat4& workpieceWorld)
+{
+    m_input->pendingMachineStockPose = std::make_shared<camx::sim::Mat4>(workpieceWorld);
+    update();
+}
+
+void GraphicsViewport::machineSetStockVisible(bool on)
+{
+    m_input->pendingMachineStockVisible = on ? 1 : 0;
+    update();
+}
+
+void GraphicsViewport::machineClear()
+{
+    m_input->pendingMachineClear = true;
+    m_input->pendingMachineParts.reset();
+    m_input->pendingMachineTransforms.reset();
+    m_input->pendingMachineVisibility.reset();
+    m_input->pendingMachineToolMesh.reset();
+    m_input->pendingMachineToolPose.reset();
+    m_input->pendingMachineToolVisible = -1;
+    m_input->pendingMachineStockMesh.reset();
+    m_input->pendingMachineStockPose.reset();
+    m_input->pendingMachineStockVisible = -1;
+    m_input->pendingMachineFit = false;
+    update();
+}
+
+void GraphicsViewport::machineFitAll()
+{
+    m_input->pendingMachineFit = true;
     update();
 }
 

@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <limits>
+#include <string>
 
 namespace camx::sim {
 
@@ -13,7 +14,7 @@ SweepDepthResult AnalyticSweepDepthSampler::sample(DexelAxis axis, const DexelGr
                                                    const ToolProfile& profile,
                                                    const ToolMesh& tool,
                                                    const std::vector<ToolPose>& poses) const {
-    // 1) 离散网格产生候选深度(候选像素 + seed)。
+    // 1) 离散网格产生候选区间(候选像素 + seed)。
     SweepDepthSampler facet(tol_);
     SweepDepthResult res = facet.sample(axis, modelGrid, sweptAabb, tool, poses);
     if (res.width <= 0 || res.height <= 0 || profile.segments.empty() || poses.empty()) {
@@ -21,12 +22,20 @@ SweepDepthResult AnalyticSweepDepthSampler::sample(DexelAxis axis, const DexelGr
     }
 
     const AxisProjection pr = axisProjection(axis);
+    std::size_t skippedMultiInterval = 0;
     for (int py = 0; py < res.height; ++py) {
         for (int px = 0; px < res.width; ++px) {
             const std::size_t idx = static_cast<std::size_t>(py) * res.width + px;
             if (!res.hasCoverage(px, py)) {
                 continue;
             }
+            // 解析修正只对「已证明单区间」的射线有意义;多区间射线保留栅格结果。
+            const DexelIntervals& iv = res.intervalsAt(px, py);
+            if (iv.size() != 1) {
+                ++skippedMultiInterval;
+                continue;
+            }
+
             // 世界射线(深度分量置 0,方向沿深度轴 +1)。
             Vec3 origin;
             Vec3 dir;
@@ -35,8 +44,8 @@ SweepDepthResult AnalyticSweepDepthSampler::sample(DexelAxis axis, const DexelGr
             dir[pr.depthAxis] = 1.0;
 
             // 对 bottom / top 分别把离散深度修正到离它最近的解析根。
-            const double seedB = static_cast<double>(res.bottom[idx]);
-            const double seedT = static_cast<double>(res.top[idx]);
+            const double seedB = iv[0].begin;
+            const double seedT = iv[0].end;
             double bestB = seedB;
             double bestT = seedT;
             double bestDistB = std::numeric_limits<double>::infinity();
@@ -64,9 +73,15 @@ SweepDepthResult AnalyticSweepDepthSampler::sample(DexelAxis axis, const DexelGr
                     }
                 }
             }
-            res.bottom[idx] = static_cast<float>(bestB);
-            res.top[idx] = static_cast<float>(bestT);
+            if (bestB < bestT) {
+                res.rays[idx] = DexelIntervals{{bestB, bestT}};
+            }
         }
+    }
+
+    if (skippedMultiInterval > 0) {
+        res.warnings.push_back("analytic correction skipped on " +
+                               std::to_string(skippedMultiInterval) + " multi-interval rays");
     }
     return res;
 }
