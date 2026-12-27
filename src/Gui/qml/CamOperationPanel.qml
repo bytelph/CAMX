@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // CAM 工序参数面板：悬浮在 3D 视口右上角，显示当前工序的刀具/切削/工艺参数。
 //   底部「生成刀路」把面板中的参数提交给 CamController（内核重新计算 CL 刀路）；
@@ -162,7 +163,7 @@ Rectangle {
                     anchors.right: parent.right
                     anchors.rightMargin: 24
                     anchors.top: parent.top
-                    text: panel.op.name ? panel.op.name : ""
+                    text: panel.op.name ? Lang.td(panel.op.name) : ""
                     color: "#1a1a1a"
                     font.pixelSize: 13
                     font.bold: true
@@ -173,8 +174,8 @@ Rectangle {
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.topMargin: 18
-                    text: (panel.op.typeName ? panel.op.typeName : "") +
-                          " · " + (panel.op.stateText ? panel.op.stateText : "")
+                    text: (panel.op.typeName ? Lang.td(panel.op.typeName) : "") +
+                          " · " + (panel.op.stateText ? Lang.td(panel.op.stateText) : "")
                     color: "#6b7280"
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -195,7 +196,7 @@ Rectangle {
                     FormRow {
                         id: form
                         anchors.fill: parent
-                        label: modelData.label
+                        label: Lang.t(modelData.label)
                         labelWidth: 128
                         text: modelData.value
                     }
@@ -206,7 +207,7 @@ Rectangle {
             CheckBox {
                 id: cannedBox
                 visible: panel.drilling
-                text: "使用固定循环 (G81/G83)"
+                text: Lang.t("使用固定循环 (G81/G83)")
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
                 checked: true
@@ -227,7 +228,7 @@ Rectangle {
 
                     Text {
                         anchors.centerIn: parent
-                        text: "生成刀路"
+                        text: Lang.t("生成刀路")
                         color: "#ffffff"
                         font.pixelSize: 12
                         font.bold: true
@@ -252,7 +253,7 @@ Rectangle {
 
                     Text {
                         anchors.centerIn: parent
-                        text: "导出 NC"
+                        text: Lang.t("导出 NC")
                         color: "#2b3038"
                         font.pixelSize: 12
                         font.family: Theme.fontFamily
@@ -270,7 +271,7 @@ Rectangle {
             // 最近一次操作结果（生成成功/失败原因）
             Text {
                 width: parent.width
-                text: panel.cam ? panel.cam.status : ""
+                text: panel.cam ? Lang.td(panel.cam.status) : ""
                 visible: text.length > 0
                 color: "#6b7280"
                 font.pixelSize: 11

@@ -1,0 +1,495 @@
+<QJMachine Name="Composite_StarSR20" MachineType="Composite" MachineVersion="0.1">
+    <Component Name="Base" Type="base" Subsystem="1" Draw="shaded">
+        <Attach/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="202" G="255" B="255"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>纵切 外壳2.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>纵切 副轴 刀座导轨.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Z" Type="linear" Subsystem="*1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="224" G="224" B="224"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="-Z" Register="Z" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>主轴.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="C" Type="rotary" Subsystem="*1" Draw="shaded">
+        <Attach>Z</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="51" G="51" B="255"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="C" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="first_Spindle" Type="spindle" Subsystem="*1" Draw="shaded">
+        <Attach>C</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Main_ATTACH" Type="attach" Subsystem="*1" Draw="shaded">
+        <Attach>first_Spindle</Attach>
+        <Spindle SpindleType="MainSpindle"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="X" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="X" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Y" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>X</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="153" B="102"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="-Y" Register="Y" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>纵切 刀架2.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="100" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>纵切 主 刀架1.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="100" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>纵切 刀架字体.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="100" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Gang Tooling Post" Type="gang_tooling_post" Subsystem="1" Draw="shaded">
+        <Attach>Y</Attach>
+        <Turret TurretLocation="UpperTurret"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret_Tool_1" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Tool TurretIndex="1" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="150" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret_Tool_2" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Tool TurretIndex="2" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="150" Y="-32" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret_Tool_3" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Tool TurretIndex="3" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="150" Y="-64" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret_Tool_4" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Tool TurretIndex="4" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="150" Y="-96" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret_Tool_5" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Tool TurretIndex="5" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="150" Y="-128" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret_Tool_6" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Tool TurretIndex="6" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="150" Y="-160" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle11" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="100" Y="-187.096" Z="90"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool11" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle11</Attach>
+        <Tool TurretIndex="11" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle12" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="100" Y="-212.096" Z="90"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool12" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle12</Attach>
+        <Tool TurretIndex="12" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle13" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="100" Y="-237.096" Z="90"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool13" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle13</Attach>
+        <Tool TurretIndex="13" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle14" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="100" Y="-262.096" Z="90"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool14" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle14</Attach>
+        <Tool TurretIndex="14" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle31" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="100" Y="-353" Z="25"/>
+        <Rotation I="90" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool31" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle31</Attach>
+        <Tool TurretIndex="31" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle32" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="60" Y="-353" Z="25"/>
+        <Rotation I="90" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool32" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle32</Attach>
+        <Tool TurretIndex="32" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle33" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="20" Y="-353" Z="25"/>
+        <Rotation I="90" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool33" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle33</Attach>
+        <Tool TurretIndex="33" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle34" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-20" Y="-353" Z="25"/>
+        <Rotation I="90" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool34" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle34</Attach>
+        <Tool TurretIndex="34" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle35" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Gang Tooling Post</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-60" Y="-353" Z="25"/>
+        <Rotation I="90" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool35" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle35</Attach>
+        <Tool TurretIndex="35" Type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="X1" Type="linear" Subsystem="*2" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="90"/>
+        <Link Axis="X" Register="X" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Z1" Type="linear" Subsystem="*2" Draw="shaded">
+        <Attach>X1</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="204" G="204" B="255"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Z" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>副轴 Z轴.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="6.12323399574e-17" Y="-1" Z="0"/>
+                <MatrixYAxis X="1" Y="6.12323399574e-17" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="C1" Type="rotary" Subsystem="*2" Draw="shaded">
+        <Attach>Z1</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="C" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="sub_spindle" Type="spindle" Subsystem="*2" Draw="shaded">
+        <Attach>C1</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="0" B="51"/>
+        <Position X="0" Y="0" Z="200"/>
+        <Rotation I="180" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="SUB_ATTACH" Type="attach" Subsystem="*2" Draw="shaded">
+        <Attach>sub_spindle</Attach>
+        <Spindle SpindleType="BackSpindle"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="100" G="149" B="237"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Y1" Type="linear" Subsystem="2" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="102" B="0"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="-90"/>
+        <Link Axis="Y" Register="Y" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>纵切 副轴 刀座.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="6.12323399574e-17" Y="1" Z="0"/>
+                <MatrixYAxis X="-1" Y="6.12323399574e-17" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+	<Component Name="LowerTurret" Type="gang_tooling_post" Subsystem="2" Draw="shaded">
+        <Attach>Y1</Attach>
+        <Turret TurretLocation="LowerTurret"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>CTX_gamma_1250TC_TURRET.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Spindle41" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-330" Y="0" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool41" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle41</Attach>
+        <Tool TurretIndex="41" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle42" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-280" Y="0" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool42" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle42</Attach>
+        <Tool TurretIndex="42" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle43" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-230" Y="0" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool43" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle43</Attach>
+        <Tool TurretIndex="43" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle44" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-180" Y="0" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool44" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle44</Attach>
+        <Tool TurretIndex="44" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle45" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-330" Y="-40" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool45" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle45</Attach>
+        <Tool TurretIndex="45" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle46" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-280" Y="-40" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool46" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle46</Attach>
+        <Tool TurretIndex="46" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle47" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-230" Y="-40" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool47" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle47</Attach>
+        <Tool TurretIndex="47" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle48" Type="spindle" Subsystem="2" Draw="shaded">
+        <Attach>LowerTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="-180" Y="-40" Z="94"/>
+        <Rotation I="0" J="180" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool48" Type="tool" Subsystem="2" Draw="shaded">
+        <Attach>Spindle48</Attach>
+        <Tool TurretIndex="48" type="fixed"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+</QJMachine>

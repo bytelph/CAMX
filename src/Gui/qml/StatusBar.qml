@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 底部状态栏
 Rectangle {
@@ -34,7 +35,7 @@ Rectangle {
 
     // 中间：导入/导出结果消息
     Text {
-        text: bar.lastResult
+        text: Lang.td(bar.lastResult)
         color: bar.lastResult.indexOf("失败") >= 0 ? "#d04a4a" : Theme.textDim
         font.pixelSize: 11
         font.family: Theme.fontFamily
@@ -44,7 +45,7 @@ Rectangle {
 
     Text {
         id: unitText
-        text: "单位: mm"
+        text: Lang.t("单位: mm")
         color: Theme.textDim
         font.pixelSize: 11
         font.family: Theme.fontFamily

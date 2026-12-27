@@ -1,5 +1,6 @@
 import QtQuick
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 仿真毛坯着色模式开关：
 //   开 = AIS_Shape 光滑着色（平滑法线 + 默认材质高光，与扫掠体同款）
@@ -19,7 +20,7 @@ Item {
         spacing: 2
 
         Text {
-            text: "毛坯"
+            text: Lang.t("毛坯")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -64,7 +65,7 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.smooth ? "光滑着色" : "哑光着色"
+                text: root.smooth ? Lang.t("光滑着色") : Lang.t("哑光着色")
                 color: Theme.text
                 font.pixelSize: 11
                 font.family: Theme.fontFamily

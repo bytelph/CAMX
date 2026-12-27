@@ -1,6 +1,7 @@
 pragma Singleton
 import QtQuick
 import QtQuick.Dialogs
+import CAMX.Lang 1.0
 
 // 窗口管理器（QML 单例，CAMX.WindowManager.WindowManager）：
 // 在同一进程内动态创建多个 CAMX 文档窗口，避免「新建项目」冷启动一个新进程（加载 Qt/OCCT
@@ -23,10 +24,10 @@ QtObject {
     // 支持多选：选中文件后逐个回传给发起窗口的 3D 视口，由 GraphicsViewport 按序导入，
     // 每个文件成为左侧「模型」树中的一个节点、同时叠加显示在 3D 视口中（多模型共存）。
     property FileDialog fileDialog: FileDialog {
-        title: "导入模型"
+        title: Lang.t("导入模型")
         fileMode: FileDialog.OpenFiles
         nameFilters: [
-            "所有支持格式 (*.step *.stp *.iges *.igs *.brep *.stl *.ply *.wrl *.vrml *.obj)",
+            Lang.t("所有支持格式 (*.step *.stp *.iges *.igs *.brep *.stl *.ply *.wrl *.vrml *.obj)"),
             "STEP (*.step *.stp)",
             "IGES (*.iges *.igs)",
             "BRep (*.brep)",
@@ -46,7 +47,7 @@ QtObject {
 
     // 「导出模型」文件保存对话框：把当前几何写入用户指定格式文件。
     property FileDialog exportDialog: FileDialog {
-        title: "导出模型"
+        title: Lang.t("导出模型")
         fileMode: FileDialog.SaveFile
         nameFilters: [
             "STEP (*.step)",
@@ -67,9 +68,9 @@ QtObject {
 
     // 「打开项目」：CAMX 项目文件 .ccpj（当前为 CAM 项目 JSON，后续并入几何 BRep）。
     property FileDialog openProjectDialog: FileDialog {
-        title: "打开项目"
+        title: Lang.t("打开项目")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["CAMX 项目 (*.ccpj)"]
+        nameFilters: [Lang.t("CAMX 项目 (*.ccpj)")]
         onAccepted: {
             if (manager.projectTarget && manager.projectTarget.openCamProject)
                 manager.projectTarget.openCamProject(selectedFile)
@@ -78,10 +79,10 @@ QtObject {
 
     // 「保存项目」：写入 .ccpj。
     property FileDialog saveProjectDialog: FileDialog {
-        title: "保存项目"
+        title: Lang.t("保存项目")
         fileMode: FileDialog.SaveFile
         defaultSuffix: "ccpj"
-        nameFilters: ["CAMX 项目 (*.ccpj)"]
+        nameFilters: [Lang.t("CAMX 项目 (*.ccpj)")]
         onAccepted: {
             var path = manager.ensureExtension(selectedFile, selectedNameFilter)
             if (manager.projectTarget && manager.projectTarget.saveCamProject)
@@ -91,10 +92,10 @@ QtObject {
 
     // 「导出 NC」：写入后处理生成的 G 代码。
     property FileDialog ncDialog: FileDialog {
-        title: "导出 NC 程序"
+        title: Lang.t("导出 NC 程序")
         fileMode: FileDialog.SaveFile
         defaultSuffix: "nc"
-        nameFilters: ["NC 程序 (*.nc)", "所有文件 (*.*)"]
+        nameFilters: [Lang.t("NC 程序 (*.nc)"), Lang.t("所有文件 (*.*)")]
         onAccepted: {
             var path = manager.ensureExtension(selectedFile, selectedNameFilter)
             if (manager.ncTarget && manager.ncTarget.exportCamNc)
@@ -102,14 +103,16 @@ QtObject {
         }
     }
 
-    // 「导入刀路(APT)」：选择 APT/CLS 文本刀路文件，回传给发起窗口解析并显示。
+    // 「导入刀路(APT)」：选择 APT/CLS 文本刀路文件（可多选），回传给发起窗口逐文件解析并显示。
     property FileDialog aptDialog: FileDialog {
-        title: "导入刀路 (APT/CLS)"
-        fileMode: FileDialog.OpenFile
-        nameFilters: ["刀路 APT/CLS (*.txt *.apt *.cls *.clf)", "所有文件 (*.*)"]
+        title: Lang.t("导入刀路 (APT/CLS)")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [Lang.t("刀路 APT/CLS (*.txt *.apt *.cls *.clf)"), Lang.t("所有文件 (*.*)")]
         onAccepted: {
-            if (manager.aptTarget && manager.aptTarget.importAptToolpath)
-                manager.aptTarget.importAptToolpath(selectedFile)
+            if (manager.aptTarget && manager.aptTarget.importAptToolpath) {
+                for (var i = 0; i < selectedFiles.length; i++)
+                    manager.aptTarget.importAptToolpath(selectedFiles[i])
+            }
         }
     }
 

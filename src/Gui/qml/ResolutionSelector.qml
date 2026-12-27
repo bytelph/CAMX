@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 仿真精度选择：Dexel 网格步长（mm）下拉框。
 // 值越小精度越高、CPU 采样与 Chunk 重建越慢；变更在下次运行仿真时生效。
@@ -29,7 +30,7 @@ Item {
         spacing: 4
 
         Text {
-            text: "Dexel 步长"
+            text: Lang.t("Dexel 步长")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -48,7 +49,7 @@ Item {
             }
 
             ToolTip.visible: hover.hovered
-            ToolTip.text: "0.1 / 0.2 mm 精度高但非常慢"
+            ToolTip.text: Lang.t("0.1 / 0.2 mm 精度高但非常慢")
             ToolTip.delay: 400
 
             HoverHandler { id: hover }
@@ -56,7 +57,7 @@ Item {
 
         Text {
             visible: root.running
-            text: "下次运行生效"
+            text: Lang.t("下次运行生效")
             color: "#b45309"
             font.pixelSize: 9
             font.family: Theme.fontFamily

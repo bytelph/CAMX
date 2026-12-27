@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
 import CAMX.Agent 1.0
+import CAMX.Lang 1.0
 
 // Agent 聊天窗（布局参考 Codex）：左侧会话侧栏（项目 / 最近会话）+ 右侧聊天区
 // （标题栏、消息列表、底部输入卡片）。
@@ -132,7 +133,7 @@ Item {
                     spacing: 8
                     ToolIcon { name: "newchat"; size: 15; color: chatPanel.textMain; anchors.verticalCenter: parent.verticalCenter }
                     Text {
-                        text: "新聊天"
+                        text: Lang.t("新聊天")
                         color: chatPanel.textMain
                         font.pixelSize: 13
                         font.family: Theme.fontFamily
@@ -173,7 +174,7 @@ Item {
                         height: 30
                         leftPadding: 20
                         verticalAlignment: Text.AlignVCenter
-                        text: "项目"
+                        text: Lang.t("项目")
                         color: chatPanel.textMuted
                         font.pixelSize: 12
                         font.family: Theme.fontFamily
@@ -183,7 +184,7 @@ Item {
                         height: 26
                         leftPadding: 20
                         verticalAlignment: Text.AlignVCenter
-                        text: "没有项目"
+                        text: Lang.t("没有项目")
                         color: chatPanel.textDim
                         font.pixelSize: 12
                         font.family: Theme.fontFamily
@@ -193,7 +194,7 @@ Item {
                         height: 34
                         leftPadding: 20
                         verticalAlignment: Text.AlignBottom
-                        text: "最近"
+                        text: Lang.t("最近")
                         color: chatPanel.textMuted
                         font.pixelSize: 12
                         font.family: Theme.fontFamily
@@ -205,7 +206,7 @@ Item {
                         leftPadding: 20
                         verticalAlignment: Text.AlignVCenter
                         visible: backend.chats.length === 0
-                        text: "暂无历史会话"
+                        text: Lang.t("暂无历史会话")
                         color: chatPanel.textDim
                         font.pixelSize: 12
                         font.family: Theme.fontFamily
@@ -274,7 +275,7 @@ Item {
                     anchors.left: parent.left
                     anchors.leftMargin: 36
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "开始使用"
+                    text: Lang.t("开始使用")
                     color: chatPanel.textMain
                     font.pixelSize: 12
                     font.family: Theme.fontFamily
@@ -545,7 +546,7 @@ Item {
                             }
                         }
                         Text {
-                            text: "Agent 正在回复…"
+                            text: Lang.t("Agent 正在回复…")
                             color: chatPanel.textMuted
                             font.pixelSize: 12
                             font.family: Theme.fontFamily
@@ -559,7 +560,7 @@ Item {
             Text {
                 anchors.centerIn: messageList
                 visible: backend.messages.count === 0 && !backend.busy
-                text: "有什么可以帮你？"
+                text: Lang.t("有什么可以帮你？")
                 color: chatPanel.textDim
                 font.pixelSize: 14
                 font.family: Theme.fontFamily
@@ -594,7 +595,7 @@ Item {
                     anchors.topMargin: 12
                     height: 48
                     padding: 0
-                    placeholderText: "和 Agent 一起工作"
+                    placeholderText: Lang.t("和 Agent 一起工作")
                     placeholderTextColor: "#b0b0b0"
                     color: chatPanel.textMain
                     font.pixelSize: 13
@@ -625,7 +626,7 @@ Item {
 
                     ToolIcon { name: "plus"; size: 16; color: "#4b4b4b"; anchors.verticalCenter: parent.verticalCenter }
                     Text {
-                        text: "请求批准"
+                        text: Lang.t("请求批准")
                         color: chatPanel.textMuted
                         font.pixelSize: 12
                         font.family: Theme.fontFamily

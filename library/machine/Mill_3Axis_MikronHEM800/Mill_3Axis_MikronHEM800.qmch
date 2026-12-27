@@ -1,0 +1,141 @@
+<QJMachine MachineType="Mill" Name="Mill_3Axis_MikronHEM800" MachineVersion="0.1">
+    <Component Name="Base" Type="base" Subsystem="1" Draw="translucent">
+        <Attach></Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="224" G="224" B="224"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Mikron_HEM800_227_26.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>Mikron_HEM800_230_29.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>Mikron_HEM800_231_30.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>Mikron_HEM800_235_34.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Y" Type="linear" Subsystem="*1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="238" G="199" B="144"/>
+        <Position X="0" Y="-260" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Y" Register="Y" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Mikron_HEM800_225_24.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>Mikron_HEM800_226_25.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="X" Type="linear" Subsystem="*1" Draw="shaded">
+        <Attach>Y</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="211" B="155"/>
+        <Position X="-425" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="X" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Mikron_HEM800_224_23.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+	<Component Name="Attachment" Type="attach" Subsystem="*1" Draw="shaded">
+        <Attach>X</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="0" B="0"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Z" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="72" G="204" B="204"/>
+        <Position X="0" Y="0" Z="750"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Z" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Mikron_HEM800_229_28.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+	<Component Name="Turret" Type="gang_tooling_post" Subsystem="1" Draw="shaded">
+        <Attach>Z</Attach>
+        <Turret TurretLocation=""/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="95" G="158" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Mikron_HEM800_228_27.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Tool" Type="tool" Subsystem="1" Draw="translucent">
+        <Attach>Spindle</Attach>
+        <Tool TurretIndex="1" Type="mutable"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="105" B="125"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+</QJMachine>

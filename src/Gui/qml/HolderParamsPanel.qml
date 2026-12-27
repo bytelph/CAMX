@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 刀柄参数面板：点击装备树「刀柄」子节点时显示在中间窗口
 // 左：参数表单（ID/名称/规格+自定义/描述）与剖切示意图
@@ -331,7 +332,7 @@ Item {
                     spacing: 4
 
                     FormRow { label: "ID:";   labelWidth: 42; text: root.p.id || "" }
-                    FormRow { label: "名称:"; labelWidth: 42; text: root.p.name || "" }
+                    FormRow { label: Lang.t("名称:"); labelWidth: 42; text: root.p.name || "" }
 
                     // 规格 + 自定义
                     Item {
@@ -342,7 +343,7 @@ Item {
                             id: specLabel
                             width: 42
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "规格:"
+                            text: Lang.t("规格:")
                             color: "#4b5563"
                             font.pixelSize: 12
                             font.family: Theme.fontFamily
@@ -376,14 +377,14 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             height: 24
                             checked: root.p.custom === true
-                            text: "自定义"
+                            text: Lang.t("自定义")
                             font.pixelSize: 12
                             font.family: Theme.fontFamily
                             onCheckedChanged: if (root.params) root.params.custom = checked
                         }
                     }
 
-                    FormRow { label: "描述:"; labelWidth: 42; text: root.p.desc || "" }
+                    FormRow { label: Lang.t("描述:"); labelWidth: 42; text: root.p.desc || "" }
                 }
             }
 
@@ -491,7 +492,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.right: parent.right
                     anchors.rightMargin: 8
-                    text: "＋ 增加级数"
+                    text: Lang.t("＋ 增加级数")
                     onClicked: root.addSection()
                 }
 

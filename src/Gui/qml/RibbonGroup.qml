@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // ribbon 工具组：按钮在上、分类标题在下（标题紧贴组的下边框），左侧可选分割线。
 // rows = 1 时按钮排成一行；rows = 2 时按两行排布（缩短超长工具组的横向占用）。
@@ -21,6 +22,7 @@ Item {
     property string title: ""
     property var actions: []
     property int rows: 1           // 常规按钮组的行数（1 或 2）
+    property bool large: false     // 大图标按钮（图标在上、文字在下），用于「插入」等工具栏
     // 组右下角的分类切换（如 AICAM 工序分类列表）：cornerOptions 为候选名称，
     // cornerSelected 为当前序号；点击后调用 host.selectStrategyCategory(index)。
     property var cornerOptions: []
@@ -310,6 +312,7 @@ Item {
             Repeater {
                 model: group.actions
                 RibbonButton {
+                    large: group.large
                     text: modelData
                     icon: group.host ? group.host.iconForAction(modelData) : ""
                     onClicked: if (group.host) group.host.triggerAction(modelData)
@@ -319,7 +322,7 @@ Item {
 
         // 分类标题（下，紧贴组的下边框）
         Text {
-            text: group.title
+            text: Lang.t(group.title)
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 6
             anchors.horizontalCenter: parent.horizontalCenter
@@ -368,7 +371,7 @@ Item {
             }
 
             ToolTip.visible: cornerMouse.containsMouse
-            ToolTip.text: "切换工序分类"
+            ToolTip.text: Lang.t("切换工序分类")
             ToolTip.delay: 400
         }
     }
@@ -417,7 +420,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                         }
                         Text {
-                            text: modelData
+                            text: Lang.t(modelData)
                             color: (cornerOptionRow.current
                                     || cornerOptionMouse.containsMouse) ? "#d97706" : "#2a2a2a"
                             font.pixelSize: 12

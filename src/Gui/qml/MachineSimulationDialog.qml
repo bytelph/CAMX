@@ -3,12 +3,13 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 机床仿真对话框：选择/加载 .qmch 机床、选择 NC 程序或内置五轴刀路示例、
 // 设置刀具与工件偏置参数，然后启动机床运动仿真。
 Window {
     id: dlg
-    title: "机床仿真"
+    title: Lang.t("机床仿真")
     flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
     modality: Qt.WindowModal
     transientParent: ownerWindow
@@ -81,10 +82,10 @@ Window {
     function toolTypeFor(dText, rText) {
         var d = parseFloat(dText)
         var r = parseFloat(rText)
-        if (!isFinite(d) || !isFinite(r) || r < 0 || d <= 0) return "参数无效"
-        if (r <= 1e-9) return "平底刀"
-        if (r >= d * 0.5 - 1e-9) return "球头刀"
-        return "圆角刀"
+        if (!isFinite(d) || !isFinite(r) || r < 0 || d <= 0) return Lang.t("参数无效")
+        if (r <= 1e-9) return Lang.t("平底刀")
+        if (r >= d * 0.5 - 1e-9) return Lang.t("球头刀")
+        return Lang.t("圆角刀")
     }
 
     function toolTypeText() {
@@ -211,7 +212,7 @@ Window {
 
         // —— 机床选择 ——
         Text {
-            text: "机床"
+            text: Lang.t("机床")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -230,18 +231,18 @@ Window {
                 font.family: Theme.fontFamily
                 displayText: dlg.currentIndex >= 0 && dlg.currentIndex < dlg.machineList.length
                              ? dlg.fileBasename(dlg.machineList[dlg.currentIndex])
-                             : "未找到机床库文件（请浏览选择 .qmch）"
+                             : Lang.t("未找到机床库文件（请浏览选择 .qmch）")
                 onActivated: function(index) {
                     dlg.currentIndex = index
                     dlg.qmchUrl = ""
                 }
             }
             DialogButton {
-                text: "刷新"
+                text: Lang.t("刷新")
                 onClicked: dlg.refreshMachines()
             }
             DialogButton {
-                text: "浏览…"
+                text: Lang.t("浏览…")
                 onClicked: machineFileDialog.open()
             }
         }
@@ -255,7 +256,7 @@ Window {
                 text: dlg.machinePathText()
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "请选择机床 .qmch 文件"
+                placeholderText: Lang.t("请选择机床 .qmch 文件")
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -271,7 +272,7 @@ Window {
                 }
             }
             DialogButton {
-                text: "加载机床"
+                text: Lang.t("加载机床")
                 primary: true
                 onClicked: dlg.loadSelectedMachine()
             }
@@ -297,7 +298,7 @@ Window {
 
         // —— 输入源 ——
         Text {
-            text: "输入源"
+            text: Lang.t("输入源")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -307,7 +308,7 @@ Window {
             spacing: 16
             RadioButton {
                 id: ncModeRadio
-                text: "NC 程序"
+                text: Lang.t("NC 程序")
                 checked: dlg.sourceMode === 0
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -315,7 +316,7 @@ Window {
             }
             RadioButton {
                 id: demoModeRadio
-                text: "内置五轴刀路示例"
+                text: Lang.t("内置五轴刀路示例")
                 checked: dlg.sourceMode === 1
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -323,7 +324,7 @@ Window {
             }
             RadioButton {
                 id: demo3AxisRadio
-                text: "内置三轴综合刀路示例"
+                text: Lang.t("内置三轴综合刀路示例")
                 checked: dlg.sourceMode === 2
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -341,7 +342,7 @@ Window {
                 text: dlg.displayPath(dlg.ncUrl)
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "请选择 .nc / .tap 程序"
+                placeholderText: Lang.t("请选择 .nc / .tap 程序")
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -357,7 +358,7 @@ Window {
                 }
             }
             DialogButton {
-                text: "浏览…"
+                text: Lang.t("浏览…")
                 onClicked: ncFileDialog.open()
             }
         }
@@ -372,7 +373,7 @@ Window {
                 text: dlg.displayPath(dlg.blankUrl)
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "毛坯 STL（必选，按工件坐标显示并参与切削）"
+                placeholderText: Lang.t("毛坯 STL（必选，按工件坐标显示并参与切削）")
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -388,11 +389,11 @@ Window {
                 }
             }
             DialogButton {
-                text: "浏览…"
+                text: Lang.t("浏览…")
                 onClicked: blankFileDialog.open()
             }
             DialogButton {
-                text: "清除"
+                text: Lang.t("清除")
                 onClicked: dlg.blankUrl = ""
             }
         }
@@ -400,8 +401,8 @@ Window {
             Layout.fillWidth: true
             visible: dlg.sourceMode !== 0
             text: dlg.sourceMode === 2
-                  ? "复用既有三轴综合测试刀路（圆/方/三角/直线/下刀），刀尖按工件坐标系驱动机床。"
-                  : "使用内置五轴联动位姿流驱动机床运动，无需 NC 文件。"
+                  ? Lang.t("复用既有三轴综合测试刀路（圆/方/三角/直线/下刀），刀尖按工件坐标系驱动机床。")
+                  : Lang.t("使用内置五轴联动位姿流驱动机床运动，无需 NC 文件。")
             color: dlg.mutedColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
@@ -410,7 +411,7 @@ Window {
 
         // —— 刀具与偏置参数 ——
         Text {
-            text: "刀具与工件偏置"
+            text: Lang.t("刀具与工件偏置")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -420,25 +421,25 @@ Window {
             spacing: 12
             ParamField {
                 id: diameterField
-                label: "刀具直径 D (mm)"
+                label: Lang.t("刀具直径 D (mm)")
                 text: "12"
             }
             ParamField {
                 id: lengthField
-                label: "切削部分长度 L (mm)"
+                label: Lang.t("切削部分长度 L (mm)")
                 text: "50"
             }
             ParamField {
                 id: cornerField
-                label: "底部圆角 R (mm)"
+                label: Lang.t("底部圆角 R (mm)")
                 text: "0"
             }
         }
         Text {
             Layout.fillWidth: true
             visible: dlg.sourceMode === 0
-            text: "刀具类型：" + dlg.toolTypeText()
-                  + "（R=0 平底刀，R=D/2 球头刀，中间为圆角刀）"
+            text: Lang.t("刀具类型：") + dlg.toolTypeText()
+                  + Lang.t("（R=0 平底刀，R=D/2 球头刀，中间为圆角刀）")
             color: dlg.paramValid() ? dlg.mutedColor : dlg.errorColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
@@ -449,24 +450,24 @@ Window {
             spacing: 12
             ParamField {
                 id: offsetXField
-                label: "工件偏置 X (mm)"
+                label: Lang.t("工件偏置 X (mm)")
                 text: "0"
             }
             ParamField {
                 id: offsetYField
-                label: "工件偏置 Y (mm)"
+                label: Lang.t("工件偏置 Y (mm)")
                 text: "0"
             }
             ParamField {
                 id: offsetZField
-                label: "工件偏置 Z (mm)"
+                label: Lang.t("工件偏置 Z (mm)")
                 text: "0"
             }
         }
         Text {
             Layout.fillWidth: true
             visible: !dlg.paramValid()
-            text: "参数无效：需满足 D > 0、L > 0、0 ≤ R ≤ D/2，且 X/Y/Z 为有效数字"
+            text: Lang.t("参数无效：需满足 D > 0、L > 0、0 ≤ R ≤ D/2，且 X/Y/Z 为有效数字")
             color: dlg.errorColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
@@ -479,7 +480,7 @@ Window {
             spacing: 20
             CheckBox {
                 id: showEnclosureCheck
-                text: "显示外壳/门"
+                text: Lang.t("显示外壳/门")
                 checked: true
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -487,7 +488,7 @@ Window {
             }
             CheckBox {
                 id: showToolCheck
-                text: "显示刀具"
+                text: Lang.t("显示刀具")
                 checked: true
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -495,7 +496,7 @@ Window {
             }
             CheckBox {
                 id: showStockCheck
-                text: "显示毛坯"
+                text: Lang.t("显示毛坯")
                 checked: true
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -508,7 +509,7 @@ Window {
         Text {
             Layout.fillWidth: true
             visible: !dlg.machineLoaded()
-            text: "请先加载机床，再开始仿真。"
+            text: Lang.t("请先加载机床，再开始仿真。")
             color: dlg.mutedColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
@@ -519,11 +520,11 @@ Window {
             spacing: 8
             Item { Layout.fillWidth: true }
             DialogButton {
-                text: "关闭"
+                text: Lang.t("关闭")
                 onClicked: dlg.close()
             }
             DialogButton {
-                text: "开始仿真"
+                text: Lang.t("开始仿真")
                 primary: true
                 opacity: dlg.ready() ? 1.0 : 0.45
                 onClicked: dlg.startSimulation()
@@ -534,9 +535,9 @@ Window {
     FileDialog {
         id: machineFileDialog
         parentWindow: dlg
-        title: "选择机床文件"
+        title: Lang.t("选择机床文件")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["qmch 机床 (*.qmch)"]
+        nameFilters: [Lang.t("qmch 机床 (*.qmch)")]
         onAccepted: {
             dlg.qmchUrl = selectedFile
             dlg.refreshMachines()
@@ -546,11 +547,11 @@ Window {
     FileDialog {
         id: ncFileDialog
         parentWindow: dlg
-        title: "选择 NC 程序"
+        title: Lang.t("选择 NC 程序")
         fileMode: FileDialog.OpenFile
         nameFilters: [
-            "NC 程序 (*.nc *.NC *.tap *.txt)",
-            "所有文件 (*)"
+            Lang.t("NC 程序 (*.nc *.NC *.tap *.txt)"),
+            Lang.t("所有文件 (*)")
         ]
         onAccepted: dlg.ncUrl = selectedFile
     }
@@ -558,9 +559,9 @@ Window {
     FileDialog {
         id: blankFileDialog
         parentWindow: dlg
-        title: "选择毛坯 STL"
+        title: Lang.t("选择毛坯 STL")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["STL 模型 (*.stl *.STL)"]
+        nameFilters: [Lang.t("STL 模型 (*.stl *.STL)")]
         onAccepted: dlg.blankUrl = selectedFile
     }
 }

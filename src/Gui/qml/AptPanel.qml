@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // APT 刀路内容面板：悬浮在项目树右侧，显示 APT/CLS 原文；仿真时高亮并自动滚动到当前行。
 // 顶部提供播放/暂停/停止、倍速切换，并显示加工时长与当前进给速度。
@@ -44,7 +45,7 @@ Rectangle {
     // 进给（mm/min）→ 文本；0 = 快速
     function fmtSpeed(feed) {
         if (!feed || feed <= 0)
-            return "快速"
+            return Lang.t("快速")
         return Math.round(feed) + " mm/min"
     }
 
@@ -62,7 +63,7 @@ Rectangle {
             Text {
                 id: titleText
                 anchors.verticalCenter: parent.verticalCenter
-                text: "APT 刀路"
+                text: Lang.t("APT 刀路")
                 color: "#1a1a1a"
                 font.pixelSize: 12
                 font.bold: true
@@ -121,7 +122,7 @@ Rectangle {
                 border.width: 1
                 Text {
                     anchors.centerIn: parent
-                    text: parent.playing ? "暂停" : "播放"
+                    text: parent.playing ? Lang.t("暂停") : Lang.t("播放")
                     color: parent.playing ? "#ffffff" : "#3a3f45"
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -157,7 +158,7 @@ Rectangle {
                 border.width: 1
                 Text {
                     anchors.centerIn: parent
-                    text: "停止"
+                    text: Lang.t("停止")
                     color: "#b0453c"
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -218,7 +219,7 @@ Rectangle {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 readonly property var s: panel.cam ? panel.cam.aptSimulation : null
-                text: "加工时长 " + panel.fmtTime(s ? s.elapsed : 0) + " / " + panel.fmtTime(s ? s.totalTime : 0)
+                text: Lang.t("加工时长 ") + panel.fmtTime(s ? s.elapsed : 0) + " / " + panel.fmtTime(s ? s.totalTime : 0)
                 color: "#6b7280"
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
@@ -228,7 +229,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.right: parent.right
                 readonly property var s: panel.cam ? panel.cam.aptSimulation : null
-                text: "速度 " + panel.fmtSpeed(s ? s.currentFeed : 0)
+                text: Lang.t("速度 ") + panel.fmtSpeed(s ? s.currentFeed : 0)
                 color: "#6b7280"
                 font.pixelSize: 11
                 font.family: Theme.fontFamily

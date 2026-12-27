@@ -14,8 +14,8 @@ set(GUI_SOURCES
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）+ CAM Qt 桥（CamSession → QML）
 if(CAMX_WITH_OCCT)
-    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h CamController.h SimulationController.h MachineSimulationController.h)
-    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp CamController.cpp SimulationController.cpp MachineSimulationController.cpp)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h CamController.h SimulationController.h MachineSimulationController.h CamSimBridge.h)
+    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp CamController.cpp SimulationController.cpp MachineSimulationController.cpp CamSimBridge.cpp)
 endif()
 
 add_library(camx_gui STATIC ${GUI_SOURCES} ${GUI_HEADERS} qml.qrc)

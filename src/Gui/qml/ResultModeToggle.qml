@@ -1,5 +1,6 @@
 import QtQuick
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 仿真结果模式开关：
 //   开 = 只显示最终结果（运行中不刷新中间帧，结束时一次显示）
@@ -20,7 +21,7 @@ Item {
         spacing: 2
 
         Text {
-            text: "结果"
+            text: Lang.t("结果")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -66,7 +67,7 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.finalOnly ? "只显示最终结果" : "逐段动画"
+                text: root.finalOnly ? Lang.t("只显示最终结果") : Lang.t("逐段动画")
                 color: Theme.text
                 font.pixelSize: 11
                 font.family: Theme.fontFamily

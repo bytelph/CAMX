@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 刀具参数面板：点击装备树「刀具」子节点时显示在中间窗口
 // 布局：顶部「参数」表单（ID/名称/规格/描述）+ 左侧刀具示意图（尺寸标注）
@@ -130,7 +131,7 @@ Item {
                     anchors.leftMargin: 10
                     anchors.top: parent.top
                     anchors.topMargin: 7
-                    text: "参数"
+                    text: Lang.t("参数")
                     color: "#2b3038"
                     font.pixelSize: 12
                     font.bold: true
@@ -151,15 +152,15 @@ Item {
                         spacing: 6
 
                         FormRow { label: "ID:";   labelWidth: 46; text: root.p.id || "" }
-                        FormRow { label: "名称:"; labelWidth: 46; text: root.p.name || "" }
+                        FormRow { label: Lang.t("名称:"); labelWidth: 46; text: root.p.name || "" }
                     }
 
                     Column {
                         width: (parent.width - 14) / 2
                         spacing: 6
 
-                        FormRow { label: "规格:"; labelWidth: 46; text: root.p.spec || "" }
-                        FormRow { label: "描述:"; labelWidth: 46; text: root.p.desc || "" }
+                        FormRow { label: Lang.t("规格:"); labelWidth: 46; text: root.p.spec || "" }
+                        FormRow { label: Lang.t("描述:"); labelWidth: 46; text: root.p.desc || "" }
                     }
                 }
             }
@@ -458,7 +459,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "刀具总长"
+                            text: Lang.t("刀具总长")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -476,7 +477,7 @@ Item {
 
                             FormRow {
                                 id: ltField
-                                label: "总长(LT):"
+                                label: Lang.t("总长(LT):")
                                 labelWidth: 78
                                 onEditingFinished: root.commitNumber("LT", ltField.text)
                             }
@@ -497,7 +498,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "刃部参数"
+                            text: Lang.t("刃部参数")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -515,30 +516,30 @@ Item {
 
                             FormRow {
                                 id: dField
-                                label: "直径(D):"
+                                label: Lang.t("直径(D):")
                                 labelWidth: 78
                                 onEditingFinished: root.commitNumber("D", dField.text)
                             }
                             FormRow {
                                 id: rField
-                                label: "圆角半径(R):"
+                                label: Lang.t("圆角半径(R):")
                                 labelWidth: 78
                                 visible: root.toolKind === "bull"   // 仅牛鼻刀可编辑；平底/球头的 R 固定为 0 / D/2
                                 onEditingFinished: root.commitR(rField.text)
                             }
                             FormRow {
                                 id: lcField
-                                label: "刃部长度(LC):"
+                                label: Lang.t("刃部长度(LC):")
                                 labelWidth: 78
                                 onEditingFinished: root.commitNumber("LC", lcField.text)
                             }
                             FormRow {
                                 id: bField
-                                label: "锥度(B):"
+                                label: Lang.t("锥度(B):")
                                 labelWidth: 78
                                 onEditingFinished: root.commitB(bField.text)
                             }
-                            FormRow { label: "刀刃数:";     labelWidth: 78; text: String(root.p.flutes === undefined ? "" : root.p.flutes) }
+                            FormRow { label: Lang.t("刀刃数:");     labelWidth: 78; text: String(root.p.flutes === undefined ? "" : root.p.flutes) }
                         }
                     }
 
@@ -556,7 +557,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "非刃部参数"
+                            text: Lang.t("非刃部参数")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -571,7 +572,7 @@ Item {
                             spacing: 12
 
                             Repeater {
-                                model: ["笔直", "台阶", "坐标化"]
+                                model: [Lang.t("笔直"), Lang.t("台阶"), Lang.t("坐标化")]
 
                                 Item {
                                     id: radioItem
@@ -630,7 +631,7 @@ Item {
 
                             FormRow {
                                 id: dbField
-                                label: "刀杆直径(DB):"
+                                label: Lang.t("刀杆直径(DB):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("DB", dbField.text)
                             }
@@ -649,25 +650,25 @@ Item {
 
                             FormRow {
                                 id: d1Field
-                                label: "直径1(D1):"
+                                label: Lang.t("直径1(D1):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("D1", d1Field.text)
                             }
                             FormRow {
                                 id: l1Field
-                                label: "长度1(L1):"
+                                label: Lang.t("长度1(L1):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("L1", l1Field.text)
                             }
                             FormRow {
                                 id: d2Field
-                                label: "直径2(D2):"
+                                label: Lang.t("直径2(D2):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("D2", d2Field.text)
                             }
                             FormRow {
                                 id: l2Field
-                                label: "长度2(L2):"
+                                label: Lang.t("长度2(L2):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("L2", l2Field.text)
                             }
@@ -690,7 +691,7 @@ Item {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: "坐标化（暂未开发）"
+                                text: Lang.t("坐标化（暂未开发）")
                                 color: "#9aa0a8"
                                 font.pixelSize: 12
                                 font.family: Theme.fontFamily
@@ -712,7 +713,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "转速/进给"
+                            text: Lang.t("转速/进给")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -728,8 +729,8 @@ Item {
                             anchors.topMargin: 26
                             spacing: 6
 
-                            FormRow { label: "进给率:";   labelWidth: 78; text: String(root.p.feed === undefined ? "" : root.p.feed) }
-                            FormRow { label: "主轴转速:"; labelWidth: 78; text: String(root.p.speed === undefined ? "" : root.p.speed) }
+                            FormRow { label: Lang.t("进给率:");   labelWidth: 78; text: String(root.p.feed === undefined ? "" : root.p.feed) }
+                            FormRow { label: Lang.t("主轴转速:"); labelWidth: 78; text: String(root.p.speed === undefined ? "" : root.p.speed) }
                         }
                     }
                 }

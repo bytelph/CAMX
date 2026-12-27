@@ -1,6 +1,8 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/Theme.qml</file>
+        <file>qml/Lang.qml</file>
+        <file>qml/LangData.js</file>
         <file>qml/Main.qml</file>
         <file>qml/CamxWindow.qml</file>
         <file>qml/WindowManager.qml</file>
@@ -39,6 +41,8 @@
         <file>qml/StatusBar.qml</file>
         <file>qml/ToolLibraryDialog.qml</file>
         <file>qml/CreateGeometryDialog.qml</file>
+        <file>qml/StockSetupDialog.qml</file>
+        <file>qml/McsDialog.qml</file>
         <file>qml/NcSimulationDialog.qml</file>
         <file>qml/MachineSimulationDialog.qml</file>
         <file>qml/MachineModeSelector.qml</file>

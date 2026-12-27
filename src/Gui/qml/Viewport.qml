@@ -1,5 +1,6 @@
 import QtQuick
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 中央 3D 视口：OCCT 可用时加载原生 AIS 视口，否则退回 Canvas 占位
 Rectangle {
@@ -42,6 +43,9 @@ Rectangle {
     // 已导入模型列表（[{id, name, visible, selected}, …]），由底层 GraphicsViewport 写回，
     // 供左侧「模型」树显示。
     property var models: []
+
+    // 已创建毛坯列表（[{id, name}, …]），由底层 GraphicsViewport 写回，供左侧「操作 → 几何体 → 毛坯」树显示。
+    property var stocks: []
 
     // 当前选中模型 id（0 = 无），供「模型」树高亮选中行。
     property int selectedModelId: 0
@@ -95,6 +99,12 @@ Rectangle {
     function selectModel(id) {
         if (loader.item && loader.item.selectModel)
             loader.item.selectModel(id)
+    }
+
+    // 把「高亮某个已创建毛坯」请求转发给底层 OCCT 视口
+    function selectStock(id) {
+        if (loader.item && loader.item.selectStock)
+            loader.item.selectStock(id)
     }
 
     // 把 CAM 刀路（折线列表）转发给底层 OCCT 视口显示；空列表即清除
@@ -201,6 +211,9 @@ Rectangle {
         function onModelsChanged() {
             viewport.models = loader.item ? loader.item.models : []
         }
+        function onStocksChanged() {
+            viewport.stocks = loader.item ? loader.item.stocks : []
+        }
         function onSelectedModelIdChanged() {
             viewport.selectedModelId = loader.item ? loader.item.selectedModelId : 0
         }
@@ -255,7 +268,7 @@ Rectangle {
                 // 底部提示
                 ctx.fillStyle = "#8a8a8a"
                 ctx.font = "11px 'Microsoft YaHei', sans-serif"
-                ctx.fillText("视口占位 — 后续接入 OCCT AIS 渲染", 12, h - 12)
+                ctx.fillText(Lang.t("视口占位 — 后续接入 OCCT AIS 渲染"), 12, h - 12)
             }
         }
     }

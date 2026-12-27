@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 机床选择（机床仿真模式工具栏）：列出 library/machine 下的 .qmch，
 // 默认哈默五轴 Hermle42；选择后立即加载到机床仿真控制器。
@@ -46,7 +47,7 @@ Item {
         spacing: 4
 
         Text {
-            text: "机床"
+            text: Lang.t("机床")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -63,7 +64,7 @@ Item {
             textRole: "name"
             displayText: currentIndex >= 0 && currentIndex < listModel.count
                          ? listModel.get(currentIndex).name
-                         : "未找到机床库"
+                         : Lang.t("未找到机床库")
             onActivated: function(index) {
                 if (index >= 0 && index < listModel.count && root.target
                         && root.target.selectMachine)
@@ -71,7 +72,7 @@ Item {
             }
 
             ToolTip.visible: hover.hovered
-            ToolTip.text: "切换机床仿真使用的机床（默认 Mill_5Axis_AC_Hermle42）"
+            ToolTip.text: Lang.t("切换机床仿真使用的机床（默认 Mill_5Axis_AC_Hermle42）")
             ToolTip.delay: 400
             HoverHandler { id: hover }
         }

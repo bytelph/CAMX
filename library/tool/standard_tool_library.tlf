@@ -1,0 +1,2628 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<QIANJI_TOOLLIB VERSION="1.0">
+    <TOOL_SECTION>
+        <TOOL ID="BALL001" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>4</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL002" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>4</D>
+                    <LC>6</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL003" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>4</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL004" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>4</D>
+                    <LC>6</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL005" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL006" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL007" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL008" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL009" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL010" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL011" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL012" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL013" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>5</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2.5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL014" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>25</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL015" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>10</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL016" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>25</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL017" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>10</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL018" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL019" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>10</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL020" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL021" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>10</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL022" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL023" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL024" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL025" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>8</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL026" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>35</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL027" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>10</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>125</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL028" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>35</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>120</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL029" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>10</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>5</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>120</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL030" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>12</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>5</R>
+                    <B>5</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>20</DB>
+                    <LT>150</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL031" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>12</D>
+                    <LC>35</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>6</R>
+                    <B>3</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>150</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL032" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>12</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>6</R>
+                    <B>4</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>20</DB>
+                    <LT>150</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL033" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>6</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL034" NAME="" TYPE="BALLEND_MILL" UNIT="MM" SPECIFICATION="D6*R3*0°*15*40*D8*75L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>6</DB>
+                    <LT>75</LT>
+                    <L1>40</L1>
+                    <L2>42</L2>
+                    <D1>8</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL035" NAME="" TYPE="BALLEND_MILL" UNIT="MM" SPECIFICATION="D6*R3*0°*15*40*D10*75L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>6</DB>
+                    <LT>75</LT>
+                    <L1>40</L1>
+                    <L2>44</L2>
+                    <D1>10</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL036" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL037" NAME="" TYPE="BALLEND_MILL" UNIT="MM" SPECIFICATION="D8*R4*0°*20*50*D10*90L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>4</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                    <L1>50</L1>
+                    <L2>52</L2>
+                    <D1>10</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL038" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>25</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>5</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL039" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>12</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>6</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BALL040" NAME="" TYPE="BALLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>16</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>8</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL001" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>6</DB>
+                    <LT>75</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL002" NAME="" TYPE="BULLEND_MILL" UNIT="MM" SPECIFICATION="D6*R1*0°*15*30*D8*75L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>6</DB>
+                    <LT>75</LT>
+                    <L1>30</L1>
+                    <L2>32</L2>
+                    <D1>8</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL003" NAME="" TYPE="BULLEND_MILL" UNIT="MM" SPECIFICATION="D6*R1*0°*15*40*D10*75L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>15</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>6</DB>
+                    <LT>75</LT>
+                    <L1>40</L1>
+                    <L2>42</L2>
+                    <D1>10</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL004" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL005" NAME="" TYPE="BULLEND_MILL" UNIT="MM" SPECIFICATION="D8*R1*0°*20*40*D10*90L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                    <L1>40</L1>
+                    <L2>44</L2>
+                    <D1>10</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL006" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL007" NAME="" TYPE="BULLEND_MILL" UNIT="MM" SPECIFICATION="D8*R2*0°*20*40*D10*90L*4F">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                    <L1>40</L1>
+                    <L2>44</L2>
+                    <D1>10</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL008" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>25</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL009" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>25</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL010" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>12</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL011" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>12</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL012" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>16</D>
+                    <LC>40</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>1</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL013" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>16</D>
+                    <LC>40</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>2</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="BULL014" NAME="" TYPE="BULLEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>16</D>
+                    <LC>40</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>3</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="FLAT001" NAME="" TYPE="FLATEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>8</D>
+                    <LC>20</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>0</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>8</DB>
+                    <LT>90</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="FLAT002" NAME="" TYPE="FLATEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>10</D>
+                    <LC>25</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>0</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>10</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="FLAT003" NAME="" TYPE="FLATEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>12</D>
+                    <LC>30</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>0</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>12</DB>
+                    <LT>100</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="FLAT004" NAME="" TYPE="FLATEND_MILL" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>16</D>
+                    <LC>40</LC>
+                    <N>4</N>
+                    <NA>0</NA>
+                    <ND>0</ND>
+                    <NL>0</NL>
+                    <R>0</R>
+                    <B>0</B>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>16</DB>
+                    <LT>120</LT>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+        </TOOL>
+        <TOOL ID="STAR-PROB001" NAME="" TYPE="Star PROBE" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>2</D>
+                    <LC>1.7141428428542849</LC>
+                    <N>4</N>
+                    <CALIBRATED_DIAMETER>2</CALIBRATED_DIAMETER>
+                    <CALIBRATED_LENGTH>45</CALIBRATED_LENGTH>
+                    <TIP2_DIAMETER>2</TIP2_DIAMETER>
+                    <TIP3_DIAMETER>2</TIP3_DIAMETER>
+                    <TIP4_DIAMETER>2</TIP4_DIAMETER>
+                    <TIP5_DIAMETER>2</TIP5_DIAMETER>
+                    <TIP2_X_OFFSET>17.5</TIP2_X_OFFSET>
+                    <TIP2_Y_OFFSET>0</TIP2_Y_OFFSET>
+                    <TIP2_Z_OFFSET>21.800000000000001</TIP2_Z_OFFSET>
+                    <TIP3_X_OFFSET>0</TIP3_X_OFFSET>
+                    <TIP3_Y_OFFSET>17.5</TIP3_Y_OFFSET>
+                    <TIP3_Z_OFFSET>21.800000000000001</TIP3_Z_OFFSET>
+                    <TIP4_X_OFFSET>-17.5</TIP4_X_OFFSET>
+                    <TIP4_Y_OFFSET>0</TIP4_Y_OFFSET>
+                    <TIP4_Z_OFFSET>21.800000000000001</TIP4_Z_OFFSET>
+                    <TIP5_X_OFFSET>0</TIP5_X_OFFSET>
+                    <TIP5_Y_OFFSET>-17.5</TIP5_Y_OFFSET>
+                    <TIP5_Z_OFFSET>21.800000000000001</TIP5_Z_OFFSET>
+                    <TIP2_DISABLED>0</TIP2_DISABLED>
+                    <TIP3_DISABLED>0</TIP3_DISABLED>
+                    <TIP4_DISABLED>0</TIP4_DISABLED>
+                    <TIP5_DISABLED>0</TIP5_DISABLED>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>1.3999999999999999</DB>
+                    <LT>45</LT>
+                    <L1>10</L1>
+                    <L2>12</L2>
+                    <D1>2</D1>
+                    <L3>15</L3>
+                    <L4>4.5</L4>
+                    <L5>6.5999999999999996</L5>
+                    <D3>7</D3>
+                    <D4>3</D4>
+                    <D5>2</D5>
+                    <L6>10</L6>
+                    <L7>12</L7>
+                    <L8>18.5</L8>
+                    <D6>2</D6>
+                    <D7>1.3999999999999999</D7>
+                    <D8>2</D8>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>true</LHEAD>
+            <CALIBRATED>0</CALIBRATED>
+        </TOOL>
+        <TOOL ID="PROB001" NAME="" TYPE="BALL PROBE" UNIT="MM">
+            <TECH_PARAM>
+                <FEEDRATE>0</FEEDRATE>
+                <SPINDLE>0</SPINDLE>
+            </TECH_PARAM>
+            <PROFILE_PARAM>
+                <CUT TYPE="PARAMETRIC">
+                    <D>6</D>
+                    <LC>4.9843134832984433</LC>
+                    <N>4</N>
+                    <CALIBRATED_DIAMETER>6</CALIBRATED_DIAMETER>
+                    <CALIBRATED_LENGTH>75</CALIBRATED_LENGTH>
+                </CUT>
+                <NONCUT TYPE="PARAMETRIC">
+                    <DB>4.5</DB>
+                    <LT>75</LT>
+                    <L1>60</L1>
+                    <L2>68</L2>
+                    <D1>7.5</D1>
+                </NONCUT>
+            </PROFILE_PARAM>
+            <LHEAD>false</LHEAD>
+            <CALIBRATED>0</CALIBRATED>
+        </TOOL>
+    </TOOL_SECTION>
+    <HOLDER_SECTION>
+        <HOLDER ID="84304204" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="7.5" Z="0"/>
+                <PT X="11" Z="44.471699999999998"/>
+                <PT X="11" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304206" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="13.5" Z="33.118600000000001"/>
+                <PT X="13.5" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304208" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="13.5" Z="33.118600000000001"/>
+                <PT X="13.5" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304210" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16" Z="50.824800000000003"/>
+                <PT X="16" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304212" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16" Z="50.824800000000003"/>
+                <PT X="16" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304216" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="17" Z="44.471699999999998"/>
+                <PT X="17" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304220" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="16.5" Z="0"/>
+                <PT X="21" Z="57.177900000000001"/>
+                <PT X="21" Z="94"/>
+                <PT X="31.5" Z="94"/>
+                <PT X="31.5" Z="102"/>
+                <PT X="27" Z="103.45999999999999"/>
+                <PT X="27" Z="106.54000000000001"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="31.5" Z="120"/>
+                <PT X="24" Z="120"/>
+                <PT X="22" Z="152"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304304" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="5" Z="0"/>
+                <PT X="10" Z="95.405699999999996"/>
+                <PT X="10" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304306" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="6" Z="0"/>
+                <PT X="12" Z="114.4868"/>
+                <PT X="12" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304308" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="8" Z="0"/>
+                <PT X="13" Z="95.405699999999996"/>
+                <PT X="13" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304310" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="8" Z="0"/>
+                <PT X="14" Z="114.4868"/>
+                <PT X="14" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304312" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="9" Z="0"/>
+                <PT X="15" Z="114.4868"/>
+                <PT X="15" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304316" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="11" Z="0"/>
+                <PT X="17" Z="114.4868"/>
+                <PT X="17" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84304320" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13" Z="0"/>
+                <PT X="19" Z="114.4868"/>
+                <PT X="19" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.46000000000001"/>
+                <PT X="27" Z="146.53999999999999"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84717108" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="13" Z="31.765499999999999"/>
+                <PT X="13" Z="63"/>
+                <PT X="50" Z="63"/>
+                <PT X="50" Z="67"/>
+                <PT X="46" Z="68.459999999999994"/>
+                <PT X="46" Z="71.540000000000006"/>
+                <PT X="50" Z="73"/>
+                <PT X="50" Z="85"/>
+                <PT X="37.5" Z="85"/>
+                <PT X="34" Z="135"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84717110" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="15" Z="38.118600000000001"/>
+                <PT X="15" Z="68"/>
+                <PT X="50" Z="68"/>
+                <PT X="50" Z="72"/>
+                <PT X="46" Z="73.459999999999994"/>
+                <PT X="46" Z="76.540000000000006"/>
+                <PT X="50" Z="78"/>
+                <PT X="50" Z="90"/>
+                <PT X="37.5" Z="90"/>
+                <PT X="34" Z="140"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84717112" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="15" Z="38.118600000000001"/>
+                <PT X="15" Z="73"/>
+                <PT X="50" Z="73"/>
+                <PT X="50" Z="77"/>
+                <PT X="46" Z="78.459999999999994"/>
+                <PT X="46" Z="81.540000000000006"/>
+                <PT X="50" Z="83"/>
+                <PT X="50" Z="95"/>
+                <PT X="37.5" Z="95"/>
+                <PT X="34" Z="145"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84717116" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="17" Z="44.471699999999998"/>
+                <PT X="17" Z="78"/>
+                <PT X="50" Z="78"/>
+                <PT X="50" Z="82"/>
+                <PT X="46" Z="83.459999999999994"/>
+                <PT X="46" Z="86.540000000000006"/>
+                <PT X="50" Z="88"/>
+                <PT X="50" Z="100"/>
+                <PT X="37.5" Z="100"/>
+                <PT X="34" Z="150"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84717120" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="16.5" Z="0"/>
+                <PT X="16.5" Z="83"/>
+                <PT X="50" Z="83"/>
+                <PT X="50" Z="87"/>
+                <PT X="46" Z="88.459999999999994"/>
+                <PT X="46" Z="91.540000000000006"/>
+                <PT X="50" Z="93"/>
+                <PT X="50" Z="105"/>
+                <PT X="37.5" Z="105"/>
+                <PT X="34" Z="155"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84717125" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="22" Z="0"/>
+                <PT X="26.5" Z="57.177900000000001"/>
+                <PT X="26.5" Z="93"/>
+                <PT X="50" Z="93"/>
+                <PT X="50" Z="97"/>
+                <PT X="46" Z="98.459999999999994"/>
+                <PT X="46" Z="101.54000000000001"/>
+                <PT X="50" Z="103"/>
+                <PT X="50" Z="115"/>
+                <PT X="37.5" Z="115"/>
+                <PT X="34" Z="165"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84720108" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="13.5" Z="38.118600000000001"/>
+                <PT X="13.5" Z="108"/>
+                <PT X="50" Z="108"/>
+                <PT X="50" Z="112"/>
+                <PT X="46" Z="113.45999999999999"/>
+                <PT X="46" Z="116.54000000000001"/>
+                <PT X="50" Z="118"/>
+                <PT X="50" Z="130"/>
+                <PT X="37.5" Z="130"/>
+                <PT X="34" Z="180"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84723125" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="28" Z="0"/>
+                <PT X="33.25" Z="66.707599999999999"/>
+                <PT X="33.25" Z="138"/>
+                <PT X="50" Z="138"/>
+                <PT X="50" Z="142"/>
+                <PT X="46" Z="143.55000000000001"/>
+                <PT X="46" Z="146.53999999999999"/>
+                <PT X="50" Z="148"/>
+                <PT X="50" Z="160"/>
+                <PT X="37.5" Z="160"/>
+                <PT X="34" Z="210"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84720110" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16" Z="50.824800000000003"/>
+                <PT X="16" Z="108"/>
+                <PT X="50" Z="108"/>
+                <PT X="50" Z="112"/>
+                <PT X="46" Z="113.45999999999999"/>
+                <PT X="46" Z="116.54000000000001"/>
+                <PT X="50" Z="118"/>
+                <PT X="50" Z="130"/>
+                <PT X="37.5" Z="130"/>
+                <PT X="34" Z="180"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84720112" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16" Z="50.824800000000003"/>
+                <PT X="16" Z="108"/>
+                <PT X="50" Z="108"/>
+                <PT X="50" Z="112"/>
+                <PT X="46" Z="113.45999999999999"/>
+                <PT X="46" Z="116.54000000000001"/>
+                <PT X="50" Z="118"/>
+                <PT X="50" Z="130"/>
+                <PT X="37.5" Z="130"/>
+                <PT X="34" Z="180"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84720116" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="17" Z="44.471699999999998"/>
+                <PT X="17" Z="108"/>
+                <PT X="50" Z="108"/>
+                <PT X="50" Z="112"/>
+                <PT X="46" Z="113.45999999999999"/>
+                <PT X="46" Z="116.54000000000001"/>
+                <PT X="50" Z="118"/>
+                <PT X="50" Z="130"/>
+                <PT X="37.5" Z="130"/>
+                <PT X="34" Z="180"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84720120" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="16.5" Z="0"/>
+                <PT X="20.5" Z="50.824800000000003"/>
+                <PT X="20.5" Z="108"/>
+                <PT X="50" Z="108"/>
+                <PT X="50" Z="112"/>
+                <PT X="46" Z="113.45999999999999"/>
+                <PT X="46" Z="116.54000000000001"/>
+                <PT X="50" Z="118"/>
+                <PT X="50" Z="130"/>
+                <PT X="37.5" Z="130"/>
+                <PT X="34" Z="180"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.140.06" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="13.5" Z="38.118600000000001"/>
+                <PT X="13.5" Z="54"/>
+                <PT X="31.5" Z="54"/>
+                <PT X="31.5" Z="62"/>
+                <PT X="27" Z="63.460000000000001"/>
+                <PT X="27" Z="66.540000000000006"/>
+                <PT X="31.5" Z="68"/>
+                <PT X="31.5" Z="80"/>
+                <PT X="24" Z="80"/>
+                <PT X="22" Z="112"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.140.08" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="13.5" Z="38.118600000000001"/>
+                <PT X="13.5" Z="54"/>
+                <PT X="31.5" Z="54"/>
+                <PT X="31.5" Z="62"/>
+                <PT X="27" Z="63.460000000000001"/>
+                <PT X="27" Z="66.540000000000006"/>
+                <PT X="31.5" Z="68"/>
+                <PT X="31.5" Z="80"/>
+                <PT X="24" Z="80"/>
+                <PT X="22" Z="112"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.140.10" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16" Z="50.824800000000003"/>
+                <PT X="16" Z="59"/>
+                <PT X="31.5" Z="59"/>
+                <PT X="31.5" Z="67"/>
+                <PT X="27" Z="68.459999999999994"/>
+                <PT X="27" Z="71.540000000000006"/>
+                <PT X="31.5" Z="73"/>
+                <PT X="31.5" Z="85"/>
+                <PT X="24" Z="85"/>
+                <PT X="22" Z="117"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.140.12" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16" Z="50.824800000000003"/>
+                <PT X="16" Z="64"/>
+                <PT X="31.5" Z="64"/>
+                <PT X="31.5" Z="72"/>
+                <PT X="27" Z="73.459999999999994"/>
+                <PT X="27" Z="76.540000000000006"/>
+                <PT X="31.5" Z="78"/>
+                <PT X="31.5" Z="90"/>
+                <PT X="24" Z="90"/>
+                <PT X="22" Z="122"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.140.16" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="17" Z="44.471699999999998"/>
+                <PT X="17" Z="69"/>
+                <PT X="31.5" Z="69"/>
+                <PT X="31.5" Z="77"/>
+                <PT X="27" Z="78.459999999999994"/>
+                <PT X="27" Z="81.540000000000006"/>
+                <PT X="31.5" Z="83"/>
+                <PT X="31.5" Z="95"/>
+                <PT X="24" Z="95"/>
+                <PT X="22" Z="127"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.182.10.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="8" Z="0"/>
+                <PT X="10.6204" Z="50"/>
+                <PT X="20.6204" Z="60"/>
+                <PT X="24.4985" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.55000000000001"/>
+                <PT X="27" Z="146.55000000000001"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.182.12.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="9" Z="0"/>
+                <PT X="11.6204" Z="50"/>
+                <PT X="21.6204" Z="60"/>
+                <PT X="25.4985" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.55000000000001"/>
+                <PT X="27" Z="146.55000000000001"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.182.16.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="14.6204" Z="50"/>
+                <PT X="24.6204" Z="60"/>
+                <PT X="28.4985" Z="134"/>
+                <PT X="31.5" Z="134"/>
+                <PT X="31.5" Z="142"/>
+                <PT X="27" Z="143.55000000000001"/>
+                <PT X="27" Z="146.55000000000001"/>
+                <PT X="31.5" Z="148"/>
+                <PT X="31.5" Z="160"/>
+                <PT X="24" Z="160"/>
+                <PT X="22" Z="192"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.140.08.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="14.1203" Z="46"/>
+                <PT X="30" Z="56"/>
+                <PT X="50" Z="56"/>
+                <PT X="50" Z="67"/>
+                <PT X="46" Z="68.549999999999997"/>
+                <PT X="46" Z="71.549999999999997"/>
+                <PT X="50" Z="73"/>
+                <PT X="50" Z="85"/>
+                <PT X="37.5" Z="85"/>
+                <PT X="34" Z="135"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.140.10.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="17.592500000000001" Z="52"/>
+                <PT X="26.5" Z="61"/>
+                <PT X="50" Z="61"/>
+                <PT X="50" Z="72"/>
+                <PT X="46" Z="73.549999999999997"/>
+                <PT X="46" Z="76.549999999999997"/>
+                <PT X="50" Z="78"/>
+                <PT X="50" Z="90"/>
+                <PT X="37.5" Z="90"/>
+                <PT X="34" Z="140"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.140.12.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="17.986000000000001" Z="57"/>
+                <PT X="36.5" Z="66"/>
+                <PT X="50" Z="66"/>
+                <PT X="50" Z="77"/>
+                <PT X="46" Z="78.549999999999997"/>
+                <PT X="46" Z="81.549999999999997"/>
+                <PT X="50" Z="83"/>
+                <PT X="50" Z="95"/>
+                <PT X="37.5" Z="95"/>
+                <PT X="34" Z="145"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.140.16.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="16.5" Z="0"/>
+                <PT X="21.222100000000001" Z="60"/>
+                <PT X="39" Z="71"/>
+                <PT X="50" Z="71"/>
+                <PT X="50" Z="82"/>
+                <PT X="46" Z="83.549999999999997"/>
+                <PT X="46" Z="86.549999999999997"/>
+                <PT X="50" Z="88"/>
+                <PT X="50" Z="100"/>
+                <PT X="37.5" Z="100"/>
+                <PT X="34" Z="150"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.140.20.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="22" Z="0"/>
+                <PT X="26.8795" Z="62"/>
+                <PT X="42.5" Z="76"/>
+                <PT X="50" Z="76"/>
+                <PT X="50" Z="87"/>
+                <PT X="46" Z="88.549999999999997"/>
+                <PT X="46" Z="91.549999999999997"/>
+                <PT X="50" Z="93"/>
+                <PT X="50" Z="105"/>
+                <PT X="37.5" Z="105"/>
+                <PT X="34" Z="155"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.142.08.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="10.5" Z="0"/>
+                <PT X="17.976700000000001" Z="95"/>
+                <PT X="30" Z="131"/>
+                <PT X="50" Z="131"/>
+                <PT X="50" Z="142"/>
+                <PT X="46" Z="143.55000000000001"/>
+                <PT X="46" Z="146.55000000000001"/>
+                <PT X="50" Z="148"/>
+                <PT X="50" Z="160"/>
+                <PT X="37.5" Z="160"/>
+                <PT X="34" Z="210"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.142.10.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="21.370200000000001" Z="100"/>
+                <PT X="26.5" Z="131"/>
+                <PT X="50" Z="131"/>
+                <PT X="50" Z="142"/>
+                <PT X="46" Z="143.55000000000001"/>
+                <PT X="46" Z="146.55000000000001"/>
+                <PT X="50" Z="148"/>
+                <PT X="50" Z="160"/>
+                <PT X="37.5" Z="160"/>
+                <PT X="34" Z="210"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.142.12.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.5" Z="0"/>
+                <PT X="21.7637" Z="105"/>
+                <PT X="36.5" Z="131"/>
+                <PT X="50" Z="131"/>
+                <PT X="50" Z="142"/>
+                <PT X="46" Z="143.55000000000001"/>
+                <PT X="46" Z="146.55000000000001"/>
+                <PT X="50" Z="148"/>
+                <PT X="50" Z="160"/>
+                <PT X="37.5" Z="160"/>
+                <PT X="34" Z="210"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.142.16.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="16.5" Z="0"/>
+                <PT X="25.1572" Z="110"/>
+                <PT X="39" Z="131"/>
+                <PT X="50" Z="131"/>
+                <PT X="50" Z="142"/>
+                <PT X="46" Z="143.55000000000001"/>
+                <PT X="46" Z="146.55000000000001"/>
+                <PT X="50" Z="148"/>
+                <PT X="50" Z="160"/>
+                <PT X="37.5" Z="160"/>
+                <PT X="34" Z="210"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A10.142.20.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="22" Z="0"/>
+                <PT X="31.050699999999999" Z="115"/>
+                <PT X="42.5" Z="131"/>
+                <PT X="50" Z="131"/>
+                <PT X="50" Z="142"/>
+                <PT X="46" Z="143.55000000000001"/>
+                <PT X="46" Z="146.55000000000001"/>
+                <PT X="50" Z="148"/>
+                <PT X="50" Z="160"/>
+                <PT X="37.5" Z="160"/>
+                <PT X="34" Z="210"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.145.08.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="11" Z="0"/>
+                <PT X="13.9907" Z="38"/>
+                <PT X="13.9907" Z="44"/>
+                <PT X="31.5" Z="44"/>
+                <PT X="31.5" Z="52"/>
+                <PT X="27" Z="53.549999999999997"/>
+                <PT X="27" Z="56.549999999999997"/>
+                <PT X="31.5" Z="58"/>
+                <PT X="31.5" Z="70"/>
+                <PT X="24" Z="70"/>
+                <PT X="22" Z="102"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.145.10.3" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13.25" Z="0"/>
+                <PT X="14.6342" Z="43"/>
+                <PT X="14.6342" Z="44"/>
+                <PT X="31.5" Z="44"/>
+                <PT X="31.5" Z="57"/>
+                <PT X="27" Z="58.549999999999997"/>
+                <PT X="27" Z="61.549999999999997"/>
+                <PT X="31.5" Z="63"/>
+                <PT X="31.5" Z="75"/>
+                <PT X="24" Z="75"/>
+                <PT X="22" Z="107"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84722616" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="20" Z="0"/>
+                <PT X="20" Z="74"/>
+                <PT X="31.5" Z="74"/>
+                <PT X="31.5" Z="78"/>
+                <PT X="27" Z="79.549999999999997"/>
+                <PT X="27" Z="82.549999999999997"/>
+                <PT X="31.5" Z="84"/>
+                <PT X="31.5" Z="100"/>
+                <PT X="24" Z="100"/>
+                <PT X="22" Z="132"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84719810" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="12" Z="104"/>
+                <PT X="31.5" Z="104"/>
+                <PT X="31.5" Z="108"/>
+                <PT X="27" Z="109.55"/>
+                <PT X="27" Z="112.55"/>
+                <PT X="31.5" Z="114"/>
+                <PT X="31.5" Z="130"/>
+                <PT X="24" Z="130"/>
+                <PT X="22" Z="162"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84722610" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="15" Z="0"/>
+                <PT X="15" Z="74"/>
+                <PT X="31.5" Z="74"/>
+                <PT X="31.5" Z="78"/>
+                <PT X="27" Z="79.549999999999997"/>
+                <PT X="27" Z="82.549999999999997"/>
+                <PT X="31.5" Z="84"/>
+                <PT X="31.5" Z="100"/>
+                <PT X="24" Z="100"/>
+                <PT X="22" Z="132"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84722615" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="20" Z="0"/>
+                <PT X="20" Z="34"/>
+                <PT X="31.5" Z="34"/>
+                <PT X="31.5" Z="41"/>
+                <PT X="27" Z="42.549999999999997"/>
+                <PT X="27" Z="45.549999999999997"/>
+                <PT X="31.5" Z="47"/>
+                <PT X="31.5" Z="60"/>
+                <PT X="24" Z="60"/>
+                <PT X="22" Z="92"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84724626" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="25" Z="0"/>
+                <PT X="25" Z="59"/>
+                <PT X="31.5" Z="59"/>
+                <PT X="31.5" Z="64"/>
+                <PT X="27" Z="65.549999999999997"/>
+                <PT X="27" Z="68.549999999999997"/>
+                <PT X="31.5" Z="70"/>
+                <PT X="31.5" Z="85"/>
+                <PT X="24" Z="85"/>
+                <PT X="22" Z="117"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84722110" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="15" Z="0"/>
+                <PT X="15" Z="71"/>
+                <PT X="50" Z="71"/>
+                <PT X="50" Z="74"/>
+                <PT X="46" Z="75.549999999999997"/>
+                <PT X="46" Z="78.549999999999997"/>
+                <PT X="50" Z="80"/>
+                <PT X="50" Z="100"/>
+                <PT X="37.5" Z="100"/>
+                <PT X="34" Z="150"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="84722116" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A100</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="20" Z="0"/>
+                <PT X="20" Z="71"/>
+                <PT X="50" Z="71"/>
+                <PT X="50" Z="75"/>
+                <PT X="46" Z="76.549999999999997"/>
+                <PT X="46" Z="79.549999999999997"/>
+                <PT X="50" Z="81"/>
+                <PT X="50" Z="100"/>
+                <PT X="37.5" Z="100"/>
+                <PT X="34" Z="150"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="83726606" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="13" Z="0"/>
+                <PT X="13" Z="24"/>
+                <PT X="24.75" Z="29.800000000000001"/>
+                <PT X="24.75" Z="44"/>
+                <PT X="31.5" Z="44"/>
+                <PT X="31.5" Z="52"/>
+                <PT X="27" Z="53.549999999999997"/>
+                <PT X="27" Z="56.549999999999997"/>
+                <PT X="31.5" Z="58"/>
+                <PT X="31.5" Z="70"/>
+                <PT X="24" Z="70"/>
+                <PT X="22" Z="102"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="83726608" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="14" Z="0"/>
+                <PT X="14" Z="24"/>
+                <PT X="24.75" Z="29.300000000000001"/>
+                <PT X="24.75" Z="44"/>
+                <PT X="31.5" Z="44"/>
+                <PT X="31.5" Z="52"/>
+                <PT X="27" Z="53.549999999999997"/>
+                <PT X="27" Z="56.549999999999997"/>
+                <PT X="31.5" Z="58"/>
+                <PT X="31.5" Z="70"/>
+                <PT X="24" Z="70"/>
+                <PT X="22" Z="102"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="83726610" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="15" Z="0"/>
+                <PT X="15" Z="32"/>
+                <PT X="24.75" Z="36.799999999999997"/>
+                <PT X="24.75" Z="54"/>
+                <PT X="31.5" Z="54"/>
+                <PT X="31.5" Z="62"/>
+                <PT X="27" Z="63.549999999999997"/>
+                <PT X="27" Z="66.549999999999997"/>
+                <PT X="31.5" Z="68"/>
+                <PT X="31.5" Z="80"/>
+                <PT X="24" Z="80"/>
+                <PT X="22" Z="112"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="83726612" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="16" Z="0"/>
+                <PT X="16" Z="40"/>
+                <PT X="24.75" Z="44.299999999999997"/>
+                <PT X="24.75" Z="59"/>
+                <PT X="31.5" Z="59"/>
+                <PT X="31.5" Z="67"/>
+                <PT X="27" Z="68.549999999999997"/>
+                <PT X="27" Z="71.549999999999997"/>
+                <PT X="31.5" Z="73"/>
+                <PT X="31.5" Z="85"/>
+                <PT X="24" Z="85"/>
+                <PT X="22" Z="117"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="83726616" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="19" Z="0"/>
+                <PT X="19" Z="46"/>
+                <PT X="24.75" Z="48.799999999999997"/>
+                <PT X="24.75" Z="64"/>
+                <PT X="31.5" Z="64"/>
+                <PT X="31.5" Z="72"/>
+                <PT X="27" Z="73.549999999999997"/>
+                <PT X="27" Z="76.549999999999997"/>
+                <PT X="31.5" Z="78"/>
+                <PT X="31.5" Z="90"/>
+                <PT X="24" Z="90"/>
+                <PT X="22" Z="122"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="83726620" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="21" Z="0"/>
+                <PT X="21" Z="48"/>
+                <PT X="24.75" Z="49.799999999999997"/>
+                <PT X="24.75" Z="64"/>
+                <PT X="31.5" Z="64"/>
+                <PT X="31.5" Z="72"/>
+                <PT X="27" Z="73.549999999999997"/>
+                <PT X="27" Z="76.549999999999997"/>
+                <PT X="31.5" Z="78"/>
+                <PT X="31.5" Z="90"/>
+                <PT X="24" Z="90"/>
+                <PT X="22" Z="122"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.186.05.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="5.5" Z="0"/>
+                <PT X="9.6926000000000005" Z="80"/>
+                <PT X="19.692599999999999" Z="90"/>
+                <PT X="24.094899999999999" Z="174"/>
+                <PT X="31.5" Z="174"/>
+                <PT X="31.5" Z="182"/>
+                <PT X="27" Z="183.55000000000001"/>
+                <PT X="27" Z="186.55000000000001"/>
+                <PT X="31.5" Z="188"/>
+                <PT X="31.5" Z="200"/>
+                <PT X="24" Z="200"/>
+                <PT X="22" Z="232"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.186.06.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="6" Z="0"/>
+                <PT X="10.192600000000001" Z="80"/>
+                <PT X="20.192599999999999" Z="90"/>
+                <PT X="24.594899999999999" Z="174"/>
+                <PT X="31.5" Z="174"/>
+                <PT X="31.5" Z="182"/>
+                <PT X="27" Z="183.55000000000001"/>
+                <PT X="27" Z="186.55000000000001"/>
+                <PT X="31.5" Z="188"/>
+                <PT X="31.5" Z="200"/>
+                <PT X="24" Z="200"/>
+                <PT X="22" Z="232"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.186.08.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="7" Z="0"/>
+                <PT X="11.192600000000001" Z="80"/>
+                <PT X="21.192599999999999" Z="90"/>
+                <PT X="25.594899999999999" Z="174"/>
+                <PT X="31.5" Z="174"/>
+                <PT X="31.5" Z="182"/>
+                <PT X="27" Z="183.55000000000001"/>
+                <PT X="27" Z="186.55000000000001"/>
+                <PT X="35" Z="188"/>
+                <PT X="35" Z="200"/>
+                <PT X="24" Z="200"/>
+                <PT X="22" Z="232"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.186.12.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="9" Z="0"/>
+                <PT X="13.192600000000001" Z="80"/>
+                <PT X="23.192599999999999" Z="90"/>
+                <PT X="27.594899999999999" Z="174"/>
+                <PT X="31.5" Z="174"/>
+                <PT X="31.5" Z="182"/>
+                <PT X="27" Z="183.55000000000001"/>
+                <PT X="27" Z="186.55000000000001"/>
+                <PT X="31.5" Z="188"/>
+                <PT X="31.5" Z="200"/>
+                <PT X="24" Z="200"/>
+                <PT X="22" Z="232"/>
+            </PROFILE>
+        </HOLDER>
+        <HOLDER ID="A63.186.16.8" NAME="" TYPE="PROFILE" UNIT="MM" ZOFFSET="0">
+            <COMMENT>HSK-A63</COMMENT>
+            <PROFILE>
+                <PT X="0" Z="0"/>
+                <PT X="12" Z="0"/>
+                <PT X="16.192599999999999" Z="80"/>
+                <PT X="26.192599999999999" Z="90"/>
+                <PT X="30.594899999999999" Z="174"/>
+                <PT X="31.5" Z="174"/>
+                <PT X="31.5" Z="182"/>
+                <PT X="27" Z="183.55000000000001"/>
+                <PT X="27" Z="186.55000000000001"/>
+                <PT X="31.5" Z="188"/>
+                <PT X="31.5" Z="200"/>
+                <PT X="24" Z="200"/>
+                <PT X="22" Z="232"/>
+            </PROFILE>
+        </HOLDER>
+    </HOLDER_SECTION>
+    <ASSEMBLY_SECTION>
+        <ASSEMBLY ID="ASMB00001" POCKET_NUMBER="1" GAUGE_LENGTH="0" UNIT="MM">
+            <COMMENT>D4*R2*3°*15*D8*75L*4F</COMMENT>
+            <COMPONENTS>
+                <TOOL ID="BALL001" ZOFFSET="0"/>
+                <CLAMPING>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CLAMPING>
+                <CUTTER_POINT>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CUTTER_POINT>
+            </COMPONENTS>
+        </ASSEMBLY>
+        <ASSEMBLY ID="ASMB00002" POCKET_NUMBER="2" GAUGE_LENGTH="0" UNIT="MM">
+            <COMMENT/>
+            <COMPONENTS>
+                <TOOL ID="BALL002" ZOFFSET="0"/>
+                <CLAMPING>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CLAMPING>
+                <CUTTER_POINT>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CUTTER_POINT>
+            </COMPONENTS>
+        </ASSEMBLY>
+        <ASSEMBLY ID="ASMB00003" POCKET_NUMBER="3" GAUGE_LENGTH="0" UNIT="MM">
+            <COMMENT/>
+            <COMPONENTS>
+                <TOOL ID="BALL003" ZOFFSET="0"/>
+                <CLAMPING>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CLAMPING>
+                <CUTTER_POINT>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CUTTER_POINT>
+            </COMPONENTS>
+        </ASSEMBLY>
+        <ASSEMBLY ID="ASMB00004" POCKET_NUMBER="4" GAUGE_LENGTH="0" UNIT="MM">
+            <COMMENT/>
+            <COMPONENTS>
+                <TOOL ID="BALL030" ZOFFSET="0"/>
+                <CLAMPING>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CLAMPING>
+                <CUTTER_POINT>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CUTTER_POINT>
+            </COMPONENTS>
+        </ASSEMBLY>
+        <ASSEMBLY ID="ASMB00005" POCKET_NUMBER="5" GAUGE_LENGTH="0" UNIT="MM">
+            <COMMENT>D6*R3*D4.5*75L</COMMENT>
+            <COMPONENTS>
+                <TOOL ID="PROB001" ZOFFSET="0"/>
+                <CLAMPING>
+                    <LOCATION X="0" Y="75" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CLAMPING>
+                <CUTTER_POINT>
+                    <LOCATION X="0" Y="0" Z="0"/>
+                    <X_AXIS X="1" Y="0" Z="-0"/>
+                    <Y_AXIS X="-0" Y="1" Z="0"/>
+                    <Z_AXIS X="0" Y="0" Z="1"/>
+                </CUTTER_POINT>
+            </COMPONENTS>
+        </ASSEMBLY>
+    </ASSEMBLY_SECTION>
+</QIANJI_TOOLLIB>

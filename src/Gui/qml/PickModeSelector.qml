@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 拾取模式切换：5 个图标按钮（无/体/面/边/点），当前项高亮。
 // 由父级绑定 viewport（Viewport）与 pickMode（当前生效模式），点击后调用
@@ -22,11 +23,11 @@ Item {
 
         Repeater {
             model: [
-                { text: "无", mode: 0, icon: "pick_none" },
-                { text: "体", mode: 1, icon: "pick_body" },
-                { text: "面", mode: 2, icon: "pick_face" },
-                { text: "边", mode: 3, icon: "pick_edge" },
-                { text: "点", mode: 4, icon: "pick_point" }
+                { text: Lang.t("无"), mode: 0, icon: "pick_none" },
+                { text: Lang.t("体"), mode: 1, icon: "pick_body" },
+                { text: Lang.t("面"), mode: 2, icon: "pick_face" },
+                { text: Lang.t("边"), mode: 3, icon: "pick_edge" },
+                { text: Lang.t("点"), mode: 4, icon: "pick_point" }
             ]
 
             delegate: Rectangle {
@@ -49,7 +50,7 @@ Item {
                 }
 
                 ToolTip.visible: btnMouse.containsMouse
-                ToolTip.text: modelData.text
+                ToolTip.text: Lang.t(modelData.text)
                 ToolTip.delay: 400
 
                 MouseArea {

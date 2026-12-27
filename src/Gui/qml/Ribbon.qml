@@ -5,6 +5,7 @@ import QtQml
 import CAMX.Theme 1.0
 import CAMX.WindowManager 1.0
 import CAMX.NotificationManager 1.0
+import CAMX.Lang 1.0
 
 // 工作区 ribbon（现代 Word 风格）：
 //   第一行 = 标题栏（应用名 + 快速操作 + 拖动区 + 窗口控制按钮）
@@ -13,6 +14,8 @@ import CAMX.NotificationManager 1.0
 // 标签与内容均由下方 tabs 数组驱动，新增标签只需在数组里加一项即可自动扩展。
 Rectangle {
     id: ribbon
+    // 标签页切换信号（供 CamxWindow 联动项目树显示：文件→模型树，CAD/CAM/SIM→对应模块树）
+    signal tabActivated(string title)
     property var target: null
     property var viewport: null               // 中央 3D 视口（Viewport），供「视图」标签的显示模式下拉框调用
     property string projectName: "未命名.ccpj"   // 当前项目名（M0 占位，待 App 文档模块接入后绑定真实项目）
@@ -71,7 +74,7 @@ Rectangle {
         var cat = Math.max(0, Math.min(ribbon.strategyCategory,
                                       ribbon.strategyCategories.length - 1))
         return [
-            { name: "插入", rows: 2, actions: ["创建几何", "创建工序", "导入刀路"] },
+            { name: "插入", large: true, actions: ["毛坯", "加工坐标", "安全高度", "刀具库", "创建工序", "导入刀路"] },
             { name: "推荐工序", rows: 2, actions: [
                 "面铣-往复", "面铣-单向", "面铣-中间刀路",
                 "2D线框平面轮廓", "腔铣",
@@ -203,6 +206,9 @@ Rectangle {
         case "等轴测":   return "cube"
 
         case "创建几何": return "cube"
+        case "毛坯": return "stock"
+        case "加工坐标": return "axis"
+        case "安全高度": return "clearance"
         case "创建工序": return "newop"
         case "导入刀路": return "import"
         case "生成刀路": return "play"
@@ -421,6 +427,31 @@ Rectangle {
         }
     }
 
+    // 「xxx」已列入开发计划 提示文案（英文用引号包裹动作名）
+    function roadmapMessage(actionText) {
+        if (Lang.language === "en")
+            return "\"" + Lang.td(actionText) + "\" is on the development roadmap"
+        return "「" + Lang.td(actionText) + Lang.t("」已列入开发计划")
+    }
+
+    // 打开语言选择菜单（配置 → 语言）
+    function openLanguagePopup() {
+        languagePopup.x = Math.max(8, (ribbon.width - languagePopup.width) / 2)
+        languagePopup.y = ribbon.collapsed ? 34 : 74
+        languagePopup.open()
+    }
+
+    // 收起态菜单条目显示文本：处理 "形状 · 线框" / "精度 · 1.0 mm" 等组合串
+    function displayMenuText(text) {
+        var idx = text.indexOf(" · ")
+        if (idx > 0) {
+            var head = text.substring(0, idx + 3)
+            var tail = text.substring(idx + 3)
+            return Lang.t(head) + Lang.t(tail)
+        }
+        return Lang.td(text)
+    }
+
     // 动作点击分发：ribbon 展开态按钮与收起态下拉菜单共用
     function triggerAction(text) {
         var target = ribbon.target
@@ -437,12 +468,22 @@ Rectangle {
         else if (text === "刀具库") {
             if (target && target.openToolLibrary)
                 target.openToolLibrary()
+        } else if (text === "语言") {
+            ribbon.openLanguagePopup()
         }
 
         // —— CAM 工序 ——
         else if (text === "创建几何") {
             if (target && target.openCreateGeometryDialog)
                 target.openCreateGeometryDialog()
+        } else if (text === "毛坯") {
+            if (target && target.openStockSetupDialog)
+                target.openStockSetupDialog()
+        } else if (text === "加工坐标") {
+            if (target && target.openMcsDialog)
+                target.openMcsDialog()
+        } else if (text === "安全高度") {
+            NotificationManager.push("warning", Lang.t("尚未实现"), ribbon.roadmapMessage(text))
         } else if (text === "导入刀路") {
             WindowManager.importAptToolpath(target)
         } else if (text === "生成刀路") {
@@ -457,9 +498,9 @@ Rectangle {
             var vp = ribbon.viewport
             var camCtrl = vp ? vp.cam : null
             if (!camCtrl) {
-                NotificationManager.push("error", "无法仿真", "3D 视口尚未就绪")
+                NotificationManager.push("error", Lang.t("无法仿真"), Lang.t("3D 视口尚未就绪"))
             } else if (!camCtrl.aptToolpathSegments || camCtrl.aptToolpathSegments.length === 0) {
-                NotificationManager.push("warning", "无法仿真", "请先导入 APT 刀路")
+                NotificationManager.push("warning", Lang.t("无法仿真"), Lang.t("请先导入 APT 刀路"))
             } else {
                 camCtrl.startAptSimulation()
             }
@@ -515,15 +556,15 @@ Rectangle {
                 ribbon.target.setSimulationThreeAxisModel(isTri ? 1 : 0)
 
         } else if (ribbon.isModulePlaceholder(text)) {
-            NotificationManager.push("warning", "模块尚未实现",
-                                     "「" + text + "」已列入开发计划")
+            NotificationManager.push("warning", Lang.t("模块尚未实现"),
+                                     ribbon.roadmapMessage(text))
         } else {
             var camType = ribbon.camOperationType(text)
             if (camType >= 0) {
                 if (target) target.createCamOperation(camType)
             } else if (ribbon.isPendingCamAction(text)) {
-                NotificationManager.push("warning", "工序尚未实现",
-                                         "「" + text + "」已列入开发计划")
+                NotificationManager.push("warning", Lang.t("工序尚未实现"),
+                                         ribbon.roadmapMessage(text))
             } else {
                 console.log("操作：" + text + "（待接入）")
             }
@@ -645,7 +686,7 @@ Rectangle {
         // 宽度 = 最宽条目（左留白 8 + [图标 16 + 间距 6] + 文字 + 右留白 10）
         var w = 0
         for (var i = 0; i < entries.length; i++) {
-            menuMetrics.text = entries[i].text
+            menuMetrics.text = ribbon.displayMenuText(entries[i].text)
             var extra = entries[i].type === "header" ? 0 : (16 + 6)
             var itemW = 8 + extra + menuMetrics.advanceWidth + 10
             if (itemW > w) w = itemW
@@ -755,15 +796,15 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
 
-                ToolIconButton { icon: "save"; tooltip: "保存"; titleBarStyle: true; onClicked: WindowManager.saveProject(ribbon.target) }
-                ToolIconButton { icon: "undo"; tooltip: "撤销"; titleBarStyle: true; onClicked: console.log("撤销（待接入撤销/重做）") }
-                ToolIconButton { icon: "redo"; tooltip: "重做"; titleBarStyle: true; onClicked: console.log("重做（待接入撤销/重做）") }
+                ToolIconButton { icon: "save"; tooltip: Lang.t("保存"); titleBarStyle: true; onClicked: WindowManager.saveProject(ribbon.target) }
+                ToolIconButton { icon: "undo"; tooltip: Lang.t("撤销"); titleBarStyle: true; onClicked: console.log("撤销（待接入撤销/重做）") }
+                ToolIconButton { icon: "redo"; tooltip: Lang.t("重做"); titleBarStyle: true; onClicked: console.log("重做（待接入撤销/重做）") }
             }
 
             // —— 项目名：居中显示（第一行中间）——
             Text {
                 id: projectNameText
-                text: ribbon.projectName
+                text: Lang.td(ribbon.projectName)
                 color: Theme.titleBarText
                 font.pixelSize: 13
                 font.family: Theme.fontFamily
@@ -828,7 +869,7 @@ Rectangle {
                 anchors.right: windowButtons.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
-                placeholderText: "搜索命令、工具…"
+                placeholderText: Lang.t("搜索命令、工具…")
                 placeholderTextColor: Theme.textMuted
                 color: Theme.text
                 font.pixelSize: 12
@@ -906,7 +947,7 @@ Rectangle {
 
                         Text {
                             id: tabText
-                            text: modelData.title
+                            text: Lang.t(modelData.title)
                             color: index === tabs.currentIndex ? Theme.textBright : (tabMouse.containsMouse ? Theme.textBright : Theme.textDim)
                             font.pixelSize: 14
                             font.bold: index === tabs.currentIndex
@@ -934,6 +975,7 @@ Rectangle {
                                 // 展开时 → 切换 ribbon 页。两种情况都更新当前标签，
                                 // 使标签栏底部的高亮下划线跟随点击移动。
                                 tabs.currentIndex = index
+                                ribbon.tabActivated(modelData.title)
                                 if (ribbon.collapsed) {
                                     var p = tabRect.mapToItem(ribbon, 0, tabRect.height)
                                     ribbon.showCollapsedMenu(modelData, p.x, p.y + 8)
@@ -965,7 +1007,7 @@ Rectangle {
                 }
 
                 ToolTip.visible: collapseMouse.containsMouse
-                ToolTip.text: ribbon.collapsed ? "展开功能区" : "收起功能区"
+                ToolTip.text: Lang.t(ribbon.collapsed ? "展开功能区" : "收起功能区")
                 ToolTip.delay: 400
 
                 MouseArea {
@@ -1078,7 +1120,7 @@ Rectangle {
                 }
 
                 Text {
-                    text: modelData.text
+                    text: ribbon.displayMenuText(modelData.text)
                     color: modelData.type === "header" ? "#888888"
                          : (rowItem.toggleChecked ? "#d97706"
                          : (rowMouse.containsMouse ? "#d97706" : "#2a2a2a"))
@@ -1109,6 +1151,73 @@ Rectangle {
                         ribbon.toggleDisplay(modelData.key)
                     }
                     collapsedMenu.close()
+                }
+            }
+        }
+    }
+
+    // —— 语言选择菜单（配置 → 语言）：简体中文 / 繁體中文 / English ——
+    Popup {
+        id: languagePopup
+        width: 184
+        padding: 2
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: Rectangle {
+            radius: 6
+            color: "#ffffff"
+            border.color: "#d0d0d0"
+            border.width: 1
+        }
+
+        contentItem: Column {
+            spacing: 1
+            Repeater {
+                model: Lang.languages
+                Item {
+                    id: langRow
+                    width: 180
+                    height: 26
+                    readonly property bool current: Lang.language === modelData.code
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 3
+                        color: langMouse.containsMouse ? "#fdf3e3" : "transparent"
+                    }
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 4
+                        Text {
+                            width: 14
+                            text: langRow.current ? "✓" : ""
+                            color: "#d97706"
+                            font.pixelSize: 12
+                            font.family: Theme.fontFamily
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Text {
+                            text: modelData.name
+                            color: (langRow.current || langMouse.containsMouse) ? "#d97706" : "#2a2a2a"
+                            font.pixelSize: 12
+                            font.family: Theme.fontFamily
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    MouseArea {
+                        id: langMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            Lang.setLanguage(modelData.code)
+                            languagePopup.close()
+                        }
+                    }
                 }
             }
         }

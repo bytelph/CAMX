@@ -3,13 +3,14 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // NC 文件仿真对话框：手动选择 NC 程序与毛坯 STL，然后启动材料去除仿真。
 // 默认 Φ33×50 平底刀，可设置 D（直径）、L（长度）、R（底部圆角）；NC 不限制行数（全文件解析）。
 // 由 CamxWindow 以 ownerWindow 绑定主窗口，首次打开时在主窗口中央弹出。
 Window {
     id: dlg
-    title: "NC 文件仿真"
+    title: Lang.t("NC 文件仿真")
     flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
     modality: Qt.WindowModal
     transientParent: ownerWindow
@@ -54,10 +55,10 @@ Window {
     function toolTypeFor(dText, rText) {
         var d = parseFloat(dText)
         var r = parseFloat(rText)
-        if (!isFinite(d) || !isFinite(r) || r < 0 || d <= 0) return "参数无效"
-        if (r <= 1e-9) return "平底刀"
-        if (r >= d * 0.5 - 1e-9) return "球头刀"
-        return "圆角刀"
+        if (!isFinite(d) || !isFinite(r) || r < 0 || d <= 0) return Lang.t("参数无效")
+        if (r <= 1e-9) return Lang.t("平底刀")
+        if (r >= d * 0.5 - 1e-9) return Lang.t("球头刀")
+        return Lang.t("圆角刀")
     }
 
     function toolTypeText() {
@@ -105,7 +106,7 @@ Window {
         spacing: 12
 
         Text {
-            text: "NC 程序"
+            text: Lang.t("NC 程序")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -120,7 +121,7 @@ Window {
                 text: dlg.displayPath(dlg.ncUrl)
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "请选择 .nc / .tap / .gcode 程序"
+                placeholderText: Lang.t("请选择 .nc / .tap / .gcode 程序")
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -136,13 +137,13 @@ Window {
                 }
             }
             DialogButton {
-                text: "浏览…"
+                text: Lang.t("浏览…")
                 onClicked: ncFileDialog.open()
             }
         }
 
         Text {
-            text: "毛坯 STL"
+            text: Lang.t("毛坯 STL")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -157,7 +158,7 @@ Window {
                 text: dlg.displayPath(dlg.blankUrl)
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "请选择毛坯 .stl 文件"
+                placeholderText: Lang.t("请选择毛坯 .stl 文件")
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -173,13 +174,13 @@ Window {
                 }
             }
             DialogButton {
-                text: "浏览…"
+                text: Lang.t("浏览…")
                 onClicked: blankFileDialog.open()
             }
         }
 
         Text {
-            text: "T1 刀具参数（NC 中 T1 / 默认刀具）"
+            text: Lang.t("T1 刀具参数（NC 中 T1 / 默认刀具）")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -192,7 +193,7 @@ Window {
                 Layout.fillWidth: true
                 spacing: 4
                 Text {
-                    text: "直径 D (mm)"
+                    text: Lang.t("直径 D (mm)")
                     color: dlg.mutedColor
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -223,7 +224,7 @@ Window {
                 Layout.fillWidth: true
                 spacing: 4
                 Text {
-                    text: "长度 L (mm)"
+                    text: Lang.t("长度 L (mm)")
                     color: dlg.mutedColor
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -254,7 +255,7 @@ Window {
                 Layout.fillWidth: true
                 spacing: 4
                 Text {
-                    text: "底部圆角 R (mm)"
+                    text: Lang.t("底部圆角 R (mm)")
                     color: dlg.mutedColor
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -285,7 +286,7 @@ Window {
                 Layout.preferredWidth: 86
                 spacing: 4
                 Text {
-                    text: "刀具类型"
+                    text: Lang.t("刀具类型")
                     color: dlg.mutedColor
                     font.pixelSize: 11
                     font.family: Theme.fontFamily
@@ -304,7 +305,7 @@ Window {
         Text {
             Layout.fillWidth: true
             visible: !dlg.toolValid()
-            text: "参数无效：需满足 D > 0、L > 0、0 ≤ R ≤ D/2（R=0 平底刀，R=D/2 球头刀）"
+            text: Lang.t("参数无效：需满足 D > 0、L > 0、0 ≤ R ≤ D/2（R=0 平底刀，R=D/2 球头刀）")
             color: "#d9534f"
             font.pixelSize: 11
             font.family: Theme.fontFamily
@@ -312,14 +313,14 @@ Window {
         }
         Text {
             Layout.fillWidth: true
-            text: "R 为圆柱下端的圆角半径：R=0 为平底刀，R=D/2 为球头刀，中间为圆角刀。"
+            text: Lang.t("R 为圆柱下端的圆角半径：R=0 为平底刀，R=D/2 为球头刀，中间为圆角刀。")
             color: dlg.mutedColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
             wrapMode: Text.WordWrap
         }
         Text {
-            text: "T2 刀具参数（NC 中出现 T2 / M06 换刀时使用）"
+            text: Lang.t("T2 刀具参数（NC 中出现 T2 / M06 换刀时使用）")
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
@@ -329,7 +330,7 @@ Window {
             spacing: 10
 
             Text {
-                text: "直径 D (mm)"
+                text: Lang.t("直径 D (mm)")
                 color: dlg.mutedColor
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
@@ -355,7 +356,7 @@ Window {
                 }
             }
             Text {
-                text: "长度 L (mm)"
+                text: Lang.t("长度 L (mm)")
                 color: dlg.mutedColor
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
@@ -381,7 +382,7 @@ Window {
                 }
             }
             Text {
-                text: "底部圆角 R (mm)"
+                text: Lang.t("底部圆角 R (mm)")
                 color: dlg.mutedColor
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
@@ -416,8 +417,8 @@ Window {
         }
         Text {
             Layout.fillWidth: true
-            text: "不限制 NC 行数，整个文件都会参与仿真。1 mm 精度下完整 NC 可能运行数十分钟；"
-                  + "可在「仿真 → 精度」中选择 2 mm 以加快速度。"
+            text: Lang.t("不限制 NC 行数，整个文件都会参与仿真。1 mm 精度下完整 NC 可能运行数十分钟；")
+                  + Lang.t("可在「仿真 → 精度」中选择 2 mm 以加快速度。")
             color: dlg.mutedColor
             font.pixelSize: 11
             font.family: Theme.fontFamily
@@ -432,11 +433,11 @@ Window {
             spacing: 8
             Item { Layout.fillWidth: true }
             DialogButton {
-                text: "取消"
+                text: Lang.t("取消")
                 onClicked: dlg.close()
             }
             DialogButton {
-                text: "开始仿真"
+                text: Lang.t("开始仿真")
                 primary: true
                 opacity: dlg.ready() ? 1.0 : 0.45
                 onClicked: dlg.startSimulation()
@@ -447,11 +448,11 @@ Window {
     FileDialog {
         id: ncFileDialog
         parentWindow: dlg
-        title: "选择 NC 程序"
+        title: Lang.t("选择 NC 程序")
         fileMode: FileDialog.OpenFile
         nameFilters: [
-            "NC 程序 (*.nc *.tap *.gcode *.txt *.iso *.mpf)",
-            "所有文件 (*)"
+            Lang.t("NC 程序 (*.nc *.tap *.gcode *.txt *.iso *.mpf)"),
+            Lang.t("所有文件 (*)")
         ]
         onAccepted: dlg.ncUrl = selectedFile
     }
@@ -459,11 +460,11 @@ Window {
     FileDialog {
         id: blankFileDialog
         parentWindow: dlg
-        title: "选择毛坯 STL"
+        title: Lang.t("选择毛坯 STL")
         fileMode: FileDialog.OpenFile
         nameFilters: [
-            "STL 文件 (*.stl)",
-            "所有文件 (*)"
+            Lang.t("STL 文件 (*.stl)"),
+            Lang.t("所有文件 (*)")
         ]
         onAccepted: dlg.blankUrl = selectedFile
     }

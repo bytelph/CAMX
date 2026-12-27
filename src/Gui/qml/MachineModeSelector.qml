@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 仿真视图模式选择：普通仿真 / 机床仿真 / 同框对比（左机床、右普通仿真）。
 // 三种视图共享同一份仿真状态；切换只改变机床是否显示与视口布局，不重置仿真。
@@ -20,7 +21,7 @@ Item {
         spacing: 4
 
         Text {
-            text: "仿真模式"
+            text: Lang.t("仿真模式")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -32,7 +33,7 @@ Item {
             height: 28
             font.pixelSize: 11
             font.family: Theme.fontFamily
-            model: ["普通仿真", "机床仿真", "同框对比"]
+            model: [Lang.t("普通仿真"), Lang.t("机床仿真"), Lang.t("同框对比")]
             onActivated: function(index) {
                 if (root.target && root.target.setSimulationViewMode)
                     root.target.setSimulationViewMode(index)
@@ -40,7 +41,7 @@ Item {
             }
 
             ToolTip.visible: hover.hovered
-            ToolTip.text: "普通仿真：仅毛坯与刀具；机床仿真：整机+切削；同框对比：左机床、右普通"
+            ToolTip.text: Lang.t("普通仿真：仅毛坯与刀具；机床仿真：整机+切削；同框对比：左机床、右普通")
             ToolTip.delay: 400
             HoverHandler { id: hover }
         }

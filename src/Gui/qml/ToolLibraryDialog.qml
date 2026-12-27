@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 刀具库弹窗（独立无边框浮动窗口）：
 //   标题栏 → 菜单栏（刀具/探针/刀柄/配置/选项，前三个切换下方按钮区）
@@ -12,7 +13,7 @@ import CAMX.Theme 1.0
 // 关闭再打开保留。不要再落 %APPDATA%/CAMX/CAMX/tool_library.json（那是全局刀具库）。
 Window {
     id: dlg
-    title: "刀具库"
+    title: Lang.t("刀具库")
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "#f2f3f5"
     visible: false
@@ -501,7 +502,7 @@ Window {
                         color: dlg.accentBlue
                     }
                     Text {
-                        text: "刀具库"
+                        text: Lang.t("刀具库")
                         color: "#1f2329"
                         font.pixelSize: 15
                         font.bold: true
@@ -552,7 +553,7 @@ Window {
                         Text {
                             id: menuLabel
                             anchors.centerIn: parent
-                            text: modelData.text
+                            text: Lang.t(modelData.text)
                             color: parent.active ? dlg.accentBlue
                                                  : (menuMouse.containsMouse ? "#1f2329" : "#4b5563")
                             font.pixelSize: 12
@@ -627,7 +628,7 @@ Window {
                                 Text {
                                     anchors.right: parent.right
                                     anchors.rightMargin: 2
-                                    text: modelData.name
+                                    text: Lang.t(modelData.name)
                                     color: "#4b5563"
                                     font.pixelSize: 12
                                     font.bold: true
@@ -680,7 +681,7 @@ Window {
                                             Text {
                                                 id: toolCaption
                                                 width: toolBtn.width
-                                                text: modelData.label
+                                                text: Lang.t(modelData.label)
                                                 horizontalAlignment: Text.AlignHCenter
                                                 color: toolBtn.selected ? dlg.accentBlue : "#4b5563"
                                                 font.pixelSize: 10
@@ -689,7 +690,7 @@ Window {
                                         }
 
                                         ToolTip.visible: toolMouse.containsMouse && !toolMouse.moved
-                                        ToolTip.text: modelData.label
+                                        ToolTip.text: Lang.t(modelData.label)
                                         ToolTip.delay: 400
 
                                         MouseArea {
@@ -756,7 +757,7 @@ Window {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
                 width: 160
-                text: "进入全局刀具库"
+                text: Lang.t("进入全局刀具库")
                 onClicked: console.log("进入全局刀具库（待接入）")
             }
 
@@ -768,7 +769,7 @@ Window {
 
                 DialogButton {
                     width: 96
-                    text: "确定"
+                    text: Lang.t("确定")
                     primary: true
                     onClicked: {
                         dlg.persist()
@@ -777,7 +778,7 @@ Window {
                 }
                 DialogButton {
                     width: 96
-                    text: "取消"
+                    text: Lang.t("取消")
                     onClicked: dlg.close()
                 }
             }
@@ -804,7 +805,7 @@ Window {
 
                 Text {
                     height: 22
-                    text: "装备列表"
+                    text: Lang.t("装备列表")
                     color: dlg.textColor
                     font.pixelSize: 12
                     font.bold: true
@@ -882,7 +883,7 @@ Window {
                                                 font.family: Theme.fontFamily
                                             }
                                             Text {
-                                                text: "刀号"
+                                                text: Lang.t("刀号")
                                                 color: dlg.textMuted
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontFamily
@@ -929,13 +930,13 @@ Window {
 
                                             Text {
                                                 width: 30
-                                                text: "刀具"
+                                                text: Lang.t("刀具")
                                                 color: dlg.textMuted
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontFamily
                                             }
                                             Text {
-                                                text: modelData.tool
+                                                text: Lang.t(modelData.tool)
                                                 color: dlg.textColor
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontFamily
@@ -973,13 +974,13 @@ Window {
 
                                             Text {
                                                 width: 30
-                                                text: "刀柄"
+                                                text: Lang.t("刀柄")
                                                 color: dlg.textMuted
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontFamily
                                             }
                                             Text {
-                                                text: modelData.holder
+                                                text: Lang.t(modelData.holder)
                                                 color: dlg.textColor
                                                 font.pixelSize: 11
                                                 font.family: Theme.fontFamily
@@ -1037,7 +1038,7 @@ Window {
                     Text {
                         visible: dlg.equipNodes.length === 0
                         anchors.centerIn: parent
-                        text: "拖入刀具或刀柄到此处"
+                        text: Lang.t("拖入刀具或刀柄到此处")
                         color: "#a0a6ae"
                         font.pixelSize: 12
                         font.family: Theme.fontFamily
@@ -1079,9 +1080,9 @@ Window {
 
                 Text {
                     height: 22
-                    text: dlg.middlePage === 1 ? "装配信息"
-                        : dlg.middlePage === 2 ? "刀具参数"
-                        : dlg.middlePage === 3 ? "刀柄参数" : "装备信息表"
+                    text: dlg.middlePage === 1 ? Lang.t("装配信息")
+                        : dlg.middlePage === 2 ? Lang.t("刀具参数")
+                        : dlg.middlePage === 3 ? Lang.t("刀柄参数") : Lang.t("装备信息表")
                     color: dlg.textColor
                     font.pixelSize: 12
                     font.bold: true
@@ -1126,7 +1127,7 @@ Window {
                                         anchors.left: parent.left
                                         anchors.leftMargin: 8
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: modelData.label
+                                        text: Lang.t(modelData.label)
                                         color: "#4b5563"
                                         font.pixelSize: 12
                                         font.family: Theme.fontFamily
@@ -1153,7 +1154,7 @@ Window {
                         // 空列表区（数据接入后替换为 ListView / TableView）
                         Text {
                             anchors.centerIn: parent
-                            text: "暂无装备信息"
+                            text: Lang.t("暂无装备信息")
                             color: "#a0a6ae"
                             font.pixelSize: 12
                             font.family: Theme.fontFamily
@@ -1226,7 +1227,7 @@ Window {
 
                 Text {
                     height: 22
-                    text: "3D 窗口"
+                    text: Lang.t("3D 窗口")
                     color: dlg.textColor
                     font.pixelSize: 12
                     font.bold: true
@@ -1259,7 +1260,7 @@ Window {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 12
-                        text: dlg.selectedTool !== "" ? dlg.selectedTool : "请选择刀具或刀柄以预览装配"
+                        text: dlg.selectedTool !== "" ? Lang.t(dlg.selectedTool) : Lang.t("请选择刀具或刀柄以预览装配")
                         color: dlg.selectedTool !== "" ? "#cfd4da" : "#8f959d"
                         font.pixelSize: 12
                         font.family: Theme.fontFamily

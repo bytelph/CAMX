@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 「创建几何体」对话框（参考 NX 创建几何体）：
 //   类型（mill_planar…）→ 几何子类型（MCS / WORKPIECE / MILL_AREA / MILL_BOUNDARY）
@@ -10,7 +11,7 @@ import CAMX.Theme 1.0
 // 创建出的节点由窗口（项目）持有并在左侧「操作 → 几何体」中列出。
 Window {
     id: dlg
-    title: "创建几何体"
+    title: Lang.t("创建几何体")
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "#f2f3f5"
     visible: false
@@ -193,7 +194,7 @@ Window {
                     color: dlg.accentBlue
                 }
                 Text {
-                    text: "创建几何体"
+                    text: Lang.t("创建几何体")
                     color: "#1f2329"
                     font.pixelSize: 14
                     font.bold: true
@@ -225,7 +226,7 @@ Window {
                         cursorShape: Qt.PointingHandCursor
                     }
                     ToolTip.visible: helpMouse.containsMouse
-                    ToolTip.text: "选择类型与几何子类型，输入名称后点「确定」创建"
+                    ToolTip.text: Lang.t("选择类型与几何子类型，输入名称后点「确定」创建")
                     ToolTip.delay: 300
                 }
 
@@ -255,7 +256,7 @@ Window {
             anchors.rightMargin: 14
             spacing: 10
 
-            SectionHeader { title: "类型" }
+            SectionHeader { title: Lang.t("类型") }
 
             ComboBox {
                 id: typeCombo
@@ -266,7 +267,7 @@ Window {
                 font.family: Theme.fontFamily
             }
 
-            SectionHeader { title: "几何子类型" }
+            SectionHeader { title: Lang.t("几何子类型") }
 
             Row {
                 spacing: 14
@@ -309,7 +310,7 @@ Window {
                 }
             }
 
-            SectionHeader { title: "位置" }
+            SectionHeader { title: Lang.t("位置") }
 
             Row {
                 width: parent.width
@@ -319,7 +320,7 @@ Window {
                 Text {
                     width: 56
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "几何体"
+                    text: Lang.t("几何体")
                     color: dlg.textColor
                     font.pixelSize: 12
                     font.family: Theme.fontFamily
@@ -334,10 +335,10 @@ Window {
                 }
             }
 
-            SectionHeader { title: "名称" }
+            SectionHeader { title: Lang.t("名称") }
 
             Text {
-                text: "系统名称"
+                text: Lang.t("系统名称")
                 color: dlg.textColor
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -352,7 +353,7 @@ Window {
             }
 
             Text {
-                text: "用户定义名称"
+                text: Lang.t("用户定义名称")
                 color: dlg.textColor
                 font.pixelSize: 12
                 font.family: Theme.fontFamily
@@ -391,18 +392,18 @@ Window {
 
                 DialogButton {
                     width: 84
-                    text: "确定"
+                    text: Lang.t("确定")
                     primary: true
                     onClicked: dlg.apply(true)
                 }
                 DialogButton {
                     width: 84
-                    text: "应用"
+                    text: Lang.t("应用")
                     onClicked: dlg.apply(false)
                 }
                 DialogButton {
                     width: 84
-                    text: "取消"
+                    text: Lang.t("取消")
                     onClicked: dlg.close()
                 }
             }

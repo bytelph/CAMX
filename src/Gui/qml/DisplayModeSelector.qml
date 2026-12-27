@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 显示模式切换：图标按钮组（形状 4 项 + 网格 4 项），当前项琥珀色高亮。
 // 由父级绑定 viewport（Viewport）、displayMode（当前生效模式 0..7）以及
@@ -26,7 +27,7 @@ Item {
         Row {
             spacing: 4
             Text {
-                text: "形状"
+                text: Lang.t("形状")
                 width: 22
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.textMuted
@@ -53,7 +54,7 @@ Item {
                     }
 
                     ToolTip.visible: btnMouse.containsMouse
-                    ToolTip.text: "形状 · " + modelData.text
+                    ToolTip.text: Lang.t("形状 · ") + Lang.t(modelData.text)
                     ToolTip.delay: 400
 
                     MouseArea {
@@ -74,7 +75,7 @@ Item {
         Row {
             spacing: 4
             Text {
-                text: "网格"
+                text: Lang.t("网格")
                 width: 22
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.textMuted
@@ -101,7 +102,7 @@ Item {
                     }
 
                     ToolTip.visible: btnMouse.containsMouse
-                    ToolTip.text: "网格 · " + modelData.text
+                    ToolTip.text: Lang.t("网格 · ") + Lang.t(modelData.text)
                     ToolTip.delay: 400
 
                     MouseArea {

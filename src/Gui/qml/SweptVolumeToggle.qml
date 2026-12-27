@@ -1,5 +1,6 @@
 import QtQuick
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 扫掠体显示开关：
 //   开 = 以半透明“透视”方式显示刀具沿 S 刀路的扫掠包络（可透过毛坯看到）
@@ -20,7 +21,7 @@ Item {
         spacing: 2
 
         Text {
-            text: "扫掠体"
+            text: Lang.t("扫掠体")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -65,7 +66,7 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.showSwept ? "显示扫掠体" : "隐藏扫掠体"
+                text: root.showSwept ? Lang.t("显示扫掠体") : Lang.t("隐藏扫掠体")
                 color: Theme.text
                 font.pixelSize: 11
                 font.family: Theme.fontFamily

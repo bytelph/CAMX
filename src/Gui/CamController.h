@@ -17,6 +17,8 @@
 #include "Cam/CamSession.h"
 #include "Cam/Toolpath/toolpath.h"
 
+class SimulationController;
+
 class CamController : public QObject {
     Q_OBJECT
 
@@ -63,10 +65,22 @@ public:
     QString currentOperationId() const { return m_currentId; }
     QVariantMap currentOperation() const;
     QVariantList toolpathGeometry() const { return m_toolpath; }
-    QVariantList aptToolpathSegments() const { return m_aptSegments; }
-    QVariantMap aptToolpathSummary() const { return m_aptSummary; }
-    QVariantMap aptTool() const { return m_aptTool; }
-    QVariantList aptSourceLines() const { return m_aptSourceLines; }
+    QVariantList aptToolpathSegments() const {
+        const auto* rec = activeAptRecord();
+        return rec ? rec->segments : QVariantList();
+    }
+    QVariantMap aptToolpathSummary() const {
+        const auto* rec = activeAptRecord();
+        return rec ? rec->summary : QVariantMap();
+    }
+    QVariantMap aptTool() const {
+        const auto* rec = activeAptRecord();
+        return rec ? rec->tool : QVariantMap();
+    }
+    QVariantList aptSourceLines() const {
+        const auto* rec = activeAptRecord();
+        return rec ? rec->sourceLines : QVariantList();
+    }
     QVariantMap aptSimulation() const { return m_aptSimulation; }
     int aptRevealFullCount() const { return m_aptRevealFullCount; }
     QVariantMap aptRevealPartial() const { return m_aptRevealPartial; }
@@ -106,6 +120,10 @@ public:
     Q_INVOKABLE void stopAptSimulation();    // 停止并回到起点
     Q_INVOKABLE void setAptSimulationSpeed(double multiplier);   // 播放倍速（0.1..20）
 
+    // 把当前工序的 CAM 刀路（生成的工序刀路或导入的 APT 刀路）桥接到 SIM 模块做
+    // 材料去除仿真：simController 为本窗口的 SimulationController（QML 传 simulation）。
+    Q_INVOKABLE void simulateInSim(QObject* simController);
+
 signals:
     void modelsChanged();
     void operationsChanged();
@@ -116,43 +134,6 @@ signals:
     void statusChanged();
 
 private:
-    camx::cam::Operation* currentOperationPtr();
-    const camx::cam::Operation* currentOperationPtr() const;
-    void refreshLists();
-    void rebuildToolpath(const camx::cam::Operation& operation);
-    void setStatus(const QString& status);
-    void applyParametersTo(camx::cam::Operation& operation, const QVariantMap& values);
-    QVariantMap operationSummary(const camx::cam::Operation& operation) const;
-    QVariantMap operationDetails(const camx::cam::Operation& operation) const;
-    void advanceAptSimulation();
-    void updateAptSimulationState();
-    QVariantMap partialAptSegment(int index, const camx::cam::Vec3& pos,
-                                  double offsetFrac) const;
-
-    camx::cam::CamSession m_session;
-    QVariantList m_models;
-    QVariantList m_operations;
-    QVariantList m_toolpath;
-    QVariantList m_aptSegments;
-    QVariantMap m_aptSummary;
-    QVariantMap m_aptTool;
-    QString m_currentId;
-    QString m_status;
-    int m_toolSequence = 0;
-
-    // —— APT 仿真状态 ——
-    QVariantList m_aptSourceLines;      // APT 原文（逐行）
-    QVector<int> m_aptSegmentLine;      // 每段对应 APT 行号（1 起）
-    std::size_t m_aptStartLine = 0;     // 起始 GOTO 行号（1 起）
-    QVector<double> m_aptSegmentLength; // 每段弧长
-    QVector<double> m_aptSegmentStart;  // 每段起始累计弧长
-    double m_aptTotalLength = 0.0;
-    QVector<double> m_aptSegmentTime;       // 每段走时（秒，按该段 FEDRAT 计算；Rapid 无进给时用快速默认值）
-    QVector<double> m_aptSegmentStartTime;  // 每段起始累计时间（秒）
-    double m_aptTotalTime = 0.0;            // 全程总时间（秒，含调刀/退刀等指令行驻留）
-    camx::cam::Toolpath m_aptToolpath;  // 仿真时按弧长取点的原始刀路
-    camx::cam::Vec3 m_aptStartToolAxis{0.0, 0.0, 1.0};   // 起始刀位点的刀轴 ijk（首段起点轴）
-
     // —— APT 行驱动仿真时间轴：调刀(LOAD/TOOL)、隐藏刀具(PAINT/TOOL,NOMORE)等指令行与
     //    运动段按源行号合并成的相位序列（每相位一个起始时间 + 时长 + 刀具显隐状态）。——
     struct AptPhase {
@@ -167,8 +148,61 @@ private:
         double motionDistance = 0.0;  // 该相位开始前已走过的累计弧长（用于进度）
         camx::cam::Vec3 pos{};    // 指令行的静态刀位（运动相位运行时插值，此字段不用于运动）
     };
-    QVector<AptPhase> m_aptPhases;
 
+    // 单条已导入 APT/CLS 刀路的完整解析结果（显示 + 仿真），与一条 Custom 工序一一对应。
+    // 多文件导入时每个文件一条记录；选择树节点时切换到对应记录并重绘（互斥显示）。
+    struct AptToolpathRecord {
+        QString operationId;
+        QString name;
+        QVariantList segments;       // 逐段 { kind, color, start/end(mid) }（显示用）
+        QVariantMap summary;         // 名称/刀具/段数/直线数/圆弧数/总长/各运动类型计数
+        QVariantMap tool;            // 刀具 { kind, params, x,y,z, i,j,k }
+        QVariantList sourceLines;    // APT 原文（逐行，供右侧面板 + 行号高亮）
+        QVector<int> segmentLine;    // 每段对应 APT 行号（1 起）
+        std::size_t startLine = 0;   // 起始 GOTO 行号（1 起）
+        QVector<double> segmentLength;    // 每段弧长
+        QVector<double> segmentStart;     // 每段起始累计弧长
+        double totalLength = 0.0;
+        QVector<double> segmentTime;      // 每段走时（秒，按该段 FEDRAT；Rapid 用快速默认）
+        QVector<double> segmentStartTime; // 每段起始累计时间（秒）
+        double totalTime = 0.0;           // 全程总时间（秒，含调刀/退刀等指令行驻留）
+        camx::cam::Toolpath toolpath;     // 仿真时按弧长取点的原始刀路
+        camx::cam::Vec3 startToolAxis{0.0, 0.0, 1.0};  // 起始刀位点的刀轴 ijk
+        QVector<AptPhase> phases;         // 行驱动时间轴
+    };
+
+    camx::cam::Operation* currentOperationPtr();
+    const camx::cam::Operation* currentOperationPtr() const;
+    void refreshLists();
+    void rebuildToolpath(const camx::cam::Operation& operation);
+    void setStatus(const QString& status);
+    void applyParametersTo(camx::cam::Operation& operation, const QVariantMap& values);
+    QVariantMap operationSummary(const camx::cam::Operation& operation) const;
+    QVariantMap operationDetails(const camx::cam::Operation& operation) const;
+    void advanceAptSimulation();
+    void updateAptSimulationState();
+    QVariantMap partialAptSegment(int index, const camx::cam::Vec3& pos,
+                                  double offsetFrac) const;
+    const AptToolpathRecord* activeAptRecord() const;
+    AptToolpathRecord* activeAptRecord();
+    int aptRecordIndex(const std::string& operationId) const;
+    void activateAptRecord(int index);
+    void deactivateAptDisplay();
+    void resetAptSimulation();
+
+    camx::cam::CamSession m_session;
+    QVariantList m_models;
+    QVariantList m_operations;
+    QVariantList m_toolpath;
+    QString m_currentId;
+    QString m_status;
+    int m_toolSequence = 0;
+
+    // 所有已导入 APT 刀路（按导入顺序）；当前显示/仿真的记录由 m_aptActiveIndex 指示。
+    QVector<AptToolpathRecord> m_aptRecords;
+    int m_aptActiveIndex = -1;          // 当前显示/仿真的记录下标（-1 = 无）
+
+    // —— APT 仿真运行时状态（只针对当前激活记录）——
     QTimer* m_aptSimTimer = nullptr;
     QElapsedTimer m_aptSimClock;
     double m_aptSimTime = 0.0;          // 已仿真加工时长（秒，随倍速推进；含指令行驻留）
@@ -178,5 +212,4 @@ private:
     QVariantMap m_aptSimulation;
     int m_aptRevealFullCount = 0;       // 渐进显示：已完整显示的段数
     QVariantMap m_aptRevealPartial;     // 渐进显示：当前段的部分几何
-    QString m_aptOperationId;           // 导入 APT 生成的工序 id（供树节点右键「仿真」识别）
 };

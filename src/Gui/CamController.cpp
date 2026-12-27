@@ -5,6 +5,8 @@
 #include "Cam/Toolpath/apt_parser.h"
 #include "Cam/Toolpath/cls_motion.h"
 #include "Cam/Toolpath/toolpath.h"
+#include "Gui/CamSimBridge.h"
+#include "Gui/SimulationController.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -358,8 +360,20 @@ bool CamController::removeCurrentOperation() {
 
     const std::string removedId = operation->id;
     const QString removedName = QString::fromStdString(operation->name);
+
+    // 删除的若是导入的 APT 刀路：同步移除其解析记录（避免树节点残留「apt」标记与显示状态）。
+    const int removedAptIdx = aptRecordIndex(removedId);
+
     if (!m_session.removeOperation(removedId))
         return false;
+
+    if (removedAptIdx >= 0) {
+        m_aptRecords.removeAt(removedAptIdx);
+        if (m_aptActiveIndex == removedAptIdx)
+            m_aptActiveIndex = -1;
+        else if (m_aptActiveIndex > removedAptIdx)
+            m_aptActiveIndex -= 1;
+    }
 
     m_currentId.clear();
     for (const auto& candidate : m_session.project().operations) {
@@ -369,10 +383,21 @@ bool CamController::removeCurrentOperation() {
         }
     }
     refreshLists();
-    if (const Operation* next = currentOperationPtr())
-        rebuildToolpath(*next);
-    else
-        clearToolpath();
+
+    // 选中下一个工序时走与 selectOperation 相同的显示路由（APT 分色 / 普通单色互斥）。
+    const Operation* next = currentOperationPtr();
+    int nextAptIdx = -1;
+    if (next)
+        nextAptIdx = aptRecordIndex(next->id);
+    if (nextAptIdx >= 0) {
+        activateAptRecord(nextAptIdx);
+    } else {
+        deactivateAptDisplay();
+        if (next && next->result.generated)
+            rebuildToolpath(*next);
+        else
+            clearToolpath();
+    }
     emit currentOperationChanged();
     setStatus(QStringLiteral("已删除工序：%1").arg(removedName));
     return true;
@@ -384,10 +409,18 @@ void CamController::selectOperation(const QString& id) {
     for (const auto& operation : m_session.project().operations) {
         if (operation.id == id.toStdString()) {
             m_currentId = id;
-            if (operation.result.generated)
-                rebuildToolpath(operation);
-            else
-                clearToolpath();
+            const int aptIdx = aptRecordIndex(operation.id);
+            if (aptIdx >= 0) {
+                // 导入的 APT 刀路：切换到对应记录并重绘分色刀路（自动取消上一刀路显示）。
+                activateAptRecord(aptIdx);
+            } else {
+                // 普通工序：隐藏 APT 分色刀路，显示生成的单色刀路。
+                deactivateAptDisplay();
+                if (operation.result.generated)
+                    rebuildToolpath(operation);
+                else
+                    clearToolpath();
+            }
             emit currentOperationChanged();
             setStatus(QStringLiteral("当前工序：%1（%2）")
                           .arg(QString::fromStdString(operation.name),
@@ -588,11 +621,15 @@ bool CamController::openProject(const QUrl& url) {
     }
 
     m_toolSequence = static_cast<int>(m_session.project().operations.size()) + 1;
+    m_aptRecords.clear();
+    m_aptActiveIndex = -1;
     m_currentId.clear();
     if (!m_session.project().operations.empty())
         m_currentId = QString::fromStdString(m_session.project().operations.front().id);
 
     refreshLists();
+    resetAptSimulation();
+    emit aptToolpathChanged();   // 项目重载无 APT 解析记录：清空旧的分色刀路 + 刀具
     if (const camx::cam::Operation* operation = currentOperationPtr())
         rebuildToolpath(*operation);
     else
@@ -622,6 +659,51 @@ void CamController::clearToolpath() {
         return;
     m_toolpath.clear();
     emit toolpathChanged();
+}
+
+const CamController::AptToolpathRecord* CamController::activeAptRecord() const {
+    if (m_aptActiveIndex < 0 || m_aptActiveIndex >= m_aptRecords.size())
+        return nullptr;
+    return &m_aptRecords.at(m_aptActiveIndex);
+}
+
+CamController::AptToolpathRecord* CamController::activeAptRecord() {
+    if (m_aptActiveIndex < 0 || m_aptActiveIndex >= m_aptRecords.size())
+        return nullptr;
+    return &m_aptRecords[m_aptActiveIndex];
+}
+
+int CamController::aptRecordIndex(const std::string& operationId) const {
+    for (int i = 0; i < m_aptRecords.size(); ++i) {
+        if (m_aptRecords.at(i).operationId.toStdString() == operationId)
+            return i;
+    }
+    return -1;
+}
+
+void CamController::activateAptRecord(int index) {
+    if (index < 0 || index >= m_aptRecords.size())
+        return;
+    m_aptActiveIndex = index;
+    clearToolpath();            // 清普通 CAM 刀路，避免与 APT 分色刀路并存
+    resetAptSimulation();
+    emit aptToolpathChanged();  // QML 侧据此重绘 APT 分色刀路 + 刀具（替换旧刀路）
+}
+
+void CamController::deactivateAptDisplay() {
+    if (m_aptActiveIndex < 0)
+        return;
+    m_aptActiveIndex = -1;
+    resetAptSimulation();
+    emit aptToolpathChanged();  // 空记录 → QML 侧清空 APT 刀路 + 刀具
+}
+
+void CamController::resetAptSimulation() {
+    m_aptSimTimer->stop();
+    m_aptSimRunning = false;
+    m_aptSimPaused = false;
+    m_aptSimTime = 0.0;
+    updateAptSimulationState();  // 重算并发出 aptSimulationChanged（含 reveal 复位）
 }
 
 bool CamController::importAptToolpath(const QUrl& url) {
@@ -660,6 +742,7 @@ bool CamController::importAptToolpath(const QUrl& url) {
     }
 
     const Toolpath& tp = result.apt.toolpath;
+    AptToolpathRecord rec;
     QVariantList segments;
     std::size_t lines = 0, arcs = 0;
     std::size_t rapid = 0, approach = 0, engage = 0, cutting = 0, stepover = 0, retract = 0;
@@ -708,33 +791,33 @@ bool CamController::importAptToolpath(const QUrl& url) {
         segments.append(m);
     }
 
-    m_aptSegments = segments;
+    rec.segments = segments;
 
     // —— 仿真数据：原文逐行 + 每段行号 + 每段弧长/累计弧长 + 原始刀路 ——
-    m_aptSourceLines.clear();
+    rec.sourceLines.clear();
     for (const QString& line : rawLines)
-        m_aptSourceLines.append(line);
+        rec.sourceLines.append(line);
 
-    m_aptSegmentLine.clear();
+    rec.segmentLine.clear();
     for (const std::size_t n : result.apt.segmentLines)
-        m_aptSegmentLine.append(static_cast<int>(n));
-    m_aptStartLine = result.apt.startLine;
+        rec.segmentLine.append(static_cast<int>(n));
+    rec.startLine = result.apt.startLine;
 
-    m_aptSegmentLength.clear();
-    m_aptSegmentStart.clear();
+    rec.segmentLength.clear();
+    rec.segmentStart.clear();
     double acc = 0.0;
     for (const auto& seg : tp.segments) {
         const double len = segmentLength(seg.geometry);
-        m_aptSegmentStart.append(acc);
-        m_aptSegmentLength.append(len);
+        rec.segmentStart.append(acc);
+        rec.segmentLength.append(len);
         acc += len;
     }
-    m_aptTotalLength = acc;
+    rec.totalLength = acc;
 
     // —— 仿真走时：按每段 FEDRAT（mm/min）计算，实现「快慢按 APT 速度」。
     // 段无进给（feedRate<=0）时：Rapid 用快速默认值，其余用常规默认值；夹到安全区间防除零。
-    m_aptSegmentTime.clear();
-    m_aptSegmentStartTime.clear();
+    rec.segmentTime.clear();
+    rec.segmentStartTime.clear();
     double accTime = 0.0;
     for (std::size_t i = 0; i < tp.segments.size(); ++i) {
         const auto& seg = tp.segments[i];
@@ -742,18 +825,18 @@ bool CamController::importAptToolpath(const QUrl& url) {
             ? seg.feedRate
             : (seg.motionType == MotionType::Rapid ? 6000.0 : 1000.0);
         mmPerMin = std::clamp(mmPerMin, 1.0, 60000.0);
-        const double seconds = m_aptSegmentLength.at(i) / (mmPerMin / 60.0);
-        m_aptSegmentStartTime.append(accTime);
-        m_aptSegmentTime.append(seconds);
+        const double seconds = rec.segmentLength.at(i) / (mmPerMin / 60.0);
+        rec.segmentStartTime.append(accTime);
+        rec.segmentTime.append(seconds);
         accTime += seconds;
     }
-    m_aptToolpath = tp;
-    m_aptStartToolAxis = result.apt.startToolAxis;
+    rec.toolpath = tp;
+    rec.startToolAxis = result.apt.startToolAxis;
 
     // —— 构建行驱动时间轴：调刀(LOAD/TOOL)→显示刀具、PAINT/TOOL,NOMORE→隐藏刀具，
     //    与运动段按源行号合并。指令行给固定驻留时长，让行高亮真正停在调刀/退刀行上；
     //    颜色(PAINT/COLOR)与进给(FEDRAT)的效果已烘焙进各段（分段分色/分段走时），不再额外驻留。 ——
-    m_aptPhases.clear();
+    rec.phases.clear();
     const double kToolShowDwell = 0.6;   // 调刀行驻留（秒）：刀具在此行出现
     const double kToolHideDwell = 0.4;   // 退刀行驻留（秒）：刀具在此行消失
 
@@ -773,11 +856,11 @@ bool CamController::importAptToolpath(const QUrl& url) {
         p.duration = ev.show ? kToolShowDwell : kToolHideDwell;
         raw.append(p);
     }
-    for (int i = 0; i < m_aptSegmentLine.size(); ++i) {
+    for (int i = 0; i < rec.segmentLine.size(); ++i) {
         RawPhase p;
-        p.lineIndex = m_aptSegmentLine.at(i) - 1;
+        p.lineIndex = rec.segmentLine.at(i) - 1;
         p.segIndex = i;
-        p.duration = m_aptSegmentTime.at(i);
+        p.duration = rec.segmentTime.at(i);
         raw.append(p);
     }
     std::stable_sort(raw.begin(), raw.end(), [](const RawPhase& a, const RawPhase& b) {
@@ -816,15 +899,15 @@ bool CamController::importAptToolpath(const QUrl& url) {
         p.toolVisible = toolVisible;
         p.pos = lastStatic;
         if (rp.segIndex >= 0) {
-            accDist += m_aptSegmentLength.at(rp.segIndex);
+            accDist += rec.segmentLength.at(rp.segIndex);
             ++completedSegs;
             lastStatic = segmentEnd(
                 tp.segments.at(static_cast<std::size_t>(rp.segIndex)).geometry);
         }
         accPhaseTime += p.duration;
-        m_aptPhases.append(p);
+        rec.phases.append(p);
     }
-    m_aptTotalTime = accPhaseTime;
+    rec.totalTime = accPhaseTime;
 
     QVariantMap summary;
     summary[QStringLiteral("name")] = QString::fromStdString(tp.name);
@@ -840,7 +923,7 @@ bool CamController::importAptToolpath(const QUrl& url) {
     summary[QStringLiteral("cutting")] = static_cast<qulonglong>(cutting);
     summary[QStringLiteral("stepover")] = static_cast<qulonglong>(stepover);
     summary[QStringLiteral("retract")] = static_cast<qulonglong>(retract);
-    m_aptSummary = summary;
+    rec.summary = summary;
 
     // —— 刀具信息：从 TLDATA 还原刀具（直径/圆角/总长），供刀路显示时叠加刀具模型 ——
     const std::vector<double>& toolParams = result.apt.toolParameters;
@@ -872,7 +955,7 @@ bool CamController::importAptToolpath(const QUrl& url) {
     aptTool[QStringLiteral("i")] = result.apt.startToolAxis.x;
     aptTool[QStringLiteral("j")] = result.apt.startToolAxis.y;
     aptTool[QStringLiteral("k")] = result.apt.startToolAxis.z;
-    m_aptTool = aptTool;
+    rec.tool = aptTool;
 
     // —— 在「操作-工序」树登记一个节点：导入的刀路作为只读工序（不参与生成全部/NC 导出）——
     ToolDefinition aptToolDef;
@@ -898,27 +981,17 @@ bool CamController::importAptToolpath(const QUrl& url) {
     aptOp.state = OperationState::Valid;
     aptOp.statusMessage =
         "APT 导入刀路（" + std::to_string(lines) + " 直线 + " + std::to_string(arcs) + " 圆弧）";
-    m_aptOperationId = QString::fromStdString(aptOp.id);
+    rec.operationId = QString::fromStdString(aptOp.id);
+    rec.name = QString::fromStdString(aptOp.name);
+    m_aptRecords.push_back(std::move(rec));
+    m_aptActiveIndex = static_cast<int>(m_aptRecords.size()) - 1;
+    m_currentId = QString::fromStdString(aptOp.id);
     refreshLists();
 
-    // 导入新刀路：复位仿真状态（右击「仿真」从起点重新开始）。
-    m_aptSimTimer->stop();
-    m_aptSimRunning = false;
-    m_aptRevealFullCount = 0;
-    m_aptRevealPartial.clear();
-    m_aptSimulation[QStringLiteral("running")] = false;
-    m_aptSimulation[QStringLiteral("x")] = tx;
-    m_aptSimulation[QStringLiteral("y")] = ty;
-    m_aptSimulation[QStringLiteral("z")] = tz;
-    m_aptSimulation[QStringLiteral("i")] = result.apt.startToolAxis.x;
-    m_aptSimulation[QStringLiteral("j")] = result.apt.startToolAxis.y;
-    m_aptSimulation[QStringLiteral("k")] = result.apt.startToolAxis.z;
-    m_aptSimulation[QStringLiteral("segmentIndex")] = -1;
-    m_aptSimulation[QStringLiteral("lineIndex")] = -1;
-    m_aptSimulation[QStringLiteral("toolVisible")] = false;
-    m_aptSimulation[QStringLiteral("progress")] = 0.0;
-
+    // 导入新刀路：复位仿真状态（右击「仿真」从起点重新开始），并切到新刀路显示（互斥）。
+    resetAptSimulation();
     emit aptToolpathChanged();
+    emit currentOperationChanged();
     setStatus(QStringLiteral("已导入刀路：%1（%2 直线 + %3 圆弧，总长 %4 mm）")
                   .arg(QString::fromStdString(tp.name))
                   .arg(lines)
@@ -935,7 +1008,8 @@ void CamController::startAptSimulation()
 
 void CamController::playAptSimulation()
 {
-    if (m_aptSegments.isEmpty() || m_aptTotalLength <= 0.0 || m_aptTotalTime <= 0.0) {
+    const AptToolpathRecord* rec = activeAptRecord();
+    if (!rec || rec->segments.isEmpty() || rec->totalLength <= 0.0 || rec->totalTime <= 0.0) {
         setStatus(QStringLiteral("无可仿真的 APT 刀路"));
         return;
     }
@@ -981,6 +1055,53 @@ void CamController::stopAptSimulation()
     updateAptSimulationState();
 }
 
+void CamController::simulateInSim(QObject* simController)
+{
+    auto* sim = qobject_cast<SimulationController*>(simController);
+    if (!sim) {
+        setStatus(QStringLiteral("SIM 仿真失败：仿真控制器未就绪"));
+        return;
+    }
+
+    const Operation* operation = currentOperationPtr();
+    if (!operation) {
+        setStatus(QStringLiteral("SIM 仿真失败：请先选择工序"));
+        return;
+    }
+    if (!operation->result.generated || operation->result.toolpaths.empty()) {
+        setStatus(QStringLiteral("SIM 仿真失败：请先生成刀路（或导入 APT 刀路）"));
+        return;
+    }
+
+    // 导入的 APT 刀路与生成的工序刀路走同一条桥：result.toolpaths 已含刀路，tool 已含刀具参数。
+    // 仅首段起点刀轴需要 APT 起始刀位点 ijk（生成的工序刀路恒为 +Z）。
+    camx::cam::Vec3 startAxis{0.0, 0.0, 1.0};
+    const int aptIdx = aptRecordIndex(operation->id);
+    if (aptIdx >= 0)
+        startAxis = m_aptRecords.at(aptIdx).startToolAxis;
+
+    const camx::cam::WorkpieceDefinition& workpiece = m_session.project().workpiece;
+    const double cuttingLength =
+        operation->tool.cuttingLength > 0.0 ? operation->tool.cuttingLength : 30.0;
+
+    camx::gui::CamSimCuttingInput input = camx::gui::buildCamSimCuttingInput(
+        operation->result.toolpaths, operation->tool.diameter, operation->tool.cornerRadius,
+        cuttingLength, workpiece.hasStockBox, workpiece.stockMin, workpiece.stockMax,
+        startAxis);
+
+    if (!input.ok()) {
+        setStatus(QStringLiteral("SIM 仿真失败：%1").arg(QString::fromStdString(input.error)));
+        return;
+    }
+
+    sim->startMachineCutting(input.stockMesh, std::move(input.segments), input.totalSamples,
+                             std::move(input.segmentSamples), std::move(input.samplePoses),
+                             std::move(input.sampleToolMeshes), /*fitInitial=*/true);
+    setStatus(QStringLiteral("已启动 SIM 材料去除仿真：%1（%2 步）")
+                  .arg(QString::fromStdString(operation->name))
+                  .arg(std::max(1, input.totalSamples - 1)));
+}
+
 void CamController::advanceAptSimulation()
 {
     if (!m_aptSimRunning || m_aptSimPaused)
@@ -989,8 +1110,9 @@ void CamController::advanceAptSimulation()
     // 重置，暂停时计时器停掉、自然没有 tick，因此不会把暂停期间的时间算进去。
     const double dt = m_aptSimClock.restart() / 1000.0;
     m_aptSimTime += dt * m_aptSpeedMultiplier;
-    if (m_aptSimTime >= m_aptTotalTime) {
-        m_aptSimTime = m_aptTotalTime;
+    const AptToolpathRecord* rec = activeAptRecord();
+    if (rec && m_aptSimTime >= rec->totalTime) {
+        m_aptSimTime = rec->totalTime;
         m_aptSimRunning = false;
         m_aptSimPaused = false;
         m_aptSimTimer->stop();
@@ -1002,9 +1124,12 @@ void CamController::advanceAptSimulation()
 QVariantMap CamController::partialAptSegment(int index, const camx::cam::Vec3& pos,
                                              double offsetFrac) const
 {
-    QVariantMap m = m_aptSegments.at(index).toMap();
+    const AptToolpathRecord* rec = activeAptRecord();
+    if (!rec)
+        return QVariantMap();
+    QVariantMap m = rec->segments.at(index).toMap();
     m[QStringLiteral("end")] = pointToVariant(pos);
-    const auto& seg = m_aptToolpath.segments.at(static_cast<std::size_t>(index));
+    const auto& seg = rec->toolpath.segments.at(static_cast<std::size_t>(index));
     if (const auto* arc = std::get_if<ArcGeometry>(&seg.geometry)) {
         const double partialSweep = arc->sweepAngle * offsetFrac;
         const Vec3 mid = arcPoint(*arc, arc->startAngle + partialSweep * 0.5);
@@ -1015,6 +1140,7 @@ QVariantMap CamController::partialAptSegment(int index, const camx::cam::Vec3& p
 
 void CamController::updateAptSimulationState()
 {
+    const AptToolpathRecord* rec = activeAptRecord();
     const double t = m_aptSimTime;
 
     int segIdx = -1;
@@ -1028,21 +1154,21 @@ void CamController::updateAptSimulationState()
     QVariantMap revealPartial;
     Vec3 toolAxis{0.0, 0.0, 1.0};   // 当前刀具朝向 ijk（运动段按段起/终点轴插值；三轴恒为 +Z）
 
-    if (!m_aptPhases.isEmpty()) {
+    if (rec && !rec->phases.isEmpty()) {
         // 定位当前相位：startTime <= t < startTime+duration（末相位含闭区间）。
         int phaseIdx = -1;
-        for (int k = 0; k < m_aptPhases.size(); ++k) {
-            const AptPhase& ph = m_aptPhases.at(k);
-            const bool last = (k + 1 == m_aptPhases.size());
+        for (int k = 0; k < rec->phases.size(); ++k) {
+            const AptPhase& ph = rec->phases.at(k);
+            const bool last = (k + 1 == rec->phases.size());
             if (t <= ph.startTime + ph.duration + 1e-9 || last) {
                 phaseIdx = k;
                 break;
             }
         }
         if (phaseIdx < 0)
-            phaseIdx = m_aptPhases.size() - 1;
+            phaseIdx = rec->phases.size() - 1;
 
-        const AptPhase& ph = m_aptPhases.at(phaseIdx);
+        const AptPhase& ph = rec->phases.at(phaseIdx);
         lineIndex = ph.lineIndex;
         toolVisible = ph.toolVisible;
         motionDistance = ph.motionDistance;
@@ -1050,13 +1176,13 @@ void CamController::updateAptSimulationState()
         if (ph.segIndex >= 0) {
             // 运动相位：刀具沿段插值；渐进显示已完整走过的段 + 当前段画到刀位处。
             segIdx = ph.segIndex;
-            const double segLen = m_aptSegmentLength.at(segIdx);
+            const double segLen = rec->segmentLength.at(segIdx);
             const double frac = ph.duration > 1e-12
                 ? std::clamp((t - ph.startTime) / ph.duration, 0.0, 1.0)
                 : 0.0;
             offsetFrac = frac;
-            motionDistance = m_aptSegmentStart.at(segIdx) + frac * segLen;
-            const auto& seg = m_aptToolpath.segments.at(static_cast<std::size_t>(segIdx));
+            motionDistance = rec->segmentStart.at(segIdx) + frac * segLen;
+            const auto& seg = rec->toolpath.segments.at(static_cast<std::size_t>(segIdx));
             if (const auto* line = std::get_if<LineGeometry>(&seg.geometry)) {
                 pos = line->start + (line->end - line->start) * frac;
             } else if (const auto* arc = std::get_if<ArcGeometry>(&seg.geometry)) {
@@ -1070,8 +1196,8 @@ void CamController::updateAptSimulationState()
             // 刀轴：段起点轴 = 上一段终点轴（首段起点轴 = 起始刀位点轴），终点轴 = 本段 toolAxis，
             // 沿段线性插值并归一化，使五轴刀路的刀轴随刀位连续变化（三轴刀路两轴恒同、结果仍为 +Z）。
             const Vec3 axisStart = (segIdx == 0)
-                ? m_aptStartToolAxis
-                : m_aptToolpath.segments.at(static_cast<std::size_t>(segIdx - 1)).toolAxis;
+                ? rec->startToolAxis
+                : rec->toolpath.segments.at(static_cast<std::size_t>(segIdx - 1)).toolAxis;
             const Vec3 axisEnd = seg.toolAxis;
             const Vec3 axisInterp = axisStart + (axisEnd - axisStart) * frac;
             toolAxis = axisInterp.lengthSquared() > 1e-18 ? axisInterp.normalized() : axisEnd;
@@ -1081,8 +1207,8 @@ void CamController::updateAptSimulationState()
             revealFull = ph.segIndexAfter;
             const int done = ph.segIndexAfter;
             toolAxis = (done == 0)
-                ? m_aptStartToolAxis
-                : m_aptToolpath.segments.at(static_cast<std::size_t>(done - 1)).toolAxis;
+                ? rec->startToolAxis
+                : rec->toolpath.segments.at(static_cast<std::size_t>(done - 1)).toolAxis;
         }
     }
 
@@ -1101,9 +1227,9 @@ void CamController::updateAptSimulationState()
     m_aptSimulation[QStringLiteral("lineIndex")] = lineIndex;
     m_aptSimulation[QStringLiteral("toolVisible")] = m_aptSimRunning && toolVisible;
     m_aptSimulation[QStringLiteral("progress")] =
-        m_aptTotalLength > 0.0 ? (motionDistance / m_aptTotalLength) : 0.0;
+        (rec && rec->totalLength > 0.0) ? (motionDistance / rec->totalLength) : 0.0;
     m_aptSimulation[QStringLiteral("elapsed")] = m_aptSimTime;
-    m_aptSimulation[QStringLiteral("totalTime")] = m_aptTotalTime;
+    m_aptSimulation[QStringLiteral("totalTime")] = rec ? rec->totalTime : 0.0;
     m_aptSimulation[QStringLiteral("speed")] = m_aptSpeedMultiplier;
     m_aptSimulation[QStringLiteral("currentFeed")] = currentFeed;
 
@@ -1186,8 +1312,7 @@ void CamController::refreshLists() {
         for (const auto& toolpath : operation.result.toolpaths)
             length += toolpath.totalLength;
         entry[QStringLiteral("length")] = length;
-        entry[QStringLiteral("apt")] =
-            !m_aptOperationId.isEmpty() && operation.id == m_aptOperationId.toStdString();
+        entry[QStringLiteral("apt")] = aptRecordIndex(operation.id) >= 0;
         operations.append(entry);
     }
     m_operations = operations;

@@ -5,6 +5,7 @@ import QtQuick.Window
 import CAMX.Theme 1.0
 import CAMX.NotificationManager 1.0
 import CAMX.Simulation 1.0
+import CAMX.Lang 1.0
 
 // 单个 CAMX 文档窗口：由 WindowManager 在同一进程内动态创建（「新建项目」即再开一个）。
 // 每个窗口拥有独立的 ribbon / 3D 视口 / 状态栏 / 项目树与无边框窗口控制。
@@ -23,9 +24,16 @@ ApplicationWindow {
         x = Math.round((Screen.width - width) / 2)
         y = Math.round((Screen.height - height) / 2)
         refreshMachineList()
+        updateSimulationStockHighlight()
     }
-    title: "CAMX — 计算机辅助制造"
+    title: Lang.t("CAMX — 计算机辅助制造")
     color: Theme.bg
+
+    // 原生窗口标题（任务栏/Alt-Tab）显式跟随语言切换（title 绑定不随 Settings 别名刷新）
+    Connections {
+        target: Lang
+        function onLanguageChanged() { root.title = Lang.t("CAMX — 计算机辅助制造") }
+    }
 
     // 无边框窗口
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -52,13 +60,13 @@ ApplicationWindow {
     function importAptToolpath(url) {
         var c = mainViewport.cam
         if (!c) {
-            NotificationManager.push("error", "无法导入刀路", "3D 视口尚未就绪")
+            NotificationManager.push("error", Lang.t("无法导入刀路"), Lang.t("3D 视口尚未就绪"))
             return
         }
         if (!c.importAptToolpath(url))
-            NotificationManager.push("error", "导入刀路失败", c.status)
+            NotificationManager.push("error", Lang.t("导入刀路失败"), Lang.td(c.status))
         else
-            NotificationManager.push("success", "导入刀路", c.status)
+            NotificationManager.push("success", Lang.t("导入刀路"), Lang.td(c.status))
     }
 
     // —— CAM 工序 ——
@@ -69,14 +77,15 @@ ApplicationWindow {
     function createCamOperation(kind) {
         var c = mainViewport.cam
         if (!c) {
-            NotificationManager.push("error", "无法新建工序", "3D 视口尚未就绪")
+            NotificationManager.push("error", Lang.t("无法新建工序"), Lang.t("3D 视口尚未就绪"))
             return
         }
         var id = c.addOperation(kind)
         if (id === "") {
-            NotificationManager.push("error", "无法新建工序", c.status)
+            NotificationManager.push("error", Lang.t("无法新建工序"), Lang.td(c.status))
             return
         }
+        projectPanel.activeModule = "CAM"
         projectPanel.activeTab = 1
     }
 
@@ -84,7 +93,7 @@ ApplicationWindow {
     function removeCamOperation() {
         var c = mainViewport.cam
         if (c && !c.removeCurrentOperation() && c.status)
-            NotificationManager.push("warning", "删除工序", c.status)
+            NotificationManager.push("warning", Lang.t("删除工序"), Lang.td(c.status))
     }
 
     // 生成当前工序刀路。
@@ -112,11 +121,11 @@ ApplicationWindow {
     function openCamProject(url) {
         var c = mainViewport.cam
         if (!c) {
-            NotificationManager.push("error", "打开项目失败", "3D 视口尚未就绪")
+            NotificationManager.push("error", Lang.t("打开项目失败"), Lang.t("3D 视口尚未就绪"))
             return
         }
         if (!c.openProject(url)) {
-            NotificationManager.push("error", "打开项目失败", c.status)
+            NotificationManager.push("error", Lang.t("打开项目失败"), Lang.td(c.status))
             return
         }
         // 用项目记录重新导入几何（项目只保存路径，打开时重建加工模型）。
@@ -126,6 +135,7 @@ ApplicationWindow {
             var path = String(models[i].path).replace(/\\/g, "/")
             mainViewport.importFile("file:///" + path)
         }
+        projectPanel.activeModule = "CAM"
         projectPanel.activeTab = 1
     }
 
@@ -134,9 +144,9 @@ ApplicationWindow {
         if (!c)
             return
         if (!c.exportNc(url))
-            NotificationManager.push("error", "导出 NC 失败", c.status)
+            NotificationManager.push("error", Lang.t("导出 NC 失败"), Lang.td(c.status))
         else
-            NotificationManager.push("success", "导出 NC", c.status)
+            NotificationManager.push("success", Lang.t("导出 NC"), Lang.td(c.status))
     }
 
     // 秒数 → 紧凑时间文本：<60 s 显示一位小数；再大显示 m:ss / h:mm:ss。
@@ -167,16 +177,72 @@ ApplicationWindow {
     // 与刀具库一样属于当前项目，暂由窗口对象持有；项目树「操作 → 几何体」列出这些节点。
     property var geometryNodes: []
 
+    // 加工坐标系节点（MCS，由「加工坐标」对话框三面法创建）：{ name, origin:[x,y,z], xAxis, yAxis, zAxis }。
+    // 属当前项目（暂未写入 .ccpj），项目树「操作 → 几何体 → 加工坐标系」列出这些节点。
+    property var mcsNodes: []
+
+    // 项目树：软件启动时预置好各模块的树形根节点。不再有「建模 / 加工 / 仿真」总根节点，
+    // 原来的二级节点直接作为根节点（例如 CAM 的根节点为：刀具、几何体、加工程序）。
+    // 同一 module 可有多个不同的根节点（同一结构）。
+    // kind = "tools" / "geometry" / "operations" 的根节点下分别挂刀具库刀具、几何体节点、工序刀路。
+    property var moduleTrees: [
+        { id: "cad-model", module: "CAD", root: "导入模型", detail: "模型名称: 新建模型" },
+        { id: "cad-units", module: "CAD", root: "单位与精度", detail: "单位: 毫米 (mm) · 建模精度: 0.01 mm" },
+        { id: "cad-sketch", module: "CAD", root: "草图", detail: "草图名称: 草图 1 · 基准面: XY 平面" },
+        { id: "cad-feature", module: "CAD", root: "特征", detail: "特征类型: 拉伸 · 深度 / 角度: 20" },
+        { id: "cad-boolean", module: "CAD", root: "布尔运算", detail: "运算方式: 并集 · 目标体: 实体 1 · 工具体: 实体 2" },
+
+        { id: "cam-tool", module: "CAM", root: "刀具", kind: "tools" },
+        { id: "cam-geometry", module: "CAM", root: "几何体", kind: "geometry" },
+        { id: "cam-program", module: "CAM", root: "加工程序", kind: "operations" },
+
+        { id: "sim-resource", module: "SIM", root: "导入资源" },
+        { id: "sim-stock", module: "SIM", root: "毛坯设置", detail: "长度 X (mm): 100 · 宽度 Y (mm): 60 · 高度 Z (mm): 30" },
+        { id: "sim-param", module: "SIM", root: "仿真参数", detail: "精度 / Dexel 步长: 1.0 mm · 结果模式: 逐段动画 · 三轴模型: 2.5D Z-MAP" },
+        { id: "sim-machine", module: "SIM", root: "机床选择", detail: "仿真模式: 普通仿真 · 机床型号: 三轴立式加工中心" }
+    ]
+
+    // ribbon 标签页切换 → 项目树：CAD/CAM/SIM 显示对应模块的全部根节点；文件切到模型树形图
+    function showProjectTreeForTab(title) {
+        if (title === "文件") {
+            projectPanel.activeTab = 0
+        } else if (title === "CAD" || title === "CAM" || title === "SIM") {
+            projectPanel.activeModule = title
+            projectPanel.activeTab = 1
+        }
+    }
+
     // 「创建几何」：打开创建几何体对话框（Ribbon 的 CAM → 插入 → 创建几何）
     function openCreateGeometryDialog() {
         createGeometryDialog.open()
     }
 
+    // 「毛坯」：打开毛坯设置对话框（选择包围块/包围圆柱体，拾取模型生成包围体）
+    function openStockSetupDialog() {
+        stockSetupDialog.open()
+    }
+
+    // 「加工坐标」：打开加工坐标系对话框（三面法拾取 3 个面创建 MCS）
+    function openMcsDialog() {
+        mcsDialog.open()
+    }
+
+    // 加工坐标系对话框确认时回调：登记树节点并在 3D 视图显示坐标系三轴
+    function createMcsNode(node) {
+        mcsNodes = mcsNodes.concat([node])
+        if (mainViewport && mainViewport.gfxViewport)
+            mainViewport.gfxViewport.addMcs(node)
+        projectPanel.activeModule = "CAM"
+        projectPanel.activeTab = 1
+        NotificationManager.push("success", Lang.t("创建加工坐标系"), node.name)
+    }
+
     // 对话框确认/应用时回调：登记几何体节点并提示
     function createGeometryNode(node) {
         geometryNodes = geometryNodes.concat([node])
+        projectPanel.activeModule = "CAM"
         projectPanel.activeTab = 1
-        NotificationManager.push("success", "创建几何体", node.userName + "  (" + node.subtype + ")")
+        NotificationManager.push("success", Lang.t("创建几何体"), node.userName + "  (" + Lang.t(node.subtype) + ")")
     }
 
     // Agent 模式：开启后隐藏左侧操作区与 ribbon 工具栏，界面变为「左 Agent 聊天 / 右 3D」。
@@ -210,6 +276,7 @@ ApplicationWindow {
             machineSim.machineVisible = true
             ensureMachineForView()
         }
+        updateSimulationStockHighlight()
         // 布局/视口尺寸与显隐在本轮事件后生效；延迟到尺寸更新后再适配相机并强制重绘，
         // 避免切换后出现黑框或机床未居中（直到鼠标移入才刷新）。
         Qt.callLater(function() {
@@ -225,6 +292,14 @@ ApplicationWindow {
                     normalViewport.gfxViewport.requestRender()
             }
         })
+    }
+    // 仿真毛坯悬停高亮只在「普通仿真」视口生效：单视图普通模式（viewMode 0）主视口即普通仿真；
+    // 机床 / 同框对比（viewMode 1/2）主视口显示机床，不亮 IPW，右侧普通仿真副视口保持可高亮。
+    function updateSimulationStockHighlight() {
+        if (mainViewport.gfxViewport)
+            mainViewport.gfxViewport.simulationStockHighlightable = (viewMode === 0)
+        if (normalViewport.gfxViewport)
+            normalViewport.gfxViewport.simulationStockHighlightable = true
     }
     function setSimulationMachineMode(on) { setSimulationViewMode(on ? 1 : 0) }
     function leaveMachineMode() { setSimulationViewMode(0) }
@@ -441,6 +516,7 @@ ApplicationWindow {
         anchors.right: parent.right
         target: root
         viewport: mainViewport
+        onTabActivated: (title) => root.showProjectTreeForTab(title)
     }
 
     StatusBar {
@@ -504,7 +580,7 @@ ApplicationWindow {
             z: 160
             Text {
                 anchors.centerIn: parent
-                text: "机床"
+                text: Lang.t("机床")
                 color: "#ffffff"
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
@@ -521,7 +597,7 @@ ApplicationWindow {
             z: 160
             Text {
                 anchors.centerIn: parent
-                text: "普通仿真"
+                text: Lang.t("普通仿真")
                 color: "#ffffff"
                 font.pixelSize: 11
                 font.family: Theme.fontFamily
@@ -550,9 +626,9 @@ ApplicationWindow {
             function onImportStatusChanged() {
                 var s = mainViewport.importStatus
                 if (s.indexOf("失败") >= 0)
-                    toastLayer.push("error", "导入失败", s.replace("导入失败：", ""))
+                    toastLayer.push("error", Lang.t("导入失败"), Lang.td(s.replace("导入失败：", "")))
                 else if (s.indexOf("已导入") === 0)
-                    toastLayer.push("success", "导入成功", s.replace("已导入：", ""))
+                    toastLayer.push("success", Lang.t("导入成功"), Lang.td(s.replace("已导入：", "")))
             }
         }
 
@@ -562,9 +638,9 @@ ApplicationWindow {
             function onExportStatusChanged() {
                 var s = mainViewport.exportStatus
                 if (s.indexOf("失败") >= 0)
-                    toastLayer.push("error", "导出失败", s.replace("导出失败：", ""))
+                    toastLayer.push("error", Lang.t("导出失败"), Lang.td(s.replace("导出失败：", "")))
                 else if (s.indexOf("已导出") === 0)
-                    toastLayer.push("success", "导出成功", s.replace("已导出：", ""))
+                    toastLayer.push("success", Lang.t("导出成功"), Lang.td(s.replace("已导出：", "")))
             }
         }
 
@@ -581,6 +657,10 @@ ApplicationWindow {
             viewport: mainViewport
             cam: mainViewport.cam
             geometryNodes: root.geometryNodes
+            mcsNodes: root.mcsNodes
+            moduleTrees: root.moduleTrees
+            toolLibrary: root.projectToolLibrary.assemblies
+            simController: simulation
             opacity: root.agentMode ? 0 : 1
             visible: opacity > 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
@@ -736,7 +816,7 @@ ApplicationWindow {
 
                 Text {
                     width: parent.width
-                    text: root.activeStatus
+                    text: Lang.td(root.activeStatus)
                     color: Theme.text
                     font.pixelSize: 12
                     font.family: Theme.fontFamily
@@ -820,7 +900,7 @@ ApplicationWindow {
 
                         Text {
                             anchors.centerIn: parent
-                            text: root.activeTimelinePlaying ? "⏸ 暂停" : "▶ 播放"
+                            text: Lang.t(root.activeTimelinePlaying ? "⏸ 暂停" : "▶ 播放")
                             color: root.activeTimelinePlaying ? "#ffffff" : Theme.text
                             font.pixelSize: 10
                             font.family: Theme.fontFamily
@@ -837,8 +917,8 @@ ApplicationWindow {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.activeTimelinePlaying ? "回放中"
-                              : (root.activeRunning ? "仿真中…" : "回放")
+                        text: Lang.t(root.activeTimelinePlaying ? "回放中"
+                              : (root.activeRunning ? "仿真中…" : "回放"))
                         color: Theme.textDim
                         font.pixelSize: 10
                         font.family: Theme.fontFamily
@@ -848,14 +928,14 @@ ApplicationWindow {
                 Text {
                     width: parent.width
                     text: {
-                        var unit = root.machineMode ? " 步" : " 段"
+                        var unit = Lang.t(root.machineMode ? " 步" : " 段")
                         var t = simulation.displayStep + " / " + simulation.totalSteps + unit
                         if (!root.machineMode)
                             t += " · " + simulation.dexelStep.toFixed(1) + " mm"
                         if (simulation.running || simulation.elapsedSeconds > 0)
-                            t += " · 用时 " + formatSeconds(simulation.elapsedSeconds)
+                            t += Lang.t(" · 用时 ") + formatSeconds(simulation.elapsedSeconds)
                         if (simulation.running && simulation.remainingSeconds >= 0)
-                            t += " · 剩余约 " + formatSeconds(simulation.remainingSeconds)
+                            t += Lang.t(" · 剩余约 ") + formatSeconds(simulation.remainingSeconds)
                         return t
                     }
                     color: Theme.textDim
@@ -881,14 +961,24 @@ ApplicationWindow {
         cuttingController: simulation
     }
 
+    // 视口加载完成后按当前视图模式同步毛坯悬停高亮开关（普通仿真视口可高亮、机床视口不可）。
+    Connections {
+        target: mainViewport
+        function onGfxViewportChanged() { root.updateSimulationStockHighlight() }
+    }
+    Connections {
+        target: normalViewport
+        function onGfxViewportChanged() { root.updateSimulationStockHighlight() }
+    }
+
     // 仿真完成/失败 → 顶部 toast。
     Connections {
         target: simulation
         function onSimulationCompleted(summary) {
-            toastLayer.push("success", "仿真完成", summary)
+            toastLayer.push("success", Lang.t("仿真完成"), Lang.td(summary))
         }
         function onSimulationFailed(message) {
-            toastLayer.push("error", "仿真失败", message)
+            toastLayer.push("error", Lang.t("仿真失败"), Lang.td(message))
         }
     }
 
@@ -896,7 +986,7 @@ ApplicationWindow {
     Connections {
         target: machineSim
         function onErrorOccurred(message) {
-            toastLayer.push("error", "机床仿真失败", message)
+            toastLayer.push("error", Lang.t("机床仿真失败"), Lang.td(message))
         }
         function onTrajectoryReady() {
             if (root.viewMode === 0)
@@ -907,9 +997,9 @@ ApplicationWindow {
     // 导出毛坯 STL：保存路径对话框（由仿真控制器在后台简化完成后原子写出）。
     FileDialog {
         id: stockStlDialog
-        title: "导出毛坯 STL"
+        title: Lang.t("导出毛坯 STL")
         fileMode: FileDialog.SaveFile
-        nameFilters: ["STL 文件 (*.stl)"]
+        nameFilters: [Lang.t("STL 文件 (*.stl)")]
         onAccepted: {
             var p = selectedFile.toString()
             if (!/\.stl$/i.test(p))
@@ -924,15 +1014,15 @@ ApplicationWindow {
         function onExportStatusChanged() {
             var s = simulation.exportStatus
             if (s.indexOf("导出失败：") === 0)
-                toastLayer.push("error", "导出失败", s.replace("导出失败：", ""))
+                toastLayer.push("error", Lang.t("导出失败"), Lang.td(s.replace("导出失败：", "")))
             else if (s.indexOf("已导出：") === 0)
-                toastLayer.push("success", "导出成功", s.replace("已导出：", ""))
+                toastLayer.push("success", Lang.t("导出成功"), Lang.td(s.replace("已导出：", "")))
             else if (s.indexOf("网格简化完成") === 0)
-                toastLayer.push("success", "网格已简化（显示/导出）",
-                                s.replace("网格简化完成", ""))
+                toastLayer.push("success", Lang.t("网格已简化（显示/导出）"),
+                                Lang.td(s.replace("网格简化完成", "")))
             else if (s.indexOf("网格简化失败：") === 0)
-                toastLayer.push("error", "网格简化失败",
-                                s.replace("网格简化失败：", ""))
+                toastLayer.push("error", Lang.t("网格简化失败"),
+                                Lang.td(s.replace("网格简化失败：", "")))
         }
     }
 
@@ -950,6 +1040,22 @@ ApplicationWindow {
         ownerWindow: root
         transientParent: root
         modality: Qt.WindowModal
+    }
+
+    // —— 毛坯设置对话框（无边框浮动窗口，始终置顶、非模态，拾取时需与 3D 视图交互）——
+    StockSetupDialog {
+        id: stockSetupDialog
+        ownerWindow: root
+        viewport: mainViewport
+        transientParent: root
+    }
+
+    // —— 加工坐标系对话框（无边框浮动窗口，始终置顶、非模态，拾取时需与 3D 视图交互）——
+    McsDialog {
+        id: mcsDialog
+        ownerWindow: root
+        viewport: mainViewport
+        transientParent: root
     }
 
     // —— NC 文件仿真：选择 NC 程序与毛坯 STL 后启动 ——

@@ -1,5 +1,6 @@
 import QtQuick
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 仿真刀具显示开关：开 = 视口显示运动刀具，关 = 隐藏（不影响仿真）。
 Item {
@@ -16,7 +17,7 @@ Item {
         spacing: 2
 
         Text {
-            text: "刀具"
+            text: Lang.t("刀具")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -61,7 +62,7 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.toolVisible ? "显示刀具" : "隐藏刀具"
+                text: root.toolVisible ? Lang.t("显示刀具") : Lang.t("隐藏刀具")
                 color: Theme.text
                 font.pixelSize: 11
                 font.family: Theme.fontFamily

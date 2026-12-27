@@ -65,6 +65,10 @@ int main(int argc, char** argv) {
     qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/qml/NotificationManager.qml")),
                              "CAMX.NotificationManager", 1, 0, "NotificationManager");
 
+    // UI 语言单例（简体中文 / 繁體中文 / English 切换）
+    qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/qml/Lang.qml")),
+                             "CAMX.Lang", 1, 0, "Lang");
+
 #ifdef CAMX_HAS_OCCT
     // OCCT AIS 视口（QQuickFramebufferObject）
     qmlRegisterType<GraphicsViewport>("CAMX.Graphics", 1, 0, "GraphicsViewport");

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 「显示」开关组：网格 / 坐标系 两个独立开关，勾选态琥珀色高亮。
 // 由父级绑定 viewport（Viewport）以及 gridVisible / originVisible，
@@ -39,7 +40,7 @@ Item {
             }
 
             ToolTip.visible: gridMouse.containsMouse
-            ToolTip.text: "网格"
+            ToolTip.text: Lang.t("网格")
             ToolTip.delay: 400
 
             MouseArea {
@@ -74,7 +75,7 @@ Item {
             }
 
             ToolTip.visible: originMouse.containsMouse
-            ToolTip.text: "坐标系"
+            ToolTip.text: Lang.t("坐标系")
             ToolTip.delay: 400
 
             MouseArea {

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 探针参数面板：点击装备树中「探针」子节点时显示在中间窗口。
 // 布局（对齐参考设计）：左「探针示意图」，右「型号 / 刃部参数 / 非刃部参数 / 测量速度」。
@@ -181,7 +182,7 @@ Item {
                     anchors.leftMargin: 10
                     anchors.top: parent.top
                     anchors.topMargin: 7
-                    text: "参数"
+                    text: Lang.t("参数")
                     color: "#2b3038"
                     font.pixelSize: 12
                     font.bold: true
@@ -202,15 +203,15 @@ Item {
                         spacing: 6
 
                         FormRow { label: "ID:";   labelWidth: 46; text: root.p.id || "" }
-                        FormRow { label: "名称:"; labelWidth: 46; text: root.p.name || "" }
+                        FormRow { label: Lang.t("名称:"); labelWidth: 46; text: root.p.name || "" }
                     }
 
                     Column {
                         width: (parent.width - 14) / 2
                         spacing: 6
 
-                        FormRow { label: "规格:"; labelWidth: 46; text: root.p.spec || "" }
-                        FormRow { label: "描述:"; labelWidth: 46; text: root.p.desc || "" }
+                        FormRow { label: Lang.t("规格:"); labelWidth: 46; text: root.p.spec || "" }
+                        FormRow { label: Lang.t("描述:"); labelWidth: 46; text: root.p.desc || "" }
                     }
                 }
             }
@@ -375,7 +376,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "型号"
+                            text: Lang.t("型号")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -394,7 +395,7 @@ Item {
                             Text {
                                 width: 44
                                 height: 28
-                                text: "型号："
+                                text: Lang.t("型号：")
                                 color: "#4b5563"
                                 font.pixelSize: 12
                                 font.family: Theme.fontFamily
@@ -441,7 +442,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "刃部参数"
+                            text: Lang.t("刃部参数")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -459,7 +460,7 @@ Item {
 
                             FormRow {
                                 id: dField
-                                label: "直径(D):"
+                                label: Lang.t("直径(D):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("D", dField.text, false)
                             }
@@ -480,7 +481,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "非刃部参数"
+                            text: Lang.t("非刃部参数")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -495,7 +496,7 @@ Item {
                             spacing: 12
 
                             Repeater {
-                                model: ["笔直", "台阶", "坐标化"]
+                                model: [Lang.t("笔直"), Lang.t("台阶"), Lang.t("坐标化")]
 
                                 Item {
                                     id: radioItem
@@ -554,13 +555,13 @@ Item {
 
                             FormRow {
                                 id: ltField
-                                label: "刀具总长(LT):"
+                                label: Lang.t("刀具总长(LT):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("LT", ltField.text, false)
                             }
                             FormRow {
                                 id: dbField
-                                label: "杆径(DB):"
+                                label: Lang.t("杆径(DB):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("DB", dbField.text, false)
                             }
@@ -579,31 +580,31 @@ Item {
 
                             FormRow {
                                 id: ltStepField
-                                label: "刀具总长(LT):"
+                                label: Lang.t("刀具总长(LT):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("LT", ltStepField.text, false)
                             }
                             FormRow {
                                 id: d1Field
-                                label: "直径1(D1):"
+                                label: Lang.t("直径1(D1):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("D1", d1Field.text, false)
                             }
                             FormRow {
                                 id: l1Field
-                                label: "长度1(L1):"
+                                label: Lang.t("长度1(L1):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("L1", l1Field.text, false)
                             }
                             FormRow {
                                 id: d2Field
-                                label: "直径2(D2):"
+                                label: Lang.t("直径2(D2):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("D2", d2Field.text, false)
                             }
                             FormRow {
                                 id: l2Field
-                                label: "长度2(L2):"
+                                label: Lang.t("长度2(L2):")
                                 labelWidth: 92
                                 onEditingFinished: root.commitNumber("L2", l2Field.text, false)
                             }
@@ -626,7 +627,7 @@ Item {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: "坐标化（暂未开发）"
+                                text: Lang.t("坐标化（暂未开发）")
                                 color: "#9aa0a8"
                                 font.pixelSize: 12
                                 font.family: Theme.fontFamily
@@ -648,7 +649,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "探头座"
+                            text: Lang.t("探头座")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -671,7 +672,7 @@ Item {
                                 Text {
                                     width: 62
                                     height: 28
-                                    text: "探头："
+                                    text: Lang.t("探头：")
                                     color: "#4b5563"
                                     font.pixelSize: 12
                                     font.family: Theme.fontFamily
@@ -699,7 +700,7 @@ Item {
                                 Text {
                                     width: 62
                                     height: 28
-                                    text: "接口刀柄："
+                                    text: Lang.t("接口刀柄：")
                                     color: "#4b5563"
                                     font.pixelSize: 12
                                     font.family: Theme.fontFamily
@@ -736,7 +737,7 @@ Item {
                             anchors.leftMargin: 10
                             anchors.top: parent.top
                             anchors.topMargin: 7
-                            text: "测量速度"
+                            text: Lang.t("测量速度")
                             color: "#2b3038"
                             font.pixelSize: 12
                             font.bold: true
@@ -759,7 +760,7 @@ Item {
                                 FormRow {
                                     id: feedField
                                     width: parent.width - 62
-                                    label: "探测进给:"
+                                    label: Lang.t("探测进给:")
                                     labelWidth: 78
                                     onEditingFinished: root.commitNumber("probeFeed", feedField.text, true)
                                 }
@@ -781,7 +782,7 @@ Item {
                                 FormRow {
                                     id: feed2Field
                                     width: parent.width - 62
-                                    label: "二次探测进给:"
+                                    label: Lang.t("二次探测进给:")
                                     labelWidth: 78
                                     onEditingFinished: root.commitNumber("probeFeed2", feed2Field.text, true)
                                 }

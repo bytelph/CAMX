@@ -1,0 +1,218 @@
+<QJMachine Name="Mill_5Axis_AC_Hermle42" MachineType="Mill" MachineVersion="0.1">
+    <Component Name="Base" Type="base" Subsystem="1" Draw="translucent">
+        <Attach></Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>hermle_c42_base.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="400" Y="800" Z="550"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_a_cover.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="400" Y="800" Z="550"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Y" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="200" G="200" B="200"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Y" Register="Y" MaxLinearVelocity="5000" InitValue="370" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>hermle_c42_y.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="400" Y="0" Z="550"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="X" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Y</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="105" B="125"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="X" MaxLinearVelocity="5000" InitValue="340" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>hermle_c42_x.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="550"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Z" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>X</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="150" G="150" B="150"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Z" MaxLinearVelocity="5000" InitValue="220" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>hermle_c42_z.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_z_cooling_1.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_z_top.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_z_cooling_3.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_z_cooling_2.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_z_cooling_4.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_z_cooling_5.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+	<Component Name="UpperTurret" Type="gang_tooling_post" Subsystem="1" Draw="shaded">
+        <Attach>Z</Attach>
+        <Turret TurretLocation="UpperTurret"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>UpperTurret</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Spindle" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+		<STL>
+            <File>hermle_c42_spindlehead_hsk63_25t.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_spindle_hsk63_25t.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>hermle_c42_spindle_sk40_12t_18t.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Tool" Type="tool" Subsystem="1" Draw="translucent">
+        <Attach>Spindle</Attach>
+        <Tool TurretIndex="1" Type="mutable"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="105" B="125"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="A" Type="rotary" Subsystem="*1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="150" G="150" B="150"/>
+        <Position X="400" Y="460" Z="-50"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="A" MaxLinearVelocity="5000" InitValue="0" TlMin="-90" TlMax="90"/>
+        <STL>
+            <File>hermle_c42_srt_800x630.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="340" Z="600"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="C" Type="rotary" Subsystem="*1" Draw="shaded">
+        <Attach>A</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="200" G="200" B="200"/>
+        <Position X="0" Y="-40" Z="-100"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="C" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>hermle_c42_srt_800x630_table.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="380" Z="700"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Attachment" Type="attach" Subsystem="*1" Draw="shaded">
+        <Attach>C</Attach>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="0" B="0"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+</QJMachine>

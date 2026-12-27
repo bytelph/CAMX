@@ -12,19 +12,26 @@
 #include "Graphics/opengl_utils.h"
 
 #include <AIS_DisplayMode.hxx>
+#include <AIS_Line.hxx>
 #include <AIS_Shape.hxx>
+#include <AIS_TextLabel.hxx>
 #include <AIS_Trihedron.hxx>
 #include <AIS_ViewCube.hxx>
 #include <Aspect_GradientFillMethod.hxx>
 #include <Aspect_GridDrawMode.hxx>
 #include <Aspect_GridType.hxx>
 #include <Aspect_NeutralWindow.hxx>
+#include <Aspect_TypeOfDisplayText.hxx>
 #include <Aspect_TypeOfLine.hxx>
+#include <Aspect_PolygonOffsetMode.hxx>
 #include <Aspect_TypeOfTriedronPosition.hxx>
 #include <Aspect_TypeOfHighlightMethod.hxx>
 #include <Bnd_Box.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -32,17 +39,20 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <Geom_CartesianPoint.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <Graphic3d_AspectFillArea3d.hxx>
 #include <Graphic3d_Camera.hxx>
 #include <Graphic3d_CLight.hxx>
+#include <Graphic3d_HorizontalTextAlignment.hxx>
 #include <Graphic3d_MaterialAspect.hxx>
 #include <Graphic3d_NameOfMaterial.hxx>
 #include <Graphic3d_RenderingParams.hxx>
 #include <Graphic3d_TransformPers.hxx>
 #include <Graphic3d_TransModeFlags.hxx>
 #include <Graphic3d_TypeOfLightSource.hxx>
+#include <Graphic3d_VerticalTextAlignment.hxx>
 #include <Graphic3d_ZLayerId.hxx>
 #include <Geom_Axis2Placement.hxx>
 #include <gp.hxx>
@@ -58,14 +68,18 @@
 #include <MeshVS_SelectionModeFlags.hxx>
 #include <OpenGl_Context.hxx>
 #include <OpenGl_GraphicDriver.hxx>
+#include <Precision.hxx>
 #include <Prs3d_DatumAspect.hxx>
 #include <Prs3d_Drawer.hxx>
 #include <Prs3d_LineAspect.hxx>
 #include <Prs3d_ShadingAspect.hxx>
 #include <Prs3d_TypeOfHighlight.hxx>
 #include <Quantity_Color.hxx>
+#include <Select3D_SensitiveEntity.hxx>
 #include <Standard_Failure.hxx>
+#include <StdSelect_BRepOwner.hxx>
 #include <StdSelect_ViewerSelector3d.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -916,6 +930,17 @@ public:
         viewport->m_input->revealAptToolpath = false;    // 消费「仿真渐进显示 APT 刀路」请求
         viewport->m_input->aptRevealPartial.clear();
         viewport->m_input->pendingClearModels = false;   // 消费清除全部模型请求
+        viewport->m_input->pendingStockPick = false;     // 消费进入毛坯拾取模式请求
+        viewport->m_input->pendingStockPickCancel = false; // 消费取消毛坯拾取模式请求
+        viewport->m_input->pendingStockClear = false;    // 消费清除毛坯包围体请求
+        viewport->m_input->hasStockShape = false;        // 消费显示/更新毛坯包围体请求
+        viewport->m_input->stockParams.clear();          // 消费毛坯包围体参数
+        viewport->m_input->pendingCommitStock = false;   // 消费固化毛坯请求
+        viewport->m_input->pendingSelectStock = -1;      // 消费高亮/取消高亮毛坯请求
+        viewport->m_input->pendingFacePick = false;      // 消费进入平面拾取模式请求
+        viewport->m_input->pendingFacePickCancel = false; // 消费取消平面拾取模式请求
+        viewport->m_input->hasMcs = false;               // 消费创建加工坐标系请求
+        viewport->m_input->mcsParams.clear();            // 消费加工坐标系参数
         viewport->m_input->pendingSimSmooth = -1;     // 消费待切换毛坯着色模式请求
         // 仿真帧已拷贝进 m_input，清空源侧待处理字段（渲染线程在本帧消费）
         viewport->m_input->pendingSimWorkpiece.reset();
@@ -1023,6 +1048,53 @@ public:
             m_input.pendingClearModels = false;
         }
 
+        // 毛坯设置：进入/取消一次性拾取模式、清除包围体、显示/更新包围体。
+        if (m_input.pendingStockPick) {
+            this->armStockPickInternal();
+            m_input.pendingStockPick = false;
+        }
+        if (m_input.pendingStockPickCancel) {
+            this->disarmStockPickInternal();
+            m_input.pendingStockPickCancel = false;
+        }
+        if (m_input.pendingStockClear) {
+            this->clearStockInternal();
+            m_input.pendingStockClear = false;
+        }
+        if (m_input.hasStockShape) {
+            try {
+                this->setStockShapeInternal(m_input.stockParams, m_input.stockShowDims);
+            } catch (const Standard_Failure&) {
+                // 参数组合产生退化几何（如尺寸 <= 0）时兜底吞掉，保持视口存活。
+            }
+            m_input.hasStockShape = false;
+            m_input.stockParams.clear();
+            m_input.stockShowDims = true;
+        }
+        if (m_input.pendingCommitStock) {
+            this->commitStockInternal();
+            m_input.pendingCommitStock = false;
+        }
+        if (m_input.pendingSelectStock >= 0) {
+            this->selectStockInternal(m_input.pendingSelectStock);
+            m_input.pendingSelectStock = -1;
+        }
+
+        // 加工坐标系：进入/取消一次性平面拾取模式、创建三轴显示。
+        if (m_input.pendingFacePick) {
+            this->armMcsPickInternal();
+            m_input.pendingFacePick = false;
+        }
+        if (m_input.pendingFacePickCancel) {
+            this->disarmMcsPickInternal();
+            m_input.pendingFacePickCancel = false;
+        }
+        if (m_input.hasMcs) {
+            this->addMcsInternal(m_input.mcsParams);
+            m_input.hasMcs = false;
+            m_input.mcsParams.clear();
+        }
+
         // 处理「显示刀路」请求（CamController 生成后经 QML 写入）。
         if (m_input.pendingClearToolpath) {
             this->clearToolpathInternal();
@@ -1093,6 +1165,15 @@ public:
                 if (m_lastSimWorkpiece)
                     this->rebuildWorkpieceShapes(*m_lastSimWorkpiece);
                 this->rebuildResidentSimulationPageObjects();
+            }
+        }
+        // 毛坯悬停高亮开关切换:重设已存在毛坯对象的选择模式(不重建几何)。
+        if (m_input.pendingSimStockHighlightable >= 0) {
+            const bool on = m_input.pendingSimStockHighlightable != 0;
+            m_input.pendingSimStockHighlightable = -1;
+            if (on != m_simStockHighlightable) {
+                m_simStockHighlightable = on;
+                this->applySimulationStockHighlightable();
             }
         }
         if (m_input.pendingSimToolVisible >= 0) {
@@ -1376,6 +1457,10 @@ private:
             drawer->SetColor(Quantity_Color(Quantity_NOC_BLACK));   // 边：黑色（EdgeColor()→ColorRGBA）
             drawer->SetDisplayMode(AIS_Shaded);
             drawer->SetBasicFillAreaAspect(fillArea);
+            // MeshVS_Mesh 的整块高亮读 ShadingAspect 的 InteriorColor（不支持 BasicFillAreaAspect），
+            // 故再挂一份同样的青色 ShadingAspect；AIS_Shape 仍走上面的 BasicFillAreaAspect 路径，
+            // 两者均得到青色面，边保持黑色。
+            drawer->SetShadingAspect(Mayo::makeOccHandle<Prs3d_ShadingAspect>(fillArea));
         };
 
         // 面（子形状）高亮：子形状走 StdSelect_BRepOwner::HilightWithColor → StdPrs_ShadedShape 重算
@@ -1410,6 +1495,14 @@ private:
         bool visible = true;
     };
 
+    // 已创建毛坯条目（「毛坯设置」确定后固化的包围体，挂到「几何体 → 毛坯」树，支持点击高亮）。
+    struct StockEntry {
+        int id = 0;
+        QString name;
+        Mayo::GraphicsObjectPtr object;
+        bool selected = false;
+    };
+
     // 清除当前所有显示对象（供刀具库预览视口替换几何；主视口导入走 addImportedModel 累加）。
     void clearCurrentObjects()
     {
@@ -1433,6 +1526,44 @@ private:
         if (object.IsNull()) return;
         m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
         m_scene->deactivateObjectSelection(object);
+    }
+
+    // 加入仿真毛坯（IPW）显示对象：按 m_simStockHighlightable 决定是否参与拾取。
+    //   · 普通仿真视口（true）：激活整块选择模式，鼠标悬停整块高亮（青色）；
+    //   · 机床仿真视口（false）：不可拾取、不高亮。
+    void addSimulationStockObject(const Mayo::GraphicsObjectPtr& object)
+    {
+        if (object.IsNull()) return;
+        if (!m_simStockHighlightable) {
+            addNonSelectableObject(object);
+            return;
+        }
+        m_scene->addObject(object, Mayo::GraphicsScene::AddObjectDisableSelectionMode);
+        const int mode = pickSelectionMode(object, GraphicsViewport::PickBody);
+        if (mode >= 0)
+            m_scene->activateObjectSelection(object, mode);
+    }
+
+    // 高亮开关变化后：对已存在的毛坯显示对象重设选择模式（不重建几何，不改变仿真状态）。
+    void applySimulationStockHighlightable()
+    {
+        const auto reapply = [this](const Mayo::GraphicsObjectPtr& object) {
+            if (object.IsNull()) return;
+            if (m_simStockHighlightable) {
+                const int mode = pickSelectionMode(object, GraphicsViewport::PickBody);
+                if (mode >= 0)
+                    m_scene->activateObjectSelection(object, mode);
+            } else {
+                m_scene->deactivateObjectSelection(object);
+            }
+        };
+        reapply(m_simWorkpiece);
+        reapply(m_simWorkpieceCut);
+        for (auto& kv : m_simPages) {
+            reapply(kv.second.stock);
+            reapply(kv.second.cut);
+        }
+        m_view->Invalidate();
     }
 
     void addDisplayObject(const Mayo::GraphicsObjectPtr& object)
@@ -1536,6 +1667,7 @@ private:
             auto ais = new AIS_Shape(shape);
             ais->SetColor(color);
             ais->SetDisplayMode(AIS_Shaded);
+            ais->Attributes()->SetFaceBoundaryDraw(false);
             object = ais;
         } else {
             object = Mayo::createDisplayObject(shape);
@@ -1543,14 +1675,16 @@ private:
             // drawer 上设置;若为 AIS_Shape 则走 SetColor。
             if (auto meshvs = Mayo::OccHandle<MeshVS_Mesh>::DownCast(object)) {
                 meshvs->GetDrawer()->SetColor(MeshVS_DA_InteriorColor, color);
-                meshvs->GetDrawer()->SetColor(MeshVS_DA_EdgeColor, Quantity_NOC_BLACK);
+                // 不显示三角边线:IPW 毛坯只呈现实体面,边线会变成一团噪点。
+                meshvs->GetDrawer()->SetBoolean(MeshVS_DA_ShowEdges, false);
             } else if (auto ais = Mayo::OccHandle<AIS_Shape>::DownCast(object)) {
                 ais->SetColor(color);
                 ais->SetDisplayMode(AIS_Shaded);
+                ais->Attributes()->SetFaceBoundaryDraw(false);
             }
         }
         if (!object.IsNull())
-            addNonSelectableObject(object);
+            addSimulationStockObject(object);
         return object;
     }
 
@@ -1691,7 +1825,7 @@ private:
             for (const Mayo::GraphicsObjectPtr& obj : {page.stock, page.cut}) {
                 if (obj.IsNull()) continue;
                 if (on)
-                    addNonSelectableObject(obj);
+                    addSimulationStockObject(obj);
                 else
                     m_scene->eraseObject(obj);
             }
@@ -1699,7 +1833,7 @@ private:
         for (const Mayo::GraphicsObjectPtr& obj : {m_simWorkpiece, m_simWorkpieceCut}) {
             if (obj.IsNull()) continue;
             if (on)
-                addNonSelectableObject(obj);
+                addSimulationStockObject(obj);
             else
                 m_scene->eraseObject(obj);
         }
@@ -2698,6 +2832,497 @@ private:
             }, Qt::QueuedConnection);
     }
 
+    // —— CAM 毛坯设置：一次性拾取模型 → 计算包围盒 → 写回 GUI ——
+
+    // 拾取 owner 对应的模型 id（按 owner->Selectable() 与模型显示对象指针比对）。
+    int modelIdForOwner(const Mayo::GraphicsOwnerPtr& owner)
+    {
+        if (owner.IsNull())
+            return 0;
+        const auto selectable = Mayo::OccHandle<AIS_InteractiveObject>::DownCast(owner->Selectable());
+        if (selectable.IsNull())
+            return 0;
+        for (const auto& m : m_models) {
+            for (const auto& o : m.objects) {
+                if (!o.IsNull() && o.get() == selectable.get())
+                    return m.id;
+            }
+        }
+        return 0;
+    }
+
+    void reportStockBounds(const QVariantMap& bounds)
+    {
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, bounds]() {
+                vp->updateStockBounds(bounds);
+            }, Qt::QueuedConnection);
+    }
+
+    void reportStockCommitted(int id, const QString& name)
+    {
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, id, name]() {
+                vp->addStockEntry(id, name);
+            }, Qt::QueuedConnection);
+    }
+
+    // 进入一次性拾取模式：临时把拾取模式切到「体」选择，保存原模式，拾取结束后恢复。
+    void armStockPickInternal()
+    {
+        m_stockPickArmed = true;
+        m_stockPrevPickMode = m_pickMode;
+        m_stockPickNeedsRestore = true;
+        m_pickMode = int(GraphicsViewport::PickBody);
+        this->applyPickSelectionModes();
+        this->reportPickMode(m_pickMode);
+        m_view->Invalidate();
+    }
+
+    void disarmStockPickInternal()
+    {
+        m_stockPickArmed = false;
+        if (m_stockPickNeedsRestore) {
+            m_stockPickNeedsRestore = false;
+            m_pickMode = m_stockPrevPickMode;
+            this->applyPickSelectionModes();
+            this->reportPickMode(m_pickMode);
+            m_view->Invalidate();
+        }
+    }
+
+    // 拾取完成：把 owner 对应模型的包围盒写回 GUI 并解除拾取模式。返回是否命中模型。
+    bool finishStockPick(const Mayo::GraphicsOwnerPtr& owner)
+    {
+        const int id = this->modelIdForOwner(owner);
+        this->disarmStockPickInternal();
+        if (id == 0)
+            return false;
+        const ModelEntry* model = this->findModel(id);
+        if (!model || model->shape.IsNull())
+            return false;
+        Bnd_Box box;
+        // 用 AddOptimal 按真实曲面（useTriangulation=false）求最小包围盒：
+        //  - BRepBndLib::Add 的三角化模式（默认）用内接网格，曲面处偏小；
+        //  - BRepBndLib::Add 的精确模式用未裁剪曲面的 UV 包围盒，B 样条面会明显偏大。
+        // useShapeTolerance=true 把面公差计入，避免包围盒与模型表面恰好共面。
+        BRepBndLib::AddOptimal(model->shape, box, Standard_False, Standard_True);
+        if (box.IsVoid()) {
+            // 网格型（STL/OBJ/PLY）只有三角化、无底层曲面，AddOptimal 返回空盒，回退到三角化包围盒。
+            BRepBndLib::Add(model->shape, box, Standard_True);
+        }
+        if (box.IsVoid())
+            return false;
+        const gp_Pnt lo = box.CornerMin();
+        const gp_Pnt hi = box.CornerMax();
+        QVariantMap bounds;
+        bounds[QStringLiteral("minX")] = lo.X();
+        bounds[QStringLiteral("minY")] = lo.Y();
+        bounds[QStringLiteral("minZ")] = lo.Z();
+        bounds[QStringLiteral("maxX")] = hi.X();
+        bounds[QStringLiteral("maxY")] = hi.Y();
+        bounds[QStringLiteral("maxZ")] = hi.Z();
+        this->reportStockBounds(bounds);
+        m_view->Invalidate();
+        return true;
+    }
+
+    // —— CAM 加工坐标系（三面法）：一次性拾取模型平面 → 取法向与拾取点 → 创建三轴显示 ——
+
+    // 进入一次性「拾取平面」模式：临时把拾取模式切到「面」选择，保存原模式，拾取结束后恢复。
+    void armMcsPickInternal()
+    {
+        if (m_mcsPickArmed)
+            return;
+        m_mcsPickArmed = true;
+        m_mcsPickPrevPickMode = m_pickMode;
+        m_mcsPickNeedsRestore = true;
+        m_pickMode = int(GraphicsViewport::PickFace);
+        this->applyPickSelectionModes();
+        this->reportPickMode(m_pickMode);
+        m_view->Invalidate();
+    }
+
+    void disarmMcsPickInternal()
+    {
+        m_mcsPickArmed = false;
+        if (m_mcsPickNeedsRestore) {
+            m_mcsPickNeedsRestore = false;
+            m_pickMode = m_mcsPickPrevPickMode;
+            this->applyPickSelectionModes();
+            this->reportPickMode(m_pickMode);
+            m_view->Invalidate();
+        }
+    }
+
+    void reportFacePicked(const QVariantMap& face)
+    {
+        if (m_viewport)
+            QMetaObject::invokeMethod(m_viewport, [vp = m_viewport, face]() {
+                vp->updateFacePicked(face);
+            }, Qt::QueuedConnection);
+    }
+
+    // 拾取完成：从被选中的面取平面法向（按面朝向取外法向）与拾取点，写回 GUI 并解除拾取模式。
+    // 只接受实体模型的平面面（BRep 平面）；非平面 / 网格面写回明确错误。
+    bool finishMcsPick(const Mayo::GraphicsOwnerPtr& owner, int px, int py)
+    {
+        this->disarmMcsPickInternal();
+
+        QVariantMap result;
+        result[QStringLiteral("ok")] = false;
+        const auto fail = [this, &result](const QString& msg) {
+            result[QStringLiteral("error")] = msg;
+            this->reportFacePicked(result);
+            m_view->Invalidate();
+            return false;
+        };
+
+        // 取主选择器的拾取结果：实体 owner（StdSelect_BRepOwner 携带被选中的子形状）。
+        Mayo::GraphicsOwnerPtr pickOwner = owner;
+        const auto& selector = m_scene->mainSelector();
+        if (!selector.IsNull()) {
+            selector->Pick(px, py, m_view);
+            if (selector->NbPicked() > 0) {
+                const auto entity = selector->PickedEntity(1);
+                if (!entity.IsNull()) {
+                    const auto pickOwnerH = entity->OwnerId();
+                    if (!pickOwnerH.IsNull())
+                        pickOwner = pickOwnerH;
+                }
+            }
+        }
+
+        const auto brepOwner = Mayo::OccHandle<StdSelect_BRepOwner>::DownCast(pickOwner);
+        if (brepOwner.IsNull() || !brepOwner->HasShape())
+            return fail(QStringLiteral("未拾取到实体平面（请点击实体模型的平面）"));
+        const TopoDS_Shape shape = brepOwner->Shape();
+        if (shape.ShapeType() != TopAbs_FACE)
+            return fail(QStringLiteral("请拾取模型的平面"));
+
+        const TopoDS_Face face = TopoDS::Face(shape);
+        try {
+            BRepAdaptor_Surface surf(face);
+            if (surf.GetType() != GeomAbs_Plane)
+                return fail(QStringLiteral("所选面不是平面，请选择平面"));
+            // BRepAdaptor_Surface::Plane() 已包含面自身的 TopLoc_Location（装配/导入定位
+            // 都体现在其中），得到的即世界坐标平面；只需再叠加显示对象自身的局部变换
+            //（通常为单位变换）。不能再乘一次面定位，否则定位变换会被重复施加。
+            gp_Pln worldPln = surf.Plane();
+            if (!pickOwner.IsNull() && pickOwner->HasLocation()) {
+                const gp_Trsf selTrsf = pickOwner->Location().Transformation();
+                if (selTrsf.Form() != gp_Identity)
+                    worldPln = worldPln.Transformed(selTrsf);
+            }
+            gp_Dir normal = worldPln.Axis().Direction();
+            // 面的朝向决定法向指向外侧还是内侧（实体外表面通常为 FORWARD/REVERSED 之一）。
+            if (face.Orientation() == TopAbs_REVERSED)
+                normal.Reverse();
+            // 用世界平面上的锚点作为代表点：保证点与法向出自同一坐标系，
+            // 不依赖拾取射线返回点所在的坐标系。
+            const gp_Pnt planePoint = worldPln.Location();
+            result[QStringLiteral("ok")] = true;
+            result[QStringLiteral("normal")] =
+                QVariantList{ normal.X(), normal.Y(), normal.Z() };
+            result[QStringLiteral("point")] =
+                QVariantList{ planePoint.X(), planePoint.Y(), planePoint.Z() };
+        } catch (const Standard_Failure&) {
+            return fail(QStringLiteral("读取平面失败"));
+        }
+        this->reportFacePicked(result);
+        m_view->Invalidate();
+        return true;
+    }
+
+    // 在渲染线程创建并显示一个加工坐标系（AIS_Trihedron）。
+    // 样式与原点坐标系完全一致：着色圆柱轴、无箭头、X 红 / Y 绿 / Z 蓝、
+    // ZoomPers 固定像素尺寸（50 逻辑像素，不随视图缩放）、置顶不被模型遮挡；
+    // 轴标签为 XM / YM / ZM（区别原点坐标系的 X / Y / Z）。
+    // mcs = { origin:[x,y,z], xAxis:[x,y,z], zAxis:[x,y,z] }。
+    void addMcsInternal(const QVariantMap& mcs)
+    {
+        if (!m_scene)
+            return;
+        const auto readVec = [](const QVariant& value, double& x, double& y, double& z) {
+            const QVariantList l = value.toList();
+            if (l.size() < 3)
+                return false;
+            x = l.at(0).toDouble();
+            y = l.at(1).toDouble();
+            z = l.at(2).toDouble();
+            return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+        };
+        const QVariantList o = mcs.value(QStringLiteral("origin")).toList();
+        if (o.size() < 3)
+            return;
+        double xAx = 1, xAy = 0, xAz = 0, zAx = 0, zAy = 0, zAz = 1;
+        if (!readVec(mcs.value(QStringLiteral("xAxis")), xAx, xAy, xAz) ||
+            !readVec(mcs.value(QStringLiteral("zAxis")), zAx, zAy, zAz))
+            return;
+        try {
+            const double dpr = m_input.devicePixelRatio > 0.0 ? m_input.devicePixelRatio : 1.0;
+            const gp_Pnt origin(o.at(0).toDouble(), o.at(1).toDouble(), o.at(2).toDouble());
+            const gp_Dir xDir(xAx, xAy, xAz);
+            const gp_Dir zDir(zAx, zAy, zAz);
+            if (std::abs(xDir.Dot(zDir)) > 1e-3)
+                return;
+            // ZoomPers 的 worldView = Orientation * T(anchor) * S(scale)，对象的局部变换再右乘在其后，
+            // 因此坐标系的放置原点必须留在局部零点，否则会被 S(scale) 二次缩放偏移
+            // （显示位置变成 anchor + scale*origin）。轴向由 zDir/xDir 决定，位置完全交给 anchor。
+            const gp_Ax2 ax(gp_Pnt(0.0, 0.0, 0.0), zDir, xDir);
+            auto tri = Mayo::makeOccHandle<AIS_Trihedron>(
+                Mayo::makeOccHandle<Geom_Axis2Placement>(ax));
+            // 样式对齐原点坐标系（addOriginTrihedron）：着色、无箭头、像素固定尺寸、置顶。
+            tri->SetDatumDisplayMode(Prs3d_DM_Shaded);
+            tri->SetDrawArrows(false);
+            tri->SetTransformPersistence(
+                new Graphic3d_TransformPers(Graphic3d_TMF_ZoomPers, origin));
+            tri->SetSize(50.0 * dpr);
+            tri->SetZLayer(Graphic3d_ZLayerId_Topmost);
+
+            // 轴标签：XM / YM / ZM。
+            tri->SetLabel(Prs3d_DatumParts_XAxis, TCollection_ExtendedString("XM"));
+            tri->SetLabel(Prs3d_DatumParts_YAxis, TCollection_ExtendedString("YM"));
+            tri->SetLabel(Prs3d_DatumParts_ZAxis, TCollection_ExtendedString("ZM"));
+
+            // 三轴配色与原点坐标系 / 视图立方体一致：X 红 / Y 绿 / Z 蓝。
+            const Prs3d_DatumParts axisParts[3] = {
+                Prs3d_DatumParts_XAxis, Prs3d_DatumParts_YAxis, Prs3d_DatumParts_ZAxis
+            };
+            const Quantity_Color axisColors[3] = {
+                Quantity_Color(Quantity_NOC_RED2),
+                Quantity_Color(Quantity_NOC_GREEN2),
+                Quantity_Color(Quantity_NOC_BLUE2)
+            };
+            tri->Attributes()->SetOwnDatumAspects();
+            const auto& datum = tri->Attributes()->DatumAspect();
+            if (!datum.IsNull()) {
+                datum->SetAttribute(Prs3d_DatumAttribute_ShadingTubeRadiusPercent, 0.02);
+                for (int i = 0; i < 3; ++i) {
+                    const auto& axisShading = datum->ShadingAspect(axisParts[i]);
+                    if (!axisShading.IsNull())
+                        axisShading->SetColor(axisColors[i]);
+                    const auto& axisLine = datum->LineAspect(axisParts[i]);
+                    if (!axisLine.IsNull()) {
+                        axisLine->SetColor(axisColors[i]);
+                        axisLine->SetWidth(2.0);
+                    }
+                }
+            }
+            this->addNonSelectableObject(tri);
+            m_mcsObjects.push_back(tri);
+            m_view->Invalidate();
+        } catch (const Standard_Failure&) {
+            // 退化参数（法向共线等）时忽略，保持视口存活。
+        }
+    }
+
+    // 设置毛坯包围体外观：半透明浅蓝 + 黑色边界线；高亮时改为更实、琥珀色 + 加粗边线。
+    void applyStockAppearance(const Mayo::GraphicsObjectPtr& obj, bool selected)
+    {
+        if (obj.IsNull())
+            return;
+        if (selected) {
+            obj->SetColor(Quantity_Color(0.95f, 0.62f, 0.18f, Quantity_TOC_RGB));
+            obj->SetTransparency(0.15);
+        } else {
+            obj->SetColor(Quantity_Color(0.42f, 0.60f, 0.80f, Quantity_TOC_RGB));
+            obj->SetTransparency(0.5);
+        }
+        // SetColor / SetTransparency 会重置 FaceBoundary；重新断言带边显示（边界线）。
+        obj->Attributes()->SetFaceBoundaryDraw(true);
+        const auto edgeAspect = Mayo::makeOccHandle<Prs3d_LineAspect>(
+            Quantity_NOC_BLACK, Aspect_TOL_SOLID, selected ? 2.0 : 1.0);
+        obj->Attributes()->SetFaceBoundaryAspect(edgeAspect);
+    }
+
+    // 生成毛坯包围体实体（不含尺寸标注）：mode 0=包围块（中心 cx,cy,cz + 尺寸 sx,sy,sz），
+    // mode 1=包围圆柱体（中心 + 直径 d + 高度 h，轴沿 Z）。
+    Mayo::GraphicsObjectPtr makeStockSolid(const QVariantMap& p)
+    {
+        const int mode = p.value(QStringLiteral("mode")).toInt();
+        const double cx = p.value(QStringLiteral("cx")).toDouble();
+        const double cy = p.value(QStringLiteral("cy")).toDouble();
+        const double cz = p.value(QStringLiteral("cz")).toDouble();
+
+        TopoDS_Shape solid;
+        if (mode == 1) {
+            const double d = p.value(QStringLiteral("d")).toDouble();
+            const double h = p.value(QStringLiteral("h")).toDouble();
+            if (!std::isfinite(d) || !std::isfinite(h) || d <= 0.0 || h <= 0.0)
+                return {};
+            try {
+                gp_Ax2 axis(gp_Pnt(cx, cy, cz - h / 2.0), gp_Dir(0.0, 0.0, 1.0));
+                solid = BRepPrimAPI_MakeCylinder(axis, d / 2.0, h).Solid();
+            } catch (const Standard_Failure&) { return {}; }
+        } else {
+            const double sx = p.value(QStringLiteral("sx")).toDouble();
+            const double sy = p.value(QStringLiteral("sy")).toDouble();
+            const double sz = p.value(QStringLiteral("sz")).toDouble();
+            if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) ||
+                sx <= 0.0 || sy <= 0.0 || sz <= 0.0)
+                return {};
+            try {
+                gp_Pnt corner(cx - sx / 2.0, cy - sy / 2.0, cz - sz / 2.0);
+                solid = BRepPrimAPI_MakeBox(corner, sx, sy, sz).Solid();
+            } catch (const Standard_Failure&) { return {}; }
+        }
+        if (solid.IsNull())
+            return {};
+
+        // 用 makeOccHandle 持有句柄（引用计数 1）再传给 applyStockAppearance；
+        // 若传裸指针 new AIS_Shape(solid)，applyStockAppearance 的 const GraphicsObjectPtr&
+        // 形参会构造一个临时句柄（计数 0→1），函数返回时析构到 0 直接 delete，返回的就是悬垂指针，
+        // 后续 addObject→GetDefModes 读取已释放的 myDrawer 崩溃。
+        auto ais = Mayo::makeOccHandle<AIS_Shape>(solid);
+        ais->SetDisplayMode(AIS_Shaded);
+        this->applyStockAppearance(ais, false);
+        return ais;
+    }
+
+    // 尺寸标注虚线：AIS_Line（虚线线型，深蓝灰，置于最上层避免被模型/毛坯遮挡）。
+    Mayo::GraphicsObjectPtr makeDimLine(const gp_Pnt& a, const gp_Pnt& b)
+    {
+        if (a.Distance(b) < Precision::Confusion())
+            return {};
+        try {
+            auto line = new AIS_Line(new Geom_CartesianPoint(a), new Geom_CartesianPoint(b));
+            const auto aspect = Mayo::makeOccHandle<Prs3d_LineAspect>(
+                Quantity_Color(0.10f, 0.30f, 0.45f, Quantity_TOC_RGB), Aspect_TOL_DASH, 1.2);
+            line->Attributes()->SetLineAspect(aspect);
+            line->SetZLayer(Graphic3d_ZLayerId_Topmost);
+            return line;
+        } catch (const Standard_Failure&) { return {}; }
+    }
+
+    // 尺寸数字标注：置于尺寸线中点，水平居中、深蓝。
+    Mayo::GraphicsObjectPtr makeDimText(const gp_Pnt& pos, const QString& text)
+    {
+        try {
+            auto label = new AIS_TextLabel();
+            label->SetText(TCollection_ExtendedString(text.toUtf8().constData(), true));
+            label->SetPosition(pos);
+            label->SetHJustification(Graphic3d_HTA_CENTER);
+            label->SetVJustification(Graphic3d_VTA_BOTTOM);
+            label->SetColor(Quantity_Color(0.10f, 0.30f, 0.45f, Quantity_TOC_RGB));
+            label->SetHeight(14.0);
+            label->SetZLayer(Graphic3d_ZLayerId_Topmost);
+            return label;
+        } catch (const Standard_Failure&) { return {}; }
+    }
+
+    // 生成毛坯尺寸标注（具有测量意义）：包围圆柱体在顶面画直径虚线（Ød 居中）+ 右侧高度虚线；
+    // 包围块在顶面前角画 X/Y/Z 三根虚线尺寸。全部置于顶层层、随 3D 锚点投影。
+    void makeStockDimensions(const QVariantMap& p, std::vector<Mayo::GraphicsObjectPtr>& out)
+    {
+        const double cx = p.value(QStringLiteral("cx")).toDouble();
+        const double cy = p.value(QStringLiteral("cy")).toDouble();
+        const double cz = p.value(QStringLiteral("cz")).toDouble();
+        const int mode = p.value(QStringLiteral("mode")).toInt();
+
+        const auto push = [&out](Mayo::GraphicsObjectPtr o) {
+            if (!o.IsNull())
+                out.push_back(o);
+        };
+
+        if (mode == 1) {
+            const double d = p.value(QStringLiteral("d")).toDouble();
+            const double h = p.value(QStringLiteral("h")).toDouble();
+            if (!std::isfinite(d) || !std::isfinite(h) || d <= 0.0 || h <= 0.0)
+                return;
+            const double zTop = cz + h / 2.0 + 8.0;
+            push(makeDimLine(gp_Pnt(cx - d / 2.0, cy, zTop), gp_Pnt(cx + d / 2.0, cy, zTop)));
+            push(makeDimText(gp_Pnt(cx, cy, zTop), QStringLiteral("Ø%1").arg(d, 0, 'f', 1)));
+            const double xSide = cx + d / 2.0 + 8.0;
+            push(makeDimLine(gp_Pnt(xSide, cy, cz - h / 2.0), gp_Pnt(xSide, cy, cz + h / 2.0)));
+            push(makeDimText(gp_Pnt(xSide, cy, cz), QString::number(h, 'f', 1)));
+        } else {
+            const double sx = p.value(QStringLiteral("sx")).toDouble();
+            const double sy = p.value(QStringLiteral("sy")).toDouble();
+            const double sz = p.value(QStringLiteral("sz")).toDouble();
+            if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) ||
+                sx <= 0.0 || sy <= 0.0 || sz <= 0.0)
+                return;
+            const double x0 = cx - sx / 2.0, x1 = cx + sx / 2.0;
+            const double y0 = cy - sy / 2.0, y1 = cy + sy / 2.0;
+            const double z0 = cz - sz / 2.0, z1 = cz + sz / 2.0;
+            const double zT = z1 + 8.0;
+            push(makeDimLine(gp_Pnt(x0, y1, zT), gp_Pnt(x1, y1, zT)));
+            push(makeDimText(gp_Pnt(cx, y1, zT), QString::number(sx, 'f', 1)));
+            push(makeDimLine(gp_Pnt(x1, y0, zT), gp_Pnt(x1, y1, zT)));
+            push(makeDimText(gp_Pnt(x1, cy, zT), QString::number(sy, 'f', 1)));
+            push(makeDimLine(gp_Pnt(x1, y1, z0), gp_Pnt(x1, y1, z1)));
+            push(makeDimText(gp_Pnt(x1, y1, cz), QString::number(sz, 'f', 1)));
+        }
+    }
+
+    void clearStockInternal()
+    {
+        if (!m_scene)
+            return;
+        if (!m_stockShape.IsNull()) {
+            m_scene->eraseObject(m_stockShape);
+            m_stockShape = Mayo::GraphicsObjectPtr();
+        }
+        for (const auto& o : m_stockDimensions) {
+            if (!o.IsNull())
+                m_scene->eraseObject(o);
+        }
+        m_stockDimensions.clear();
+        m_view->Invalidate();
+    }
+
+    void setStockShapeInternal(const QVariantMap& p, bool showDims)
+    {
+        if (!m_scene)
+            return;
+        this->clearStockInternal();
+        Mayo::GraphicsObjectPtr solid = this->makeStockSolid(p);
+        if (solid.IsNull())
+            return;
+        addNonSelectableObject(solid);
+        m_stockShape = solid;
+
+        if (showDims)
+            this->makeStockDimensions(p, m_stockDimensions);
+        for (const auto& o : m_stockDimensions)
+            addNonSelectableObject(o);
+        m_view->Invalidate();
+    }
+
+    // 把当前预览毛坯固化为一个「已创建毛坯」：登记到 m_createdStocks 并回写 GUI 树，清空预览。
+    void commitStockInternal()
+    {
+        if (m_stockShape.IsNull())
+            return;
+        const int id = m_nextStockId++;
+        const QString name = QStringLiteral("毛坯 %1").arg(id);
+        StockEntry entry;
+        entry.id = id;
+        entry.name = name;
+        entry.object = m_stockShape;
+        entry.selected = false;
+        m_createdStocks.push_back(entry);
+        m_stockShape = Mayo::GraphicsObjectPtr();
+        m_stockDimensions.clear();
+        this->reportStockCommitted(id, name);
+        m_view->Invalidate();
+    }
+
+    // 高亮某个已创建毛坯（树节点点击）；id 为 0 或无效时取消所有高亮。
+    void selectStockInternal(int id)
+    {
+        m_selectedStockId = id;
+        for (auto& entry : m_createdStocks) {
+            const bool sel = (entry.id == id);
+            if (entry.selected != sel) {
+                entry.selected = sel;
+                this->applyStockAppearance(entry.object, sel);
+            }
+        }
+        m_view->Invalidate();
+    }
+
     // 清除全部模型与刀路（打开项目时替换几何），并清空 GUI 端「模型」树。
     void clearAllModelsInternal()
     {
@@ -2713,12 +3338,21 @@ private:
         this->clearToolpathInternal();
         this->clearAptToolpathInternal();
         this->clearAptToolInternal();
+        this->clearStockInternal();
+        for (auto& entry : m_createdStocks) {
+            if (!entry.object.IsNull())
+                m_scene->eraseObject(entry.object);
+        }
+        m_createdStocks.clear();
+        m_nextStockId = 1;
+        m_selectedStockId = 0;
         m_selectedModelId = 0;
         m_nextModelId = 1;
         this->rebuildFlatState();
         if (m_viewport)
             QMetaObject::invokeMethod(m_viewport, [vp = m_viewport]() {
                 vp->resetModelEntries();
+                vp->resetStockEntries();
             }, Qt::QueuedConnection);
         m_view->Invalidate();
     }
@@ -2768,12 +3402,14 @@ private:
         auto object = Mayo::makeOccHandle<AIS_Shape>(compound);
         object->SetDisplayMode(AIS_WireFrame);
         object->SetColor(color);
-        object->Attributes()->SetLineAspect(
-            new Prs3d_LineAspect(color, Aspect_TOL_SOLID, width));
-        // 刀路常与模型表面共面（如面铣在工件顶面），深度值几乎相同会 z-fighting 而整体被
-        // 面片遮住。放到 Topmost 覆盖层（独立深度缓冲）绘制：刀路之间仍按真实深度互遮挡，
-        // 但不会被工件表面吃掉，便于路径检查。
-        object->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        // 线框边走 Drawer 的 WireAspect（不是 LineAspect），须把 Wire/Line 都设成同一线型/线宽。
+        // 给线 aspect 加「线深度偏移」（Aspect_POM_Line）：与模型表面共面的刀路（如面铣顶面）略微
+        // 拉向相机避免 z-fighting；同时仍留在默认深度层参与正常深度测试，走到模型背面的刀路会被
+        // 模型遮挡（不再放 Topmost 独立深度层贯穿到最前）。
+        const auto lineAspect = Mayo::makeOccHandle<Prs3d_LineAspect>(color, Aspect_TOL_SOLID, width);
+        lineAspect->Aspect()->SetPolygonOffsets(Aspect_POM_Line, 1.0f, 1.0f);
+        object->Attributes()->SetWireAspect(lineAspect);
+        object->Attributes()->SetLineAspect(lineAspect);
         return object;
     }
 
@@ -2883,11 +3519,13 @@ private:
         // 这里把 Wire/Line 两个 aspect 都设成同一线型/线宽，确保生效。
         const bool dashed = seg.value(QStringLiteral("dashed")).toBool();
         const Aspect_TypeOfLine lineType = dashed ? Aspect_TOL_DASH : Aspect_TOL_SOLID;
-        object->Attributes()->SetWireAspect(new Prs3d_LineAspect(color, lineType, 4.0));
-        object->Attributes()->SetLineAspect(new Prs3d_LineAspect(color, lineType, 4.0));
-        // 刀路常与模型表面共面（如面铣在工件顶面），深度值几乎相同会 z-fighting 而整体被
-        // 面片遮住。放到 Topmost 覆盖层（独立深度缓冲）绘制：刀路之间仍按真实深度互遮挡。
-        object->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        const auto lineAspect = Mayo::makeOccHandle<Prs3d_LineAspect>(color, lineType, 4.0);
+        // 给线 aspect 加「线深度偏移」（Aspect_POM_Line）：与模型表面共面的刀路略微拉向相机避免
+        // z-fighting；同时仍留在默认深度层参与正常深度测试，走到模型背面的刀路会被模型遮挡
+        // （不再放 Topmost 独立深度层贯穿到最前）。
+        lineAspect->Aspect()->SetPolygonOffsets(Aspect_POM_Line, 1.0f, 1.0f);
+        object->Attributes()->SetWireAspect(lineAspect);
+        object->Attributes()->SetLineAspect(lineAspect);
         return object;
     }
 
@@ -3301,6 +3939,18 @@ private:
         if (cubeOwner)
             return;   // 视图立方体：由 tryPickViewCube 处理，不参与模型拾取
 
+        // 毛坯拾取模式：点击模型 → 计算其包围盒写回 GUI，并解除拾取模式。
+        if (m_stockPickArmed) {
+            this->finishStockPick(owner);
+            return;
+        }
+
+        // 加工坐标系平面拾取模式：点击模型面 → 取平面法向与拾取点写回 GUI，并解除拾取模式。
+        if (m_mcsPickArmed) {
+            this->finishMcsPick(owner, px, py);
+            return;
+        }
+
         if (owner.IsNull()) {
             // 空白处：取消固定选中（悬停动态高亮由后续 hoverAt 更新）
             m_scene->clearSelection();
@@ -3401,8 +4051,10 @@ private:
             }
         }
         else if (!left && prevLeft) {
-            // 左键松开：拾取模式下若未发生拖动（原地点击），执行固定高亮拾取
-            if (!m_viewCubeHit && pickMode && !m_pickDragRotating)
+            // 左键松开：拾取模式下若未发生拖动（原地点击），执行固定高亮拾取。
+            // 毛坯拾取模式（m_stockPickArmed）/ 加工坐标系平面拾取模式（m_mcsPickArmed）下
+            // 即使当前拾取模式为「无」也执行拾取。
+            if (!m_viewCubeHit && (pickMode || m_stockPickArmed || m_mcsPickArmed) && !m_pickDragRotating)
                 this->pickAt(px, py);
         }
 
@@ -3504,11 +4156,24 @@ private:
     bool m_simStockBoundsValid = false;
     std::shared_ptr<const camx::sim::TriMesh> m_lastSimWorkpiece; // 最近一帧网格（切着色模式用）
     bool m_simSmoothShading = false;                              // 当前毛坯着色模式（默认哑光）
+    bool m_simStockHighlightable = false;                          // 当前毛坯是否可悬停高亮（渲染线程侧）
     std::vector<MachinePartEntry> m_machineParts;                 // 机床部件（独立于仿真对象）
     Mayo::GraphicsObjectPtr m_machineTool;                        // 机床刀具（独立于仿真刀具）
     bool m_machineToolVisible = true;                             // 机床刀具是否显示
     Mayo::GraphicsObjectPtr m_machineStock;                       // 机床仿真毛坯
     bool m_machineStockVisible = true;                            // 毛坯是否显示（偏好）
+    Mayo::GraphicsObjectPtr m_stockShape;                         // CAM 毛坯包围体（半透明盒/圆柱，独立于模型与仿真）
+    std::vector<Mayo::GraphicsObjectPtr> m_stockDimensions;       // 毛坯尺寸标注（虚线 + 数字，编辑预览时叠加）
+    std::vector<StockEntry> m_createdStocks;                      // 已创建毛坯（确定后固化，树节点点击高亮）
+    int m_nextStockId = 1;                                        // 下一个已创建毛坯 id
+    int m_selectedStockId = 0;                                    // 当前高亮的已创建毛坯 id（0 = 无）
+    bool m_stockPickArmed = false;                                // 一次性「拾取模型」模式是否就绪
+    bool m_stockPickNeedsRestore = false;                         // 拾取结束是否需恢复原拾取模式（临时切到体选择）
+    int m_stockPrevPickMode = int(GraphicsViewport::PickFace);    // 拾取前保存的原拾取模式
+    bool m_mcsPickArmed = false;                                  // 一次性「拾取平面」模式是否就绪（加工坐标系）
+    bool m_mcsPickNeedsRestore = false;                           // 拾取结束是否需恢复原拾取模式（临时切到面选择）
+    int m_mcsPickPrevPickMode = int(GraphicsViewport::PickFace);  // 拾取前保存的原拾取模式
+    std::vector<Mayo::GraphicsObjectPtr> m_mcsObjects;            // 已创建的加工坐标系三轴（AIS_Trihedron）
     camx::sim::Mat4 m_simPagesPose = camx::sim::Mat4::identity(); // 分页毛坯/刀具工件装夹矩阵
     bool m_simPagesPoseActive = false;
     bool m_simPagesVisible = true;
@@ -3746,6 +4411,17 @@ void GraphicsViewport::setSimulationSmoothShading(bool on)
     m_simSmoothShading = on;
     m_input->pendingSimSmooth = on ? 1 : 0;
     emit simulationSmoothShadingChanged();
+    update();
+}
+
+void GraphicsViewport::setSimulationStockHighlightable(bool on)
+{
+    // 仿真毛坯悬停高亮开关：普通仿真视口 true、机床仿真视口 false。
+    // 只改变渲染线程侧的选择模式，不重建几何、不改变仿真数据。
+    if (m_simStockHighlightable == on) return;
+    m_simStockHighlightable = on;
+    m_input->pendingSimStockHighlightable = on ? 1 : 0;
+    emit simulationStockHighlightableChanged();
     update();
 }
 
@@ -4141,6 +4817,98 @@ void GraphicsViewport::clearModels()
     // 打开项目时先清空旧工程的全部模型（渲染线程同时清空「模型」树与刀路）。
     m_input->pendingClearModels = true;
     update();
+}
+
+void GraphicsViewport::startStockPick()
+{
+    // 毛坯设置：进入一次性「拾取模型」模式，渲染线程在下次点击模型时计算包围盒写回。
+    m_input->pendingStockPick = true;
+    update();
+}
+
+void GraphicsViewport::cancelStockPick()
+{
+    m_input->pendingStockPickCancel = true;
+    update();
+}
+
+void GraphicsViewport::setStockShape(const QVariantMap& params, bool showDims)
+{
+    m_input->stockParams = params;
+    m_input->stockShowDims = showDims;
+    m_input->hasStockShape = true;
+    update();
+}
+
+void GraphicsViewport::clearStock()
+{
+    m_input->pendingStockClear = true;
+    update();
+}
+
+void GraphicsViewport::commitStock()
+{
+    // 毛坯设置「确定」：把当前预览毛坯固化为已创建毛坯（渲染线程登记并回写树节点）。
+    m_input->pendingCommitStock = true;
+    update();
+}
+
+void GraphicsViewport::selectStock(int id)
+{
+    // 「毛坯」树节点点击：高亮对应毛坯（0 = 取消高亮）。
+    m_input->pendingSelectStock = id;
+    update();
+}
+
+void GraphicsViewport::startFacePick()
+{
+    // 加工坐标系三面法：进入一次性「拾取平面」模式，下次点击模型平面时经 facePicked 写回。
+    m_input->pendingFacePick = true;
+    update();
+}
+
+void GraphicsViewport::cancelFacePick()
+{
+    m_input->pendingFacePickCancel = true;
+    update();
+}
+
+void GraphicsViewport::addMcs(const QVariantMap& mcs)
+{
+    // 加工坐标系「确定」：创建三轴显示（渲染线程），保留在视口中。
+    m_input->mcsParams = mcs;
+    m_input->hasMcs = true;
+    update();
+}
+
+void GraphicsViewport::updateFacePicked(const QVariantMap& face)
+{
+    emit facePicked(face);
+}
+
+void GraphicsViewport::updateStockBounds(const QVariantMap& bounds)
+{
+    if (m_stockBounds == bounds)
+        return;
+    m_stockBounds = bounds;
+    emit stockBoundsChanged();
+}
+
+void GraphicsViewport::addStockEntry(int id, const QString& name)
+{
+    QVariantMap entry;
+    entry[QStringLiteral("id")] = id;
+    entry[QStringLiteral("name")] = name;
+    m_stocks.append(entry);
+    emit stocksChanged();
+}
+
+void GraphicsViewport::resetStockEntries()
+{
+    if (m_stocks.isEmpty())
+        return;
+    m_stocks.clear();
+    emit stocksChanged();
 }
 
 void GraphicsViewport::exportFile(const QUrl& url)

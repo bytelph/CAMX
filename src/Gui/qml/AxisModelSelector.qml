@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 三轴仿真数据模型选择：2.5D Z-MAP 高度场 / Tri-Dexel 三向 Dexel。
 // 仅影响三轴场景；五轴 S 件固定使用 Tri-Dexel。变更在下次运行仿真时生效。
@@ -22,7 +23,7 @@ Item {
         spacing: 4
 
         Text {
-            text: "三轴数据模型"
+            text: Lang.t("三轴数据模型")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -41,7 +42,7 @@ Item {
             }
 
             ToolTip.visible: hover.hovered
-            ToolTip.text: "Z-MAP：三轴高度场，速度快；Tri-Dexel：三向 Dexel，与多轴一致"
+            ToolTip.text: Lang.t("Z-MAP：三轴高度场，速度快；Tri-Dexel：三向 Dexel，与多轴一致")
             ToolTip.delay: 400
 
             HoverHandler { id: hover }
@@ -49,7 +50,7 @@ Item {
 
         Text {
             visible: root.running
-            text: "下次运行生效"
+            text: Lang.t("下次运行生效")
             color: "#b45309"
             font.pixelSize: 9
             font.family: Theme.fontFamily

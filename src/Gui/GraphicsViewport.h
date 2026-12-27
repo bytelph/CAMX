@@ -71,10 +71,20 @@ class GraphicsViewport : public QQuickFramebufferObject {
     Q_PROPERTY(QVariantList models READ models NOTIFY modelsChanged)
     // 当前选中模型 id（0 = 无），供「模型」树高亮选中行。
     Q_PROPERTY(int selectedModelId READ selectedModelId NOTIFY selectedModelIdChanged)
+    // 毛坯（包围块/包围圆柱体）拾取结果：拾取模型后由渲染线程经 QueuedConnection 写回，
+    // 供「毛坯设置」对话框生成包围体。QVariantMap：{ minX, minY, minZ, maxX, maxY, maxZ }。
+    Q_PROPERTY(QVariantMap stockBounds READ stockBounds NOTIFY stockBoundsChanged)
+    // 已创建毛坯列表（每个元素 QVariantMap：{id, name}），由渲染线程 commitStock 后写回，
+    // 供左侧「操作 → 几何体 → 毛坯」树列出，点击节点可高亮对应毛坯。
+    Q_PROPERTY(QVariantList stocks READ stocks NOTIFY stocksChanged)
     // 仿真毛坯着色模式：false = MeshVS 哑光（默认）；true = AIS_Shape 光滑着色
     //（与扫掠体同款：平滑法线 + 默认材质高光）。
     Q_PROPERTY(bool simulationSmoothShading READ simulationSmoothShading
                    WRITE setSimulationSmoothShading NOTIFY simulationSmoothShadingChanged)
+    // 仿真毛坯（IPW）是否允许鼠标悬停高亮：true 时毛坯对象参与拾取，悬停整块高亮
+    //（普通仿真视口）；false 时毛坯不可拾取、不高亮（机床仿真视口）。
+    Q_PROPERTY(bool simulationStockHighlightable READ simulationStockHighlightable
+                   WRITE setSimulationStockHighlightable NOTIFY simulationStockHighlightableChanged)
     // 预览模式（刀具库「3D 窗口」）：白色背景、不显示视图立方体与原点坐标轴，只显示刀具模型。
     Q_PROPERTY(bool previewMode READ previewMode WRITE setPreviewMode NOTIFY previewModeChanged)
     // 中键（滚轮按键）框选放大时显示的橡皮筋矩形（视口逻辑像素坐标，左上角为原点），
@@ -137,8 +147,12 @@ public:
     bool originVisible() const { return m_originVisible; }
     QVariantList models() const { return m_models; }
     int selectedModelId() const { return m_selectedModelId; }
+    QVariantMap stockBounds() const { return m_stockBounds; }
+    QVariantList stocks() const { return m_stocks; }
     bool simulationSmoothShading() const { return m_simSmoothShading; }
     void setSimulationSmoothShading(bool on);
+    bool simulationStockHighlightable() const { return m_simStockHighlightable; }
+    void setSimulationStockHighlightable(bool on);
     bool previewMode() const { return m_input->previewMode; }
     void setPreviewMode(bool on);
     bool rubberBandVisible() const { return m_rubberBandVisible; }
@@ -160,6 +174,14 @@ public:
     void updateModelSelected(int id);
     // 由渲染线程经 QueuedConnection 写回：清空「模型」树（打开项目时替换全部几何）。
     void resetModelEntries();
+    // 由渲染线程经 QueuedConnection 写回：拾取模型后得到的包围盒（供「毛坯设置」对话框）。
+    void updateStockBounds(const QVariantMap& bounds);
+    // 由渲染线程经 QueuedConnection 写回：向「毛坯」树登记一个已创建的毛坯。
+    void addStockEntry(int id, const QString& name);
+    // 由渲染线程经 QueuedConnection 写回：清空「毛坯」树（打开项目时替换）。
+    void resetStockEntries();
+    // 由渲染线程经 QueuedConnection 写回：平面拾取结果（见 facePicked 信号）。
+    void updateFacePicked(const QVariantMap& face);
 
     // 导入模型（QML「导入模型」调用）：把文件路径交给渲染线程解析并替换当前显示几何。
     // 支持 STEP/IGES/BRep/STL/OBJ/PLY/VRML（按扩展名识别）。
@@ -232,6 +254,31 @@ public:
     // 清除所有已导入模型（打开项目时先清空旧工程的几何）。
     Q_INVOKABLE void clearModels();
 
+    // —— CAM 毛坯设置（Ribbon「毛坯」→ 毛坯设置对话框）——
+    // 进入一次性「拾取模型」模式：下次在 3D 视图点击模型时计算其包围盒并经 stockBounds 写回。
+    Q_INVOKABLE void startStockPick();
+    // 取消毛坯拾取模式（对话框取消/关闭时调用，不拾取）。
+    Q_INVOKABLE void cancelStockPick();
+    // 按参数显示/更新毛坯包围体（mode 0=包围块 / 1=包围圆柱体）。参数：
+    //   box：{ mode:0, cx, cy, cz, sx, sy, sz }；cylinder：{ mode:1, cx, cy, cz, d, h }。
+    // showDims=true 叠加尺寸标注（虚线 + 数字）用于编辑预览；确定后 false 隐藏标注。
+    Q_INVOKABLE void setStockShape(const QVariantMap& params, bool showDims);
+    // 清除毛坯包围体显示。
+    Q_INVOKABLE void clearStock();
+    // 把当前预览的毛坯包围体固化为一个「已创建毛坯」（登记到「几何体 → 毛坯」树，支持点击高亮）。
+    Q_INVOKABLE void commitStock();
+    // 高亮某个已创建毛坯（树节点点击调用）；id 为 0 或无效时取消高亮。
+    Q_INVOKABLE void selectStock(int id);
+
+    // —— CAM 加工坐标系（Ribbon「加工坐标」→ 三面法对话框）——
+    // 进入一次性「拾取平面」模式：下次在 3D 视图点击实体模型的平面时，把该面的法向与
+    // 拾取点经 facePicked 写回，并恢复原拾取模式。
+    Q_INVOKABLE void startFacePick();
+    // 取消平面拾取模式（对话框取消/关闭时调用）。
+    Q_INVOKABLE void cancelFacePick();
+    // 创建并显示加工坐标系（AIS_Trihedron）：mcs = { origin:[x,y,z], xAxis:[x,y,z], zAxis:[x,y,z] }。
+    Q_INVOKABLE void addMcs(const QVariantMap& mcs);
+
     // —— 仿真工件显示（由 SimulationController 在 GUI 线程调用）——
     // 独立的 AIS 对象，与导入模型 / 导出 / 显示模式解耦。
     //
@@ -296,7 +343,12 @@ signals:
     void originVisibleChanged();
     void modelsChanged();
     void selectedModelIdChanged();
+    void stockBoundsChanged();
+    void stocksChanged();
+    // 加工坐标系平面拾取结果：{ ok, normal:[x,y,z], point:[x,y,z], error? }。
+    void facePicked(const QVariantMap& face);
     void simulationSmoothShadingChanged();
+    void simulationStockHighlightableChanged();
     void previewModeChanged();
     void rubberBandVisibleChanged();
     void rubberBandChanged();
@@ -373,7 +425,20 @@ private:
         int aptRevealFullCount = 0;      // 渐进显示：已完整显示的段数
         QVariantMap aptRevealPartial;    // 渐进显示：当前段的部分几何（空 map = 无）
         bool pendingClearModels = false;   // 清除全部模型请求（GUI 线程写入，渲染线程消费后复位）
+        bool pendingStockPick = false;     // 待进入毛坯拾取模式（GUI 线程写入，渲染线程消费后复位）
+        bool pendingStockPickCancel = false; // 待取消毛坯拾取模式
+        bool pendingStockClear = false;    // 待清除毛坯包围体
+        bool hasStockShape = false;        // 有待显示/更新毛坯包围体请求
+        QVariantMap stockParams;           // 毛坯包围体参数（mode/cx/cy/cz/sx/sy/sz/d/h）
+        bool stockShowDims = true;         // 显示/更新毛坯时是否叠加尺寸标注（编辑预览 true，确定 false）
+        bool pendingCommitStock = false;   // 待把当前预览毛坯固化为「已创建毛坯」
+        int pendingSelectStock = -1;       // 待高亮的已创建毛坯 id（-1 = 无请求，0 = 取消高亮，>0 = 毛坯 id）
+        bool pendingFacePick = false;      // 待进入平面拾取模式（加工坐标系三面法）
+        bool pendingFacePickCancel = false; // 待取消平面拾取模式
+        bool hasMcs = false;               // 有待创建/显示的加工坐标系
+        QVariantMap mcsParams;             // 加工坐标系参数（origin/xAxis/yAxis/zAxis）
         int pendingSimSmooth = -1;       // 待切换的仿真毛坯着色模式（0=哑光/1=光滑）
+        int pendingSimStockHighlightable = -1; // 待切换的仿真毛坯高亮开关（0=不可拾取/1=可拾取）
         // 仿真工件显示（GUI 线程写入，渲染线程消费后清空）
         std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece; // 兼容路径:整网格
         // 分页显示:整体替换 / 增量更新 / 移除。
@@ -419,7 +484,10 @@ private:
     bool m_originVisible = true;         // 原点坐标系是否显示（默认显示）
     QVariantList m_models;               // 已导入模型列表（GUI 线程镜像，供「模型」树显示）
     int m_selectedModelId = 0;           // 当前选中模型 id（0 = 无）
+    QVariantMap m_stockBounds;           // 最近一次拾取模型的包围盒（GUI 线程镜像，供毛坯设置对话框）
+    QVariantList m_stocks;               // 已创建毛坯列表（GUI 线程镜像，供「毛坯」树）
     bool m_simSmoothShading = false;     // 仿真毛坯是否用光滑着色（默认 MeshVS 哑光）
+    bool m_simStockHighlightable = false; // 仿真毛坯是否可悬停高亮（普通仿真视口 true，机床视口 false）
 
     // 中键框选放大的橡皮筋矩形状态（GUI 线程维护，供 QML 覆盖层绘制）
     bool m_rubberBandVisible = false;

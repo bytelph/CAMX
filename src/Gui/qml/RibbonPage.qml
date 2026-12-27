@@ -55,6 +55,7 @@ Item {
                     title: modelData.name
                     actions: modelData.actions ? modelData.actions : []
                     rows: modelData.rows ? modelData.rows : 1
+                    large: modelData.large ? modelData.large : false
                     columns: modelData.columns ? modelData.columns : 1
                     cornerOptions: modelData.cornerOptions ? modelData.cornerOptions : []
                     cornerSelected: modelData.cornerSelected !== undefined ? modelData.cornerSelected : 0

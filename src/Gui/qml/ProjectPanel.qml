@@ -1,10 +1,11 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 左侧项目树：透明底板悬浮在 3D 视口之上，分「模型」「操作」两个标签页。
 //   · 模型：列出已导入的模型（每个文件一个节点，可点眼睛切换显示/隐藏、点击选中）。
-//   · 操作：工序/设置/结果的占位树（尚未接入 CAM 内核）。
+//   · 操作：只显示当前 ribbon 标签页对应模块的全部树形根节点（如 CAM：刀具 / 几何体 / 加工程序）；几何体与工序/刀路（含 APT 刀路）挂在「几何体」「加工程序」根节点下。
 // 右上角「« / »」按钮折叠/展开面板；右缘可拖拽改变展开宽度。
 Rectangle {
     id: panel
@@ -17,11 +18,29 @@ Rectangle {
     property var viewport: null
     // CAM 控制器（CamController）：提供工序列表与选中能力
     property var cam: null
+    // 仿真控制器（SimulationController）：供工序节点右键「SIM 仿真」做材料去除仿真
+    property var simController: null
     // 几何体节点列表（创建几何体对话框创建，属当前项目）
     property var geometryNodes: []
+    // 加工坐标系节点列表（「加工坐标」对话框三面法创建，属当前项目）
+    property var mcsNodes: []
+    // 软件预置的模块树根节点列表：每项是一棵树（同一 module 可有多个不同的根节点，
+    // 如 CAM 的「几何体」「加工程序」等），操作页只显示当前模块的全部根节点。
+    property var moduleTrees: []
+    // 当前 ribbon 标签页对应的模块（"CAD" / "CAM" / "SIM"；空串表示不过滤）
+    property string activeModule: ""
 
     // 当前标签页：0 = 模型，1 = 操作
     property int activeTab: 0
+
+    // 操作树当前焦点节点的唯一键（"stock:<id>" / "geometry:<index>" / "tool:<id>" / "operation:<id>"，
+    // 空串 = 无）。同一时刻只有一个节点高亮；焦点从毛坯节点切走时同步取消该毛坯在 3D 中的高亮。
+    property string focusedKey: ""
+    // 当前在 3D 视图中高亮的毛坯 id（0 = 无），对应被聚焦的毛坯节点。
+    property int highlightedStockId: 0
+    // 上次已同步到树焦点的当前工序 id（仅当前工序 id 真正变化时才移动焦点：
+    // applyParameters / generate 等也会发 currentOperationChanged，不能据此抢走焦点）
+    property string lastSyncedOperationId: ""
 
     // 折叠状态与展开宽度：右上角按钮切换折叠；右缘把手拖动改变展开宽度。
     property bool collapsed: false
@@ -32,6 +51,108 @@ Rectangle {
     // 强制不透明：右侧有弹出面板（如 APT 刀路面板）打开时置 true，让树面板保持实底，
     // 避免后面的弹出窗口内容透过树面板显示。由 CamxWindow 根据 aptPanel.visible 绑定。
     property bool forceOpaque: false
+    // 刀具库装配列表（项目数据，来自 CamxWindow.projectToolLibrary.assemblies）。
+    // 「刀具」树节点据此按类型分组显示各刀具。
+    property var toolLibrary: []
+
+    // 刀具库装配列表里带刀具的节点，按刀具类型（node.tool 标签）分组：
+    // 返回 [{ type:"球头刀", tools:[node, …] }, …]，供「刀具」树节点的类型分组与三层叶子显示。
+    function toolGroups() {
+        var groups = []
+        var idxByType = {}
+        var nodes = panel.toolLibrary || []
+        for (var i = 0; i < nodes.length; ++i) {
+            var n = nodes[i]
+            if (!n || !n.tool || n.tool === "")
+                continue
+            var type = n.tool
+            if (idxByType[type] === undefined) {
+                idxByType[type] = groups.length
+                groups.push({ type: type, tools: [] })
+            }
+            groups[idxByType[type]].tools.push(n)
+        }
+        return groups
+    }
+
+    // 单个刀具的简洁名称：D{直径}R{圆角}L{总长}（如 D10R5L100）；无参数时回退规格/刀号。
+    function toolName(node) {
+        var p = node && node.toolParams
+        if (p && Number(p.D) > 0) {
+            var r = (p.R !== undefined && p.R !== null) ? p.R : 0
+            var lt = (p.LT !== undefined && p.LT !== null) ? p.LT : 0
+            return "D" + p.D + "R" + r + "L" + lt
+        }
+        if (p && p.spec)
+            return p.spec
+        return (node && node.id) ? node.id : ""
+    }
+
+    // 取消当前毛坯在 3D 视图中的高亮（树焦点切走时调用）。
+    function clearStockHighlight() {
+        if (panel.highlightedStockId === 0)
+            return
+        panel.highlightedStockId = 0
+        if (panel.viewport)
+            panel.viewport.selectStock(0)
+    }
+
+    // 切换操作树焦点节点：焦点离开毛坯节点时取消毛坯 3D 高亮。
+    function setTreeFocus(key) {
+        if (panel.focusedKey === key)
+            return
+        panel.focusedKey = key
+        if (key.indexOf("stock:") !== 0)
+            panel.clearStockHighlight()
+    }
+
+    // 点击毛坯节点：设为焦点节点并在 3D 视图中高亮对应毛坯。
+    function focusStock(id) {
+        panel.focusedKey = "stock:" + id
+        panel.highlightedStockId = id
+        if (panel.viewport)
+            panel.viewport.selectStock(id)
+    }
+
+    // 清空操作树焦点（切到模型树、切换模块等）：同时取消毛坯 3D 高亮。
+    function clearTreeFocus() {
+        panel.focusedKey = ""
+        panel.clearStockHighlight()
+    }
+
+    // 切到「模型」页或切换模块（ribbon 标签页 → 另一棵模块树）时清空树焦点与毛坯高亮。
+    onActiveTabChanged: if (panel.activeTab === 0) panel.clearTreeFocus()
+    onActiveModuleChanged: panel.clearTreeFocus()
+
+    // 已创建毛坯被清空/重建（如打开项目）时丢弃失效的毛坯焦点。
+    Connections {
+        target: panel.viewport
+        function onStocksChanged() {
+            if (panel.highlightedStockId === 0 || !panel.viewport)
+                return
+            var stocks = panel.viewport.stocks || []
+            for (var i = 0; i < stocks.length; ++i) {
+                if (stocks[i].id === panel.highlightedStockId)
+                    return
+            }
+            panel.clearTreeFocus()
+        }
+    }
+
+    // 当前工序变化（新建/选中/删除工序）时把操作树焦点同步到对应工序节点。
+    Connections {
+        target: panel.cam
+        function onCurrentOperationChanged() {
+            var id = panel.cam ? panel.cam.currentOperationId : ""
+            if (id === panel.lastSyncedOperationId)
+                return
+            panel.lastSyncedOperationId = id
+            if (id !== "")
+                panel.setTreeFocus("operation:" + id)
+            else if (panel.focusedKey.indexOf("operation:") === 0)
+                panel.clearTreeFocus()
+        }
+    }
 
     width: collapsed ? collapsedWidth : expandedWidth
     Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
@@ -55,7 +176,7 @@ Rectangle {
         Text {
             width: parent.width - 24   // 留出右上角折叠按钮空间
             height: 28
-            text: "项目"
+            text: Lang.t("项目")
             color: "#1a1a1a"
             font.pixelSize: 12
             font.bold: true
@@ -76,7 +197,7 @@ Rectangle {
                 height: parent.height
                 Text {
                     anchors.centerIn: parent
-                    text: "模型"
+                    text: Lang.t("模型")
                     color: panel.activeTab === 0 ? "#1a1a1a" : "#8a8a8a"
                     font.pixelSize: 12
                     font.bold: panel.activeTab === 0
@@ -103,7 +224,7 @@ Rectangle {
                 height: parent.height
                 Text {
                     anchors.centerIn: parent
-                    text: "操作"
+                    text: Lang.t("操作")
                     color: panel.activeTab === 1 ? "#1a1a1a" : "#8a8a8a"
                     font.pixelSize: 12
                     font.bold: panel.activeTab === 1
@@ -146,7 +267,7 @@ Rectangle {
                 Text {
                     anchors.fill: parent
                     visible: modelList.count === 0
-                    text: "尚未导入模型\n（文件 → 导入模型，可多选）"
+                    text: Lang.t("尚未导入模型\n（文件 → 导入模型，可多选）")
                     color: "#8a8a8a"
                     font.pixelSize: 12
                     font.family: Theme.fontFamily
@@ -156,146 +277,215 @@ Rectangle {
                 }
             }
 
-            // —— 操作标签页：工序 / 设置 / 结果占位树 ——
+            // —— 操作标签页：只显示当前 ribbon 模块的全部树形根节点 ——
             Column {
                 anchors.fill: parent
                 visible: panel.activeTab === 1
 
-                TreeSection {
-                    title: "几何体 (Geometry)"
-                    expanded: true
+                Repeater {
+                    model: panel.moduleTrees.filter(function(t) {
+                        return panel.activeModule === "" || t.module === panel.activeModule
+                    })
 
-                    Repeater {
-                        model: panel.geometryNodes
-                        TreeRow {
-                            label: modelData.userName + "  ·  " + modelData.subtype
-                            level: 1
+                    TreeSection {
+                        // 每个模块的各个二级节点直接作为独立根节点（如 CAM 的「刀具」「几何体」「加工程序」）
+                        title: Lang.t(modelData.root)
+                        expanded: true
+                        // 显式指定可展开：折叠时子项隐藏，自动判断会丢失图标；
+                        // 「几何体」「加工程序」「刀具」始终有内容（至少显示空态提示）
+                        hasContent: modelData.kind === "geometry" || modelData.kind === "operations"
+                                    || modelData.kind === "tools"
+                        // 根节点点击也纳入操作树焦点：表头高亮显示当前节点位置
+                        selected: panel.focusedKey === "root:" + modelData.id
+                        onHeaderClicked: panel.setTreeFocus("root:" + modelData.id)
+
+                        // CAM「几何体」根节点下：几何体节点
+                        Repeater {
+                            model: modelData.kind === "geometry" ? panel.geometryNodes : []
+
+                            TreeRow {
+                                label: modelData.userName + "  ·  " + modelData.subtype
+                                level: 1
+                                selected: panel.focusedKey === "geometry:" + index
+                                onClicked: panel.setTreeFocus("geometry:" + index)
+                            }
                         }
-                    }
 
-                    Text {
-                        width: parent.width
-                        height: 22
-                        leftPadding: 30
-                        verticalAlignment: Text.AlignVCenter
-                        visible: panel.geometryNodes.length === 0
-                        text: "暂无几何体（CAM → 插入 → 创建几何）"
-                        color: "#9a9a9a"
-                        font.pixelSize: 12
-                        font.family: Theme.fontFamily
-                        elide: Text.ElideRight
-                    }
-                }
-                TreeSection {
-                    title: "设置 (Setup)"
-                    expanded: true
-                    TreeRow { label: "毛坯 (Stock)"; level: 1 }
-                    TreeRow { label: "刀具库"; level: 1 }
-                }
-                TreeSection {
-                    title: "工序 (Operations)"
-                    expanded: true
+                        // CAM「几何体」根节点下：「加工坐标系」分组——MCS 节点
+                        TreeSection {
+                            title: Lang.t("加工坐标系")
+                            level: 1
+                            expanded: true
+                            visible: modelData.kind === "geometry" && panel.mcsNodes.length > 0
+                            hasContent: true
+                            selected: panel.focusedKey === "group:mcs"
+                            onHeaderClicked: panel.setTreeFocus("group:mcs")
 
-                    ListView {
-                        id: operationList
-                        width: parent.width
-                        height: Math.min(contentHeight, 240)
-                        clip: true
-                        interactive: false
-                        model: panel.cam ? panel.cam.operations : []
-                        delegate: Rectangle {
-                            id: operationRow
-                            width: ListView.view.width
-                            height: 26
-                            radius: 3
-                            readonly property bool current:
-                                panel.cam && panel.cam.currentOperationId === modelData.id
-                            color: current ? "#d6e4f7"
-                                 : (opMouse.containsMouse ? "#d8d8d8" : "transparent")
+                            Repeater {
+                                model: modelData.kind === "geometry" ? panel.mcsNodes : []
 
-                            MouseArea {
-                                id: opMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                onClicked: function(mouse) {
-                                    if (!panel.cam)
-                                        return
-                                    if (mouse.button === Qt.RightButton) {
-                                        // 只有 APT 刀路节点提供「仿真」右键菜单
-                                        if (modelData.apt === true)
-                                            opMenu.popup()
-                                    } else {
-                                        panel.cam.selectOperation(modelData.id)
+                                TreeRow {
+                                    label: modelData.name
+                                    level: 2
+                                    selected: panel.focusedKey === "mcs:" + index
+                                    onClicked: panel.setTreeFocus("mcs:" + index)
+                                }
+                            }
+                        }
+
+                        // CAM「几何体」根节点下：「毛坯」分组——已创建毛坯（点击高亮对应模型）
+                        TreeSection {
+                            title: Lang.t("毛坯")
+                            level: 1
+                            expanded: true
+                            visible: modelData.kind === "geometry" && panel.viewport
+                                     && panel.viewport.stocks.length > 0
+                            hasContent: true
+                            selected: panel.focusedKey === "group:stock"
+                            onHeaderClicked: panel.setTreeFocus("group:stock")
+
+                            Repeater {
+                                model: (modelData.kind === "geometry" && panel.viewport)
+                                       ? panel.viewport.stocks : []
+
+                                TreeRow {
+                                    label: modelData.name
+                                    level: 2
+                                    selected: panel.focusedKey === "stock:" + modelData.id
+                                    onClicked: panel.focusStock(modelData.id)
+                                }
+                            }
+                        }
+
+                        // CAM「刀具」根节点下：按类型分组显示刀具库装配列表里的刀具
+                        // （类型节点为 1 级、具体刀具为 2 级，如 刀具 → 球头刀 → D10R5L100）
+                        Repeater {
+                            model: modelData.kind === "tools" ? panel.toolGroups() : []
+
+                            TreeSection {
+                                title: Lang.t(modelData.type)
+                                level: 1
+                                expanded: true
+                                hasContent: true
+                                selected: panel.focusedKey === "toolgroup:" + modelData.type
+                                onHeaderClicked: panel.setTreeFocus("toolgroup:" + modelData.type)
+
+                                Repeater {
+                                    model: modelData.tools
+
+                                    TreeRow {
+                                        readonly property string toolKey: "tool:" + ((modelData && modelData.id) ? modelData.id : index)
+                                        label: panel.toolName(modelData)
+                                        level: 2
+                                        selected: panel.focusedKey === toolKey
+                                        onClicked: panel.setTreeFocus(toolKey)
                                     }
                                 }
                             }
+                        }
 
-                            // 右键菜单：APT 刀路节点 → 仿真 / 停止仿真
-                            Menu {
-                                id: opMenu
-                                MenuItem {
-                                    text: panel.cam && panel.cam.aptSimulation.running
-                                          ? "停止仿真" : "仿真"
-                                    onTriggered: {
-                                        if (!panel.cam)
-                                            return
-                                        if (panel.cam.aptSimulation.running)
-                                            panel.cam.stopAptSimulation()
-                                        else
-                                            panel.cam.startAptSimulation()
-                                    }
-                                }
+                        // CAM「加工程序」根节点下：普通工序（直接挂在其下，1 级）
+                        Repeater {
+                            model: (modelData.kind === "operations" && panel.cam)
+                                   ? panel.cam.operations.filter(function(o) { return o.apt !== true }) : []
+                            delegate: operationRowDelegate
+                        }
+
+                        // CAM「加工程序」根节点下：「程序组」子节点——导入的 APT 刀路统一挂在这里（2 级）
+                        TreeSection {
+                            title: Lang.t("程序组")
+                            level: 1
+                            expanded: true
+                            visible: modelData.kind === "operations" && panel.cam
+                                     && panel.cam.operations.filter(function(o) { return o.apt === true }).length > 0
+                            hasContent: true
+                            selected: panel.focusedKey === "group:apt"
+                            onHeaderClicked: panel.setTreeFocus("group:apt")
+
+                            Repeater {
+                                model: (modelData.kind === "operations" && panel.cam)
+                                       ? panel.cam.operations.filter(function(o) { return o.apt === true }) : []
+                                delegate: operationRowDelegate
                             }
+                        }
 
-                            // 工序状态圆点：有效=绿，失败=红，未生成=灰
+                        // 「加工程序」空态提示
+                        Item {
+                            width: parent.width
+                            height: 22
+                            visible: modelData.kind === "operations"
+                                     && (!panel.cam || panel.cam.operations.length === 0)
                             Rectangle {
-                                id: stateDot
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
+                                x: 13
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 8
-                                height: 8
-                                radius: 4
-                                color: modelData.state === "valid" ? "#3a9a4a"
-                                     : (modelData.state === "failed" ? "#c8423a"
-                                     : (modelData.state === "out_of_date" ? "#d9a12b" : "#9aa0a8"))
+                                width: 19
+                                height: 1
+                                color: "#c9ced6"
                             }
-
                             Text {
-                                anchors.left: stateDot.right
-                                anchors.leftMargin: 6
-                                anchors.right: parent.right
-                                anchors.rightMargin: 6
+                                anchors.fill: parent
+                                leftPadding: 34
+                                verticalAlignment: Text.AlignVCenter
+                                text: Lang.t("暂无工序（CAM → 导入刀路 / 创建工序）")
+                                color: "#9a9a9a"
+                                font.pixelSize: 12
+                                font.family: Theme.fontFamily
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // 「几何体」空态提示
+                        Item {
+                            width: parent.width
+                            height: 22
+                            visible: modelData.kind === "geometry"
+                                     && panel.geometryNodes.length === 0
+                                     && panel.mcsNodes.length === 0
+                                     && (!panel.viewport || panel.viewport.stocks.length === 0)
+                            Rectangle {
+                                x: 13
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: modelData.name + " · " + modelData.stateText
-                                color: "#333333"
+                                width: 19
+                                height: 1
+                                color: "#c9ced6"
+                            }
+                            Text {
+                                anchors.fill: parent
+                                leftPadding: 34
+                                verticalAlignment: Text.AlignVCenter
+                                text: Lang.t("暂无几何体（CAM → 创建几何）")
+                                color: "#9a9a9a"
+                                font.pixelSize: 12
+                                font.family: Theme.fontFamily
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        // 「刀具」空态提示
+                        Item {
+                            width: parent.width
+                            height: 22
+                            visible: modelData.kind === "tools"
+                                     && panel.toolGroups().length === 0
+                            Rectangle {
+                                x: 13
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 19
+                                height: 1
+                                color: "#c9ced6"
+                            }
+                            Text {
+                                anchors.fill: parent
+                                leftPadding: 34
+                                verticalAlignment: Text.AlignVCenter
+                                text: Lang.t("暂无刀具（CAM → 刀具库）")
+                                color: "#9a9a9a"
                                 font.pixelSize: 12
                                 font.family: Theme.fontFamily
                                 elide: Text.ElideRight
                             }
                         }
                     }
-
-                    Text {
-                        width: parent.width
-                        height: 22
-                        leftPadding: 30
-                        verticalAlignment: Text.AlignVCenter
-                        visible: !panel.cam || panel.cam.operations.length === 0
-                        text: "暂无工序（CAM → 插入 → 创建工序）"
-                        color: "#9a9a9a"
-                        font.pixelSize: 12
-                        font.family: Theme.fontFamily
-                        elide: Text.ElideRight
-                    }
-                }
-                TreeSection {
-                    title: "结果"
-                    expanded: true
-                    TreeRow { label: "仿真结果"; level: 1 }
-                    TreeRow { label: "测量报告"; level: 1 }
                 }
             }
         }
@@ -359,6 +549,109 @@ Rectangle {
         onHoveredChanged: panel.hovered = hovered
     }
 
+    // 工序 / 刀路树节点（普通工序与导入的 APT 刀路共用）。
+    // rowLevel 由 apt 标记推导：普通工序挂在「加工程序」下为 1 级；APT 刀路挂在「程序组」下为 2 级
+    // （缩进 + 树形结构线整体右移 14px）。点击节点经 selectOperation 互斥显示（自动取消上一刀路）。
+    Component {
+        id: operationRowDelegate
+        Rectangle {
+            id: operationRow
+            width: parent.width
+            height: 26
+            radius: 3
+            readonly property int rowLevel: (modelData && modelData.apt === true) ? 2 : 1
+            // 节点高亮跟随操作树焦点（当前工序变化时由下方 Connections 同步到焦点）
+            readonly property bool focused: panel.focusedKey === "operation:" + modelData.id
+            color: focused ? "#d6e4f7"
+                 : (opMouse.containsMouse ? "#d8d8d8" : "transparent")
+
+            MouseArea {
+                id: opMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: function(mouse) {
+                    if (!panel.cam)
+                        return
+                    if (mouse.button === Qt.RightButton) {
+                        // APT 刀路节点提供「仿真」；已生成刀路的工序（含 APT）提供「SIM 仿真」。
+                        if (modelData.apt === true || modelData.generated === true)
+                            opMenu.popup()
+                    } else {
+                        panel.lastSyncedOperationId = modelData.id
+                        panel.setTreeFocus("operation:" + modelData.id)
+                        panel.cam.selectOperation(modelData.id)
+                    }
+                }
+            }
+
+            // 右键菜单：APT 节点 → 仿真（刀具沿刀路动画）/ 已生成工序 → SIM 仿真（材料去除）
+            Menu {
+                id: opMenu
+                MenuItem {
+                    visible: modelData.apt === true
+                    text: panel.cam && panel.cam.aptSimulation.running
+                          ? Lang.t("停止仿真") : Lang.t("仿真")
+                    onTriggered: {
+                        if (!panel.cam)
+                            return
+                        if (panel.cam.aptSimulation.running)
+                            panel.cam.stopAptSimulation()
+                        else
+                            panel.cam.startAptSimulation()
+                    }
+                }
+                MenuItem {
+                    visible: modelData.generated === true
+                    text: Lang.t("SIM 仿真")
+                    onTriggered: {
+                        if (!panel.cam)
+                            return
+                        panel.cam.selectOperation(modelData.id)
+                        panel.cam.simulateInSim(panel.simController)
+                    }
+                }
+            }
+
+            // 树形结构线：水平分支（父节点竖线 → 本行状态圆点）
+            Rectangle {
+                x: 13 + (operationRow.rowLevel - 1) * 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: 19
+                height: 1
+                color: "#c9ced6"
+            }
+
+            // 工序状态圆点：有效=绿，失败=红，未生成=灰
+            Rectangle {
+                id: stateDot
+                anchors.left: parent.left
+                anchors.leftMargin: 34 + (operationRow.rowLevel - 1) * 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: 8
+                height: 8
+                radius: 4
+                color: modelData.state === "valid" ? "#3a9a4a"
+                     : (modelData.state === "failed" ? "#c8423a"
+                     : (modelData.state === "out_of_date" ? "#d9a12b" : "#9aa0a8"))
+            }
+
+            Text {
+                anchors.left: stateDot.right
+                anchors.leftMargin: 6
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                text: Lang.td(modelData.name) + " · " + Lang.td(modelData.stateText)
+                color: "#333333"
+                font.pixelSize: 12
+                font.family: Theme.fontFamily
+                elide: Text.ElideRight
+            }
+        }
+    }
+
     // 模型列表行：选中高亮；点击选中，点眼睛切换显示/隐藏
     Component {
         id: modelDelegate
@@ -376,7 +669,11 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: { if (panel.viewport) panel.viewport.selectModel(modelData.id) }
+                onClicked: {
+                    panel.clearTreeFocus()
+                    if (panel.viewport)
+                        panel.viewport.selectModel(modelData.id)
+                }
             }
 
             // 眼睛（可见性）开关：勾选 = 显示

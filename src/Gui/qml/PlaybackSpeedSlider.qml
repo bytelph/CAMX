@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import CAMX.Theme 1.0
+import CAMX.Lang 1.0
 
 // 动画/面片更新播放速度滑块（0.02×..1.0×，1.0 = 最大速度）。
 // 只控制显示节奏（实时动画刷新/回放帧率），不修改仿真计算与 Z-MAP/Tri-Dexel 数据。
@@ -29,7 +30,7 @@ Item {
         spacing: 4
 
         Text {
-            text: "动画速度"
+            text: Lang.t("动画速度")
             color: Theme.textMuted
             font.pixelSize: 10
             font.family: Theme.fontFamily
@@ -84,14 +85,14 @@ Item {
                 }
 
                 ToolTip.visible: sliderMouse.containsMouse
-                ToolTip.text: "只调节动画/面片刷新速度，不改变底层仿真计算（Tri-Dexel / Z-MAP）"
+                ToolTip.text: Lang.t("只调节动画/面片刷新速度，不改变底层仿真计算（Tri-Dexel / Z-MAP）")
                 ToolTip.delay: 400
             }
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 38
-                text: root.speed >= 0.999 ? "最大" : Math.round(root.speed * 100) + "%"
+                text: root.speed >= 0.999 ? Lang.t("最大") : Math.round(root.speed * 100) + "%"
                 color: Theme.text
                 font.pixelSize: 10
                 font.family: Theme.fontFamily
