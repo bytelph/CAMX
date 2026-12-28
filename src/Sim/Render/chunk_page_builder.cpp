@@ -1,5 +1,7 @@
 #include "Sim/Render/chunk_page_builder.h"
 
+#include "Sim/Render/stock_cut_rim.h"
+
 #include <memory>
 #include <utility>
 
@@ -21,7 +23,21 @@ std::uint64_t pageContentHash(const std::vector<const ChunkMesh*>& chunks) {
     return h;
 }
 
-std::shared_ptr<const TriMesh> mergeChunkList(const std::vector<const ChunkMesh*>& chunks) {
+std::uint64_t chunkContentHash(const ChunkMesh& chunk) {
+    std::uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](std::uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    mix(chunk.meshVersion);
+    mix(static_cast<std::uint64_t>(chunk.vertices.size()));
+    mix(static_cast<std::uint64_t>(chunk.indices.size()));
+    return h;
+}
+
+std::shared_ptr<const TriMesh> mergeChunkList(const std::vector<const ChunkMesh*>& chunks,
+                                            const StockCutRimSmoother* smoother,
+                                            const Aabb* pageBounds) {
     auto out = std::make_shared<TriMesh>();
     std::size_t verts = 0;
     std::size_t tris = 0;
@@ -43,6 +59,7 @@ std::shared_ptr<const TriMesh> mergeChunkList(const std::vector<const ChunkMesh*
                                       base + cm->indices[k + 2]});
         }
     }
+    if (smoother != nullptr) smoother->smooth(*out, pageBounds);
     return out;
 }
 
@@ -50,7 +67,27 @@ std::shared_ptr<const TriMesh> mergeChunkList(const std::vector<const ChunkMesh*
 
 void ChunkPageBuilder::reset(const Aabb& stockBounds) {
     stockBounds_ = stockBounds;
+    chunkSize_ = 0.0;
+    smoother_.reset();
     posted_.clear();
+    postedChunks_.clear();
+}
+
+void ChunkPageBuilder::setChunkSize(double chunkSize) {
+    chunkSize_ = chunkSize > 0.0 ? chunkSize : 0.0;
+}
+
+void ChunkPageBuilder::setStockReferenceMesh(const TriMesh& stockMesh) {
+    smoother_ = std::make_shared<StockCutRimSmoother>(stockMesh);
+}
+
+Aabb ChunkPageBuilder::pageBounds(const ChunkCoord& key) const {
+    if (!(chunkSize_ > 0.0)) return {};
+    const double pageSize = chunkSize_ * static_cast<double>(kChunksPerPage);
+    const Vec3 mn{stockBounds_.min.x + static_cast<double>(key.x) * pageSize,
+                  stockBounds_.min.y + static_cast<double>(key.y) * pageSize,
+                  stockBounds_.min.z + static_cast<double>(key.z) * pageSize};
+    return {mn, {mn.x + pageSize, mn.y + pageSize, mn.z + pageSize}};
 }
 
 ChunkPageBatch ChunkPageBuilder::build(const std::map<ChunkCoord, ChunkMesh>& visible,
@@ -66,10 +103,52 @@ ChunkPageBatch ChunkPageBuilder::build(const std::map<ChunkCoord, ChunkMesh>& vi
         groups[pageOfChunk(kv.first)].push_back(&kv.second);
     }
 
+    // Chunk 级增量快照（回放时间轴用）：小粒度增量，避免每帧保存整页合并网格。
+    if (batch.replaceAll) {
+        postedChunks_.clear();
+        for (const auto& kv : visible) {
+            if (kv.second.empty()) continue;
+            batch.chunks.push_back(
+                {kv.first, std::make_shared<const ChunkMesh>(kv.second)});
+            postedChunks_[kv.first] = chunkContentHash(kv.second);
+        }
+    } else {
+        for (const auto& kv : visible) {
+            const std::uint64_t hash = chunkContentHash(kv.second);
+            const auto it = postedChunks_.find(kv.first);
+            if (kv.second.empty()) {
+                if (it != postedChunks_.end()) {
+                    batch.chunks.push_back(
+                        {kv.first, std::make_shared<const ChunkMesh>(kv.second)});
+                    postedChunks_.erase(it);
+                }
+                continue;
+            }
+            if (it == postedChunks_.end() || it->second != hash) {
+                batch.chunks.push_back(
+                    {kv.first, std::make_shared<const ChunkMesh>(kv.second)});
+                postedChunks_[kv.first] = hash;
+            }
+        }
+        for (auto it = postedChunks_.begin(); it != postedChunks_.end();) {
+            if (visible.find(it->first) == visible.end()) {
+                ChunkMesh empty;
+                batch.chunks.push_back(
+                    {it->first, std::make_shared<const ChunkMesh>(empty)});
+                it = postedChunks_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     if (batch.replaceAll) {
         posted_.clear();
         for (const auto& kv : groups) {
-            batch.pages.push_back({kv.first, mergeChunkList(kv.second)});
+            const Aabb pb = pageBounds(kv.first);
+            batch.pages.push_back(
+                {kv.first, mergeChunkList(kv.second, smoother_.get(),
+                                          chunkSize_ > 0.0 ? &pb : nullptr)});
             posted_[kv.first] = pageContentHash(kv.second);
         }
         return batch;
@@ -79,7 +158,10 @@ ChunkPageBatch ChunkPageBuilder::build(const std::map<ChunkCoord, ChunkMesh>& vi
         const std::uint64_t hash = pageContentHash(kv.second);
         const auto it = posted_.find(kv.first);
         if (it == posted_.end() || it->second != hash) {
-            batch.pages.push_back({kv.first, mergeChunkList(kv.second)});
+            const Aabb pb = pageBounds(kv.first);
+            batch.pages.push_back(
+                {kv.first, mergeChunkList(kv.second, smoother_.get(),
+                                          chunkSize_ > 0.0 ? &pb : nullptr)});
             posted_[kv.first] = hash;
         }
     }

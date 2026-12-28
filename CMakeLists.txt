@@ -28,7 +28,7 @@ elseif(CAMX_WITH_CGAL)
     message(WARNING "CAMX_WITH_CGAL=ON 但找不到 CGAL/Boost/Eigen 头文件，网格简化已禁用")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 QuickLayouts OpenGL QuickDialogs2)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 QuickLayouts OpenGL QuickDialogs2 Network)
 
 if(CAMX_WITH_OCCT)
     # OCCT 安装位置（本机：D:/OCCT/OCCT-install-release）

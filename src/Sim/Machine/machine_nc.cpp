@@ -162,6 +162,92 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
     return program;
 }
 
+namespace {
+
+// 判断某个旋转寄存器是否位于转台侧(工件装夹 attach 的父链上)。
+bool isTableRotaryAxis(const MachineDefinition& def, AxisRegister reg) {
+    const int axisIndex = def.findByRegister(reg);
+    if (axisIndex < 0) return false;
+    const int attach = def.findWorkpieceAttach();
+    if (attach < 0) return false;
+    const int n = static_cast<int>(def.components.size());
+    int cur = attach;
+    int guard = 0;
+    while (cur >= 0 && cur < n && guard++ <= n) {
+        if (cur == axisIndex) return true;
+        cur = def.components[static_cast<std::size_t>(cur)].parent;
+    }
+    return false;
+}
+
+} // namespace
+
+MachineNcProgram machineNcFromNc(const camx::nc::Program& program) {
+    MachineNcProgram out;
+    out.ok = program.ok;
+    out.error = program.error;
+    out.skipped = program.skipped;
+    out.unsupported = program.unsupported;
+    out.blocks.reserve(program.blocks.size());
+    for (const camx::nc::Block& src : program.blocks) {
+        MachineNcBlock block;
+        switch (src.kind) {
+            case camx::nc::MoveKind::Linear: block.kind = MachineMoveKind::Linear; break;
+            case camx::nc::MoveKind::Arc: block.kind = MachineMoveKind::Arc; break;
+            default: block.kind = MachineMoveKind::Rapid; break;
+        }
+        switch (src.plane) {
+            case camx::nc::Plane::XZ: block.plane = MachinePlane::XZ; break;
+            case camx::nc::Plane::YZ: block.plane = MachinePlane::YZ; break;
+            default: block.plane = MachinePlane::XY; break;
+        }
+        block.line = src.line;
+        for (int k = 0; k < 6; ++k) {
+            block.hasWord[k] = src.hasWord[k];
+            block.word[k] = src.word[k];
+        }
+        block.clockwise = src.clockwise;
+        block.hasI = src.hasI;
+        block.hasJ = src.hasJ;
+        block.hasK = src.hasK;
+        block.i = src.i;
+        block.j = src.j;
+        block.k = src.k;
+        block.incremental = src.incremental;
+        block.rtcp = src.rtcp;
+        block.machineCoords = src.machineCoords;
+        block.workOffset = src.workOffset;
+        block.tool = src.tool;
+        block.feed = src.feed;
+        out.blocks.push_back(block);
+    }
+    return out;
+}
+
+MachineNcProgram machineNcFromNc(const camx::nc::Program& program,
+                                 const MachineDefinition& def) {
+    MachineNcProgram out = machineNcFromNc(program);
+    if (!out.ok || program.dialect != "heidenhain") return out;
+
+    // 海德汉转台旋转轴采用扩展左手定则:与右手定则运动学取反。
+    const AxisRegister regs[3] = {AxisRegister::A, AxisRegister::B, AxisRegister::C};
+    const int wordIndex[3] = {3, 4, 5};
+    bool flip[3] = {false, false, false};
+    bool anyFlip = false;
+    for (int i = 0; i < 3; ++i) {
+        flip[i] = isTableRotaryAxis(def, regs[i]);
+        if (flip[i]) anyFlip = true;
+    }
+    if (!anyFlip) return out;
+    for (MachineNcBlock& block : out.blocks) {
+        for (int i = 0; i < 3; ++i) {
+            if (flip[i] && block.hasWord[wordIndex[i]])
+                block.word[wordIndex[i]] = -block.word[wordIndex[i]];
+        }
+    }
+    return out;
+}
+
 MachineNcProgram parseMachineNcFile(const std::string& path, std::size_t maxLines) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {

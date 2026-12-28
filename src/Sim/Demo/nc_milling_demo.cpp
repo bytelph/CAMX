@@ -1,5 +1,6 @@
 #include "Sim/Demo/nc_milling_demo.h"
 
+#include "Nc/nc_dialect.h"
 #include "Sim/Chunk/async_chunk_builder.h"
 #include "Sim/Chunk/chunk_manager.h"
 #include "Sim/Chunk/chunk_mapping.h"
@@ -10,6 +11,7 @@
 #include "Sim/NC/nc_program.h"
 #include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Pipeline/motion_segment_processor.h"
+#include "Sim/Render/chunk_edge_stitch.h"
 #include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Stock/mesh_stock.h"
 #include "Sim/Stock/stl_reader.h"
@@ -65,7 +67,8 @@ TriMesh mergeVisible(const std::map<ChunkCoord, ChunkMesh>& visible) {
 
 template <typename Model>
 std::size_t rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
-                                 std::map<ChunkCoord, ChunkMesh>& visible) {
+                                 std::map<ChunkCoord, ChunkMesh>& visible,
+                                 const Vec3& chunkOrigin, double chunkSize) {
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
     if (reqs.empty()) return 0;
     const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
@@ -77,6 +80,8 @@ std::size_t rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
         [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
         AsyncChunkConfig{workers, pending});
     std::size_t collected = 0;
+    std::vector<ChunkCoord> rebuilt;
+    rebuilt.reserve(reqs.size());
     auto publishOne = [&](ChunkBuildOutput& out) {
         ++collected;
         if (!out.ok) {
@@ -84,7 +89,10 @@ std::size_t rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
             return;
         }
         const PublishResult pr = chunks.publish(out.coord, out.mesh, out.sourceVersion);
-        if (pr == PublishResult::Accepted) visible[out.coord] = std::move(out.mesh);
+        if (pr == PublishResult::Accepted) {
+            visible[out.coord] = std::move(out.mesh);
+            rebuilt.push_back(out.coord);
+        }
         chunks.markUploaded(out.coord, out.sourceVersion);
     };
     for (const ChunkRebuildRequest& req : reqs) {
@@ -96,6 +104,9 @@ std::size_t rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
     }
     while (collected < reqs.size())
         for (ChunkBuildOutput& out : builder.waitCollect(50)) publishOne(out);
+    // 重建密网格块与相邻初始毛坯块(2 三角形大面片)共享块边界时插入邻块顶点，
+    // 消除 T 型接缝/锯齿/漏洞。
+    stitchStockChunkBoundaries(visible, rebuilt, chunkOrigin, chunkSize);
     return collected;
 }
 
@@ -190,16 +201,24 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             }
         }
 
-        // ---- 1. 解析 NC ----
+        // ---- 1. 解析 NC(多方言解析模块自动识别:标准 G 代码 / 海德汉等)----
         status(callbacks, "解析 NC 程序…");
-        const NcProgram program = parseNcFile(job.ncPath, job.maxNcLines);
+        const camx::nc::Program ncProgram =
+            camx::nc::DialectRegistry::instance().parseFile(job.ncPath);
+        NcProgram program;
+        if (!ncProgram.ok) {
+            program.ok = false;
+            program.error = ncProgram.error;
+        } else {
+            program = ncProgramFromNc(ncProgram, job.maxNcLines);
+        }
         if (!program.ok) {
             summary.message = program.error;
             return summary;
         }
         if (program.hasRotaryMotion) {
-            summary.message = "NC 包含非零 A/C 旋转轴，本三轴 Z-MAP 路径不支持；"
-                              "四轴/3+2/五轴联动请使用 Tri-Dexel 引擎";
+            summary.message = "NC 包含非零旋转轴（A/B/C），本三轴材料去除路径不支持；"
+                              "多轴/五轴程序请使用机床仿真";
             return summary;
         }
         std::size_t totalBlocks = program.moves.size();
@@ -219,6 +238,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             summary.message = stl.error;
             return summary;
         }
+        if (callbacks.onStockMesh) callbacks.onStockMesh(stl.mesh);
         if (job.adaptGridToSmallTool) {
             double minD = 1e300;
             for (std::size_t i = 0; i < totalBlocks && i < program.moves.size(); ++i)
@@ -282,6 +302,9 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                 summary.cancelled = true;
                 return summary;
             }
+            // 首帧毛坯直显后开启显示侧修棱（只作用于显示页，不改 Tri-Dexel 真值）。
+            pageBuilder.setChunkSize(job.chunkSize);
+            pageBuilder.setStockReferenceMesh(stl.mesh);
 
             std::map<int, NcToolRuntime> tools =
                 buildToolRuntimes(job, program, totalBlocks, job.dexelStep);
@@ -435,7 +458,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                     !job.finalOnlyBatch && i < totalBlocks && i > frameFirst;
                 if (frameUpdate) {
                     const Clock::time_point tRebuild = Clock::now();
-                    rebuildDirtyParallel(model, chunks, visible);
+                    rebuildDirtyParallel(model, chunks, visible, stockAabb.min,
+                                         job.chunkSize);
                     rebuildSeconds += secondsSince(tRebuild);
                     const int percent =
                         static_cast<int>(100.0 * static_cast<double>(processed) /
@@ -449,7 +473,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
 
             status(callbacks, "重建最终网格…");
             const Clock::time_point tFinal = Clock::now();
-            rebuildDirtyParallel(model, chunks, visible);
+            rebuildDirtyParallel(model, chunks, visible, stockAabb.min, job.chunkSize);
             rebuildSeconds += secondsSince(tFinal);
             emitPreview({processed, totalBlocks, 100}, false);
 
@@ -652,7 +676,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                 !job.finalOnlyBatch && i < totalBlocks && i > frameFirst;
             if (frameUpdate) {
                 const Clock::time_point tRebuild = Clock::now();
-                rebuildDirtyParallel(model, chunks, visible);
+                rebuildDirtyParallel(model, chunks, visible, stockAabb.min,
+                                     job.chunkSize);
                 rebuildSeconds += secondsSince(tRebuild);
                 const int percent =
                     static_cast<int>(100.0 * static_cast<double>(processed) /
@@ -668,7 +693,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
         // ---- 4. 最终重建与预览（收尾帧）----
         status(callbacks, "重建最终网格…");
         const Clock::time_point tFinal = Clock::now();
-        rebuildDirtyParallel(model, chunks, visible);
+        rebuildDirtyParallel(model, chunks, visible, stockAabb.min, job.chunkSize);
         rebuildSeconds += secondsSince(tFinal);
 
         emitPreview({processed, totalBlocks, 100}, false);

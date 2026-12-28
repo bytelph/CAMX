@@ -1,0 +1,231 @@
+<QJMachine Name="Lathe_3Axis_M08SY" MachineType="Lathe" MachineVersion="0.1">
+    <Component Name="Base" Type="base" Subsystem="1" Draw="translucent">
+        <Attach></Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="130" G="131" B="128"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="90" J="0" K="90"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Base.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="0.707106781187" Y="0.707106781187" Z="0"/>
+                <MatrixYAxis X="-0.707106781187" Y="0.707106781187" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Z" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="96" G="96" B="96"/>
+        <Position X="0" Y="0" Z="589"/>
+        <Rotation I="0" J="0" K="45"/>
+        <Link Axis="Z" Register="Z" MaxLinearVelocity="5080" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <Block Length="584.20000000000005" Width="76.200000000000003" Height="304.80000000000001">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="25.399999999999999" Y="-388.9502" Z="273.685"/>
+            </ModelMatrix>
+        </Block>
+        <Block Length="584.20000000000005" Width="19.050000000000001" Height="38.100000000000001">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="25.399999999999999" Y="-312.75020000000001" Z="299.08499999999998"/>
+            </ModelMatrix>
+        </Block>
+        <Block Length="584.20000000000005" Width="19.050000000000001" Height="38.100000000000001">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="25.399999999999999" Y="-312.75020000000001" Z="514.98500000000001"/>
+            </ModelMatrix>
+        </Block>
+    </Component>
+    <Component Name="X" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Z</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="96" G="96" B="96"/>
+        <Position X="508" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="X" MaxLinearVelocity="5080" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <Block Length="381" Width="508" Height="304.80000000000001">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="-203.19999999999999" Y="-293.7002" Z="273.685"/>
+            </ModelMatrix>
+        </Block>
+        <Block Length="38.100000000000001" Width="508" Height="19.050000000000001">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="-101.59999999999999" Y="-287.35019999999997" Z="254.63499999999999"/>
+            </ModelMatrix>
+        </Block>
+        <Block Length="38.100000000000001" Width="508" Height="19.050000000000001">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="63.5" Y="-287.35019999999997" Z="254.63499999999999"/>
+            </ModelMatrix>
+        </Block>
+    </Component>
+    <Component Name="Y" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>X</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="153" G="157" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Y" Register="Y" MaxLinearVelocity="5080" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <Block Length="254" Width="254" Height="50.799999999999997">
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="-127" Y="-120.65000000000001" Z="203.19999999999999"/>
+            </ModelMatrix>
+        </Block>
+    </Component>
+    <Component Name="Turret" Type="gang_tooling_post" Subsystem="1" Draw="shaded">
+        <Attach>Y</Attach>
+        <Turret TurretLocation="UpperTurret"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="96" G="96" B="96"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Turret.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="-508" Y="0" Z="-589"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Turret Position 1" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="1" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="-209.99958000000001" Y="0" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 3" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="3" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="-104.99852" Y="181.864" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="-60"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 4" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="4" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="0" Y="209.99958000000001" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="-90"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 5" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="5" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="104.99852" Y="181.864" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="-120"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 6" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="6" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="181.864" Y="104.99852" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="-150"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 7" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="7" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="209.99958000000001" Y="0" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="180"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 8" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="8" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="181.864" Y="-104.99852" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="150"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 9" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="9" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="104.99852" Y="-181.864" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="120"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 10" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="10" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="0" Y="-209.99958000000001" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="90"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 11" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="11" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="-104.99852" Y="-181.864" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="60"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Turret Position 12" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Turret</Attach>
+        <Tool TurretIndex="12" Type="fixed"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="-181.864" Y="-104.99852" Z="65.252600000000001"/>
+        <Rotation I="0" J="0" K="30"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="C" Type="rotary" Subsystem="*1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="147" G="112" B="219"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="C" MaxLinearVelocity="5080" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle" Type="spindle" Subsystem="*1" Draw="shaded">
+        <Attach>C</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="96" G="96" B="96"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>Spindle.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Main_Spindle_Attach" Type="attach" Subsystem="*1" Draw="shaded">
+        <Attach>Spindle</Attach>
+        <Spindle SpindleType="MainSpindle"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="255" G="0" B="0"/>
+        <Position X="0" Y="0" Z="91"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+</QJMachine>

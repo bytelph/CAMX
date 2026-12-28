@@ -106,6 +106,20 @@ struct TriangleRingDemo {
 
 TriangleRingDemo buildTriangleRingDemo(double dexelStep, int segmentsPerSide = 12);
 
+// 三轴 S 线铣削演示:
+//   - 毛坯 100×60×20;
+//   - Φ6 平底刀沿 S 形曲线走一刀：上、下两段半径 12 的半圆弧相切于 (50,30)
+//     （上弧圆心 (50,42) 向右凸、下弧圆心 (50,18) 向左凸，y 范围 6..54）；
+//   - 刀尖 z=18（切深 2 mm），刀轴始终 +Z，每段半圆 segmentsPerArc 段。
+// 结果:S 形槽槽底 z=18，其余表面保持 z=20。
+struct SLineDemo {
+    RectangularStockSpec spec;
+    ZMapModel stock;
+    DemoOperation op;
+};
+
+SLineDemo buildSLineDemo(double dexelStep, int segmentsPerArc = 12);
+
 // 三轴综合测试：把 3 轴各演示特征放到同一块毛坯上（150×80×20，顶面 z=20）：
 //   - 两层圆环：Φ6 平底刀，圆心 (24,24)、路径半径 15，z=18→下刀→z=16；
 //   - 方形环槽：Φ6 平底刀，中心 (70,24)、边长 30，z=18；

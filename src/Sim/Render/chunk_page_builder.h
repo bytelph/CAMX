@@ -11,9 +11,12 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace camx::sim {
+
+class StockCutRimSmoother;
 
 struct ChunkPageBatch {
     Aabb stockBounds{};
@@ -21,17 +24,30 @@ struct ChunkPageBatch {
     std::vector<ChunkCoord> removals;
     bool replaceAll = false;
     bool fit = false;
+    // 动画回放用 Chunk 级增量：replaceAll 时给出全部可见 Chunk 快照，
+    // 否则只给出内容变化的 Chunk 快照（空网格表示该 Chunk 已无材料）。
+    std::vector<std::pair<ChunkCoord, std::shared_ptr<const ChunkMesh>>> chunks;
 };
 
 class ChunkPageBuilder {
 public:
     void reset(const Aabb& stockBounds);
 
+    // 可选:设置后对重建页执行显示侧毛坯/切削交线修顺(不改 Tri-Dexel 真值)。
+    // chunkSize 用于计算页世界 AABB 并冻结页边界顶点，避免相邻页出现裂缝。
+    void setChunkSize(double chunkSize);
+    void setStockReferenceMesh(const TriMesh& stockMesh);
+
     ChunkPageBatch build(const std::map<ChunkCoord, ChunkMesh>& visible, bool fit);
 
 private:
+    Aabb pageBounds(const ChunkCoord& key) const;
+
     Aabb stockBounds_{};
+    double chunkSize_ = 0.0;
+    std::shared_ptr<const StockCutRimSmoother> smoother_;
     std::map<ChunkCoord, std::uint64_t> posted_;
+    std::map<ChunkCoord, std::uint64_t> postedChunks_;
 };
 
 } // namespace camx::sim

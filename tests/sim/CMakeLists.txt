@@ -491,3 +491,14 @@ add_test(NAME sim.nc_milling_demo COMMAND test_sim_nc_milling_demo)
 add_test(NAME sim.roi_fast_path COMMAND test_sim_roi_fast_path)
 add_test(NAME sim.bench_sweep_error COMMAND bench_sweep_error)
 add_test(NAME sim.bench_chunk_size COMMAND bench_chunk_size)
+
+add_executable(test_sim_stock_cut_rim
+    test_stock_cut_rim.cpp
+)
+target_link_libraries(test_sim_stock_cut_rim PRIVATE camx_sim)
+
+add_executable(test_sim_stock_cut_split
+    test_stock_cut_split.cpp
+)
+target_link_libraries(test_sim_stock_cut_split PRIVATE camx_sim)
+add_test(NAME sim.stock_cut_split COMMAND test_sim_stock_cut_split)

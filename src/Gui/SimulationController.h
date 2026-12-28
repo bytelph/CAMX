@@ -159,6 +159,10 @@ public:
     Q_INVOKABLE void runSquareRingDemo();
     // 启动三轴三角环槽铣削测试:Φ6 平底刀沿边长 30 的等边三角形走一圈,切深 2 mm。
     Q_INVOKABLE void runTriangleRingDemo();
+    Q_INVOKABLE void runSLineDemo();
+    // 毛坯设定：按参数生成方块 STL（长 X / 宽 Y / 高 Z，顶面中心在原点、Z 轴朝上），
+    // 返回临时 STL 文件本地路径；参数无效或写失败返回空串。
+    Q_INVOKABLE QString generateBoxStockStl(double length, double width, double height);
     // 启动三轴综合测试:双刀直线、球头下刀、两层圆环、方环、三角环放在同一毛坯中。
     Q_INVOKABLE void runCombinedDemo();
     // 启动 NC 文件仿真:用户在界面上选择 NC 程序、毛坯 STL 与刀具参数 D/L/R;
@@ -228,6 +232,7 @@ private:
         FlatCircle,
         SquareRing,
         TriangleRing,
+        SLine,
         ThreeAxisCombined,
         NcMilling
     };
@@ -284,6 +289,8 @@ private:
                              camx::sim::SimulationModelKind modelKind);
     void runWorkerSquareRing(std::uint64_t generation, double dexelStep, bool finalOnly,
                              camx::sim::SimulationModelKind modelKind);
+    void runWorkerSLine(std::uint64_t generation, double dexelStep, bool finalOnly,
+                        camx::sim::SimulationModelKind modelKind);
     void runWorkerTriangleRing(std::uint64_t generation, double dexelStep, bool finalOnly,
                                camx::sim::SimulationModelKind modelKind);
     void runWorkerCombined(std::uint64_t generation, double dexelStep, bool finalOnly,
@@ -390,6 +397,12 @@ private:
     // 用基线 + 第 1..step 段的变化重建该帧并同步视口。
     void applyScrubFrame(int step);
     void applyPageScrubFrame(int frameIndex);
+    // 记录一帧分页回放快照;历史超过内存预算时按帧间隔减半合并(保留首尾),
+    // 避免长时间五轴 NC 仿真把每帧整页网格全部常驻内存。
+    void recordScrubFrame(ScrubFrame frame);
+    void thinScrubHistory();
+    void recordPageScrubFrame(PageScrubFrame frame);
+    void thinPageScrubHistory();
     int timelineFrameCount() const;
     int timelineFrameStep(int frameIndex) const;
     void applyTimelineFrame(int frameIndex, bool updateDisplayStep);
@@ -461,6 +474,7 @@ private:
     // NC 文件仿真选中的输入文件(GUI 线程写入,启动 worker 前固定)。
     QString m_ncFilePath;
     QString m_blankFilePath;
+    QString m_generatedBlankPath; // 参数生成方块 STL 的临时文件（下次生成前删除旧文件）
     double m_ncToolDiameter = 33.0;
     double m_ncToolLength = 50.0;
     double m_ncToolCornerRadius = 0.0;
@@ -498,6 +512,11 @@ private:
     TimelineMode m_timelineMode = TimelineMode::None;
     std::shared_ptr<const ScrubBaseline> m_scrubBaseline;
     std::vector<ScrubFrame> m_scrubFrames; // [0]=初始毛坯,[k]=第 k 段之后
+    std::size_t m_scrubHistoryBytes = 0;  // Chunk 回放快照占用估算(字节)
+    // Chunk 回放顺序播放镜像（与视口页集合对应，用于只增量更新受影响页）。
+    std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::ChunkMesh>>
+        m_scrubCurrentChunks;
+    bool m_scrubChunkMirrorValid = false;
     camx::sim::Aabb m_pageScrubStockBounds;
     std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::TriMesh>>
         m_pageScrubBaseline;
@@ -506,6 +525,7 @@ private:
         m_pageScrubCurrent;
     bool m_pageScrubMirrorValid = false;
     std::vector<PageScrubFrame> m_pageScrubFrames;
+    std::size_t m_pageScrubHistoryBytes = 0; // 回放快照页网格占用估算(字节)
     bool m_timelinePlaying = false;
     qreal m_playbackSpeed = 1.0;
     QTimer* m_playTimer = nullptr;

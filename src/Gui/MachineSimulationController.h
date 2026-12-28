@@ -36,6 +36,9 @@ class QTimer;
 class MachineSimulationController : public QObject {
     Q_OBJECT
     Q_PROPERTY(GraphicsViewport* viewport READ viewport WRITE setViewport NOTIFY viewportChanged)
+    // 同框对比右侧「普通仿真」视口：理论工件模型同样显示（工件坐标系，单位矩阵位姿）。
+    Q_PROPERTY(GraphicsViewport* secondaryViewport READ secondaryViewport
+                   WRITE setSecondaryViewport NOTIFY secondaryViewportChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString machineName READ machineName NOTIFY machineNameChanged)
     Q_PROPERTY(QString machineInfo READ machineInfo NOTIFY machineInfoChanged)
@@ -50,6 +53,9 @@ class MachineSimulationController : public QObject {
                    NOTIFY showEnclosureChanged)
     Q_PROPERTY(bool showTool READ showTool WRITE setShowTool NOTIFY showToolChanged)
     Q_PROPERTY(bool showStock READ showStock WRITE setShowStock NOTIFY showStockChanged)
+    // 理论工件模型显示开关（仅显示对照，不参与切削）。
+    Q_PROPERTY(bool showWorkpiece READ showWorkpiece WRITE setShowWorkpiece
+                   NOTIFY showWorkpieceChanged)
     // 机床门开/关状态（工具栏开门按钮；带平滑动画）。
     Q_PROPERTY(bool doorOpen READ doorOpen WRITE setDoorOpen NOTIFY doorOpenChanged)
     // 当前窗口视图是否显示机床（普通仿真模式下隐藏但保留全部状态，不重置）。
@@ -66,6 +72,8 @@ public:
 
     GraphicsViewport* viewport() const { return m_viewport; }
     void setViewport(GraphicsViewport* viewport);
+    GraphicsViewport* secondaryViewport() const { return m_secondaryViewport; }
+    void setSecondaryViewport(GraphicsViewport* viewport);
 
     QString status() const { return m_status; }
     QString machineName() const { return m_machineName; }
@@ -83,6 +91,8 @@ public:
     void setShowTool(bool show);
     bool showStock() const { return m_showStock; }
     void setShowStock(bool show);
+    bool showWorkpiece() const { return m_showWorkpiece; }
+    void setShowWorkpiece(bool show);
     bool doorOpen() const { return m_doorOpen; }
     void setDoorOpen(bool open);
     bool machineVisible() const { return m_machineVisible; }
@@ -106,9 +116,12 @@ public:
                                              double offsetX, double offsetY, double offsetZ);
     // 内置示例刀路统一入口(与普通仿真 Ribbon 动作一一对应):
     //   0 五轴位姿示例, 1 三轴综合, 2 三轴双刀, 3 球头下刀,
-    //   4 平底刀铣圆, 5 平底刀铣方, 6 平底刀铣三角, 7 五轴 S 件。
+    //   4 平底刀铣圆, 5 平底刀铣方, 6 平底刀铣三角, 7 五轴 S 件,
+    //   8 平底刀铣S线。
     Q_INVOKABLE void startBuiltinDemo(int kind, double toolLength, double toolDiameter,
                                       double offsetX, double offsetY, double offsetZ);
+    // 导入理论工件模型 STL（仅显示，与毛坯同工件坐标系）；空 URL 清除。
+    Q_INVOKABLE void setWorkpieceModel(const QUrl& url);
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void togglePlayback();
@@ -120,6 +133,7 @@ public:
 
 signals:
     void viewportChanged();
+    void secondaryViewportChanged();
     void statusChanged();
     void machineNameChanged();
     void machineInfoChanged();
@@ -132,6 +146,7 @@ signals:
     void showEnclosureChanged();
     void showToolChanged();
     void showStockChanged();
+    void showWorkpieceChanged();
     void doorOpenChanged();
     void machineVisibleChanged();
     void cuttingControllerChanged();
@@ -160,6 +175,7 @@ private:
     bool followSimulationPose();
     std::shared_ptr<const camx::sim::TriMesh> makeTipToolMesh(double cornerRadius) const;
     void applyStaticStockVisibility();
+    void updateWorkpieceDisplay();
     void setStatus(const QString& text);
     void setMachineName(const QString& text);
     void setMachineInfo(const QString& text);
@@ -169,6 +185,7 @@ private:
     void reportError(const QString& message);
 
     GraphicsViewport* m_viewport = nullptr;
+    GraphicsViewport* m_secondaryViewport = nullptr;
     std::shared_ptr<const camx::sim::QmchImportResult> m_import;
     // 视口部件顺序对应的组件下标(仅含非空网格组件),用于按序生成世界矩阵/可见性向量。
     std::vector<int> m_partComponentIndex;
@@ -191,6 +208,10 @@ private:
     bool m_showTool = true;
     bool m_showStock = true;
     std::shared_ptr<const camx::sim::TriMesh> m_pendingStock;
+    // 理论工件模型（仅显示对照；reset 不丢弃，重新加载机床后恢复显示）。
+    std::shared_ptr<const camx::sim::TriMesh> m_workpieceMesh;
+    QString m_workpiecePath;
+    bool m_showWorkpiece = true;
     // 切削仿真伙伴（SimulationController）与机床材料去除状态。
     QObject* m_cuttingObject = nullptr;
     SimulationController* m_cutting = nullptr;

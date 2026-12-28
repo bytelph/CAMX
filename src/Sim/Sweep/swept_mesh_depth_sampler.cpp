@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -80,6 +81,74 @@ SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& 
     }
     const double bboxEps = 1e-9;
 
+    // 2D 空间分箱:按 (u,v) 像素块建立三角形候选表,每条射线只检查同块内的
+    // 候选三角形,避免逐射线遍历整张扫掠网格(五轴连续扫掠网格可达数千三角面)。
+    constexpr int kBinPixels = 4;
+    constexpr std::size_t kMaxBinsPerTri = 256;
+    const int binsU = std::max(1, (roi.width + kBinPixels - 1) / kBinPixels);
+    const int binsH = std::max(1, (roi.height + kBinPixels - 1) / kBinPixels);
+    const std::size_t binCount =
+        static_cast<std::size_t>(binsU) * static_cast<std::size_t>(binsH);
+    const double rayU0 = roi.uMin + static_cast<double>(roi.u0) * roi.du;
+    const double rayV0 = roi.vMin + static_cast<double>(roi.v0) * roi.dv;
+    std::vector<std::uint32_t> binOffsets(binCount + 1, 0);
+    std::vector<std::uint32_t> binTris;
+    std::vector<std::uint32_t> largeTris;
+    bool useBins = mesh.triangles.size() >= 32;
+    if (useBins) {
+        struct TriRange {
+            int px0 = 0, px1 = -1, py0 = 0, py1 = -1;
+        };
+        std::vector<TriRange> ranges(mesh.triangles.size());
+        for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+            const TriBox& box = boxes[t];
+            const double ux0 = (box.u0 - bboxEps - rayU0) / roi.du;
+            const double ux1 = (box.u1 + bboxEps - rayU0) / roi.du;
+            const double vy0 = (box.v0 - bboxEps - rayV0) / roi.dv;
+            const double vy1 = (box.v1 + bboxEps - rayV0) / roi.dv;
+            int px0 = static_cast<int>(std::floor(ux0));
+            int px1 = static_cast<int>(std::floor(ux1));
+            int py0 = static_cast<int>(std::floor(vy0));
+            int py1 = static_cast<int>(std::floor(vy1));
+            if (px1 < 0 || px0 >= roi.width || py1 < 0 || py0 >= roi.height) continue;
+            px0 = std::max(0, std::min(roi.width - 1, px0));
+            px1 = std::max(0, std::min(roi.width - 1, px1));
+            py0 = std::max(0, std::min(roi.height - 1, py0));
+            py1 = std::max(0, std::min(roi.height - 1, py1));
+            const int bx0 = px0 / kBinPixels;
+            const int bx1 = px1 / kBinPixels;
+            const int by0 = py0 / kBinPixels;
+            const int by1 = py1 / kBinPixels;
+            const std::size_t covered = static_cast<std::size_t>(bx1 - bx0 + 1) *
+                                        static_cast<std::size_t>(by1 - by0 + 1);
+            if (covered > kMaxBinsPerTri) {
+                largeTris.push_back(static_cast<std::uint32_t>(t));
+                continue;
+            }
+            ranges[t] = {px0, px1, py0, py1};
+            for (int by = by0; by <= by1; ++by)
+                for (int bx = bx0; bx <= bx1; ++bx)
+                    ++binOffsets[static_cast<std::size_t>(by) * binsU + bx + 1];
+        }
+        for (std::size_t i = 0; i < binCount; ++i)
+            binOffsets[i + 1] += binOffsets[i];
+        binTris.resize(binOffsets[binCount]);
+        std::vector<std::uint32_t> cursor(binOffsets.begin(), binOffsets.end() - 1);
+        for (std::size_t t = 0; t < ranges.size(); ++t) {
+            const TriRange& r = ranges[t];
+            if (r.px1 < r.px0 || r.py1 < r.py0) continue;
+            const int bx0 = r.px0 / kBinPixels;
+            const int bx1 = r.px1 / kBinPixels;
+            const int by0 = r.py0 / kBinPixels;
+            const int by1 = r.py1 / kBinPixels;
+            for (int by = by0; by <= by1; ++by)
+                for (int bx = bx0; bx <= bx1; ++bx) {
+                    const std::size_t bi = static_cast<std::size_t>(by) * binsU + bx;
+                    binTris[cursor[bi]++] = static_cast<std::uint32_t>(t);
+                }
+        }
+    }
+
     // 网格沿深度方向的最大值:顶部开放(顶面有意省略)时用它补远端,
     // 而不是无条件补 ROI 上界——X/Y 方向的掠射伪影补上界会误删材料。
     double meshDepthMax = -std::numeric_limits<double>::infinity();
@@ -111,11 +180,11 @@ SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& 
                 dir[pr.depthAxis] = 1.0;
 
                 depths.clear();
-                for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+                auto testTriangle = [&](std::uint32_t t) {
                     const TriBox& box = boxes[t];
                     if (u < box.u0 - bboxEps || u > box.u1 + bboxEps ||
                         v < box.v0 - bboxEps || v > box.v1 + bboxEps) {
-                        continue;
+                        return;
                     }
                     const auto& tri = mesh.triangles[t];
                     const Vec3& a = mesh.vertices[tri[0]];
@@ -124,9 +193,20 @@ SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& 
                     double depth = 0.0;
                     if (!intersectRayTriangle(origin, dir, a, b, c,
                                               tol_.intersectionEpsilon, depth)) {
-                        continue;
+                        return;
                     }
                     depths.push_back(depth);
+                };
+                if (useBins) {
+                    const std::size_t bi =
+                        static_cast<std::size_t>(py / kBinPixels) * binsU +
+                        static_cast<std::size_t>(px / kBinPixels);
+                    for (std::uint32_t k = binOffsets[bi]; k < binOffsets[bi + 1]; ++k)
+                        testTriangle(binTris[k]);
+                    for (std::uint32_t t : largeTris) testTriangle(t);
+                } else {
+                    for (std::uint32_t t = 0; t < mesh.triangles.size(); ++t)
+                        testTriangle(t);
                 }
                 if (depths.empty()) continue;
 

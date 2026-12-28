@@ -8,11 +8,13 @@
 #include "Sim/Sweep/sweep_result_validation.h"
 #include "Sim/Sweep/swept_aabb.h"
 #include "Sim/Sweep/swept_mesh_depth_sampler.h"
+#include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/Sweep/swept_volume_builder.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <string>
 #include <utility>
@@ -44,7 +46,11 @@ MotionSegmentProcessor::MotionSegmentProcessor(const GeometryTolerance& tol,
       pool_(pool),
       cpu_(tol, SweepDepthSampler::Config{}, pool),
       meshSampler_(tol, pool),
-      boolean_(tol) {}
+      boolean_(tol) {
+    // 连续扫掠网格补齐顶面:五轴刀轴接近水平时开放顶面会让 Dexel 射线出现奇数
+    // 交点并被丢弃,造成漏切孔洞与不平整面片。
+    options_.sweptVolume.capTop = true;
+}
 
 void MotionSegmentProcessor::ensureGpu() {
     if (!gpu_) {
@@ -156,6 +162,32 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
             }
             return continuousOk;
         };
+        // 连续扫掠回退到逐位姿离散采样时(如刀轴持续微转的五轴段),加密位姿插值,
+        // 避免粗步长离散并集在倾斜刀轴下留下锯齿/波峰状粗糙边缘。
+        std::vector<ToolPose> refinedPoses;
+        bool refinedBuilt = false;
+        auto discretePoses = [&]() -> const std::vector<ToolPose>& {
+            if (!refinedBuilt) {
+                refinedBuilt = true;
+                const double toolRadius =
+                    std::max({std::fabs(tool.bounds.min.x), std::fabs(tool.bounds.max.x),
+                              std::fabs(tool.bounds.min.y), std::fabs(tool.bounds.max.y)});
+                if (poses.size() >= 2 && toolRadius > 1e-6) {
+                    InterpolationConfig fine = options_.interpolation;
+                    constexpr double kTargetChord = 0.02; // mm
+                    const double lin = std::sqrt(8.0 * toolRadius * kTargetChord);
+                    const double ang = std::max(1e-4, kTargetChord / toolRadius);
+                    fine.maxLinearStep = std::min(fine.maxLinearStep, std::max(0.1, lin));
+                    fine.maxAngularStep = std::min(fine.maxAngularStep, ang);
+                    ToolPoseSet set = ToolPoseInterpolator::interpolate(
+                        poses.front(), poses.back(), fine);
+                    if (set.poses.size() > poses.size())
+                        refinedPoses = std::move(set.poses);
+                }
+            }
+            return refinedPoses.empty() ? poses : refinedPoses;
+        };
+
         std::array<SweepDepthResult, 3> results{};
         for (int i = 0; i < 3; ++i) {
             const DexelAxis axis = static_cast<DexelAxis>(i);
@@ -175,16 +207,18 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
                 res.warnings.insert(res.warnings.end(), sweptMesh.warnings.begin(),
                                     sweptMesh.warnings.end());
             } else if (useGpuPath) {
+                const std::vector<ToolPose>& samplePoses = discretePoses();
                 const SweepSubmitInfo info{segmentId, model.version};
                 const bool correctedOk =
                     options_.preferAnalyticCorrection && corrected_ &&
                     corrected_->available() && profile.segments.size() <= 8 &&
-                    poses.size() <= 64;
+                    samplePoses.size() <= 64;
                 if (correctedOk) {
                     res = corrected_->sample(axis, model.grid(axis), swept, profile, tool,
-                                             poses, info);
+                                             samplePoses, info);
                 } else if (gpu_ && gpu_->available()) {
-                    res = gpu_->sample(axis, model.grid(axis), swept, tool, poses, info);
+                    res = gpu_->sample(axis, model.grid(axis), swept, tool, samplePoses,
+                                       info);
                 }
 
                 if (anyCoverage(res)) {
@@ -194,7 +228,7 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
                 }
 
                 if (!gpuAccepted) {
-                    res = cpu_.sample(axis, model.grid(axis), swept, tool, poses);
+                    res = cpu_.sample(axis, model.grid(axis), swept, tool, samplePoses);
                     res.motionSegmentId = segmentId;
                     res.triDexelBaseVersion = model.version;
                     res.fallbackUsed = true;
@@ -206,7 +240,7 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
                     }
                 }
             } else {
-                res = cpu_.sample(axis, model.grid(axis), swept, tool, poses);
+                res = cpu_.sample(axis, model.grid(axis), swept, tool, discretePoses());
                 res.motionSegmentId = segmentId;
                 res.triDexelBaseVersion = model.version;
                 res.fallbackUsed = true;

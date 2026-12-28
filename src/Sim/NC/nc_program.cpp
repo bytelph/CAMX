@@ -173,6 +173,77 @@ NcProgram parseNcFile(const std::string& path, std::size_t maxLines) {
     return program;
 }
 
+NcProgram ncProgramFromNc(const camx::nc::Program& program, std::size_t maxLines) {
+    NcProgram out;
+    out.ok = program.ok;
+    out.error = program.error;
+    out.skippedBlocks = program.skipped;
+    out.unsupportedArcBlocks = program.unsupported;
+    if (!program.ok) return out;
+
+    Vec3 current{0.0, 0.0, 0.0};
+    bool havePosition = false;
+
+    for (const camx::nc::Block& block : program.blocks) {
+        if (maxLines > 0 && block.line > maxLines) break;
+
+        // 旋转轴(A/B/C)任一非零即标记为旋转运动(三轴 Z-MAP 路径不支持)。
+        for (int k = 3; k < 6; ++k) {
+            if (block.hasWord[k] && std::fabs(block.word[k]) > 1e-9)
+                out.hasRotaryMotion = true;
+        }
+        // G53 / 海德汉 M91:机床坐标块不更新工件坐标,也不生成运动段。
+        if (block.machineCoords) continue;
+
+        const bool hasX = block.hasWord[0];
+        const bool hasY = block.hasWord[1];
+        const bool hasZ = block.hasWord[2];
+        if (!hasX && !hasY && !hasZ) continue;
+
+        Vec3 next = current;
+        if (hasX) next.x = block.incremental ? current.x + block.word[0] : block.word[0];
+        if (hasY) next.y = block.incremental ? current.y + block.word[1] : block.word[1];
+        if (hasZ) next.z = block.incremental ? current.z + block.word[2] : block.word[2];
+
+        const Vec3 start = current;
+        current = next;
+        if (!havePosition) {
+            // 首个工件坐标运动块只确定起点。
+            havePosition = true;
+            continue;
+        }
+
+        if (block.kind == camx::nc::MoveKind::Arc) {
+            if (block.plane != camx::nc::Plane::XY || (!block.hasI && !block.hasJ)) {
+                ++out.unsupportedArcBlocks;
+                continue;
+            }
+            NcMove move;
+            move.kind = NcMoveKind::Arc;
+            move.start = start;
+            move.end = next;
+            move.arcCenter = Vec3{start.x + block.i, start.y + block.j, start.z};
+            move.clockwise = block.clockwise;
+            move.helical = std::fabs(next.z - start.z) > 1e-12;
+            move.line = block.line;
+            move.tool = block.tool;
+            out.moves.push_back(move);
+        } else {
+            const Vec3 delta = next - start;
+            if (delta.lengthSq() <= 1e-24) continue; // 零长度块
+            NcMove move;
+            move.kind = (block.kind == camx::nc::MoveKind::Rapid) ? NcMoveKind::Rapid
+                                                                   : NcMoveKind::Linear;
+            move.start = start;
+            move.end = next;
+            move.line = block.line;
+            move.tool = block.tool;
+            out.moves.push_back(move);
+        }
+    }
+    return out;
+}
+
 std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& options) {
     if (move.kind != NcMoveKind::Arc) return {move.start, move.end};
 

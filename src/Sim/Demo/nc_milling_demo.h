@@ -132,6 +132,8 @@ struct NcMillingCallbacks {
     std::function<bool(const NcMillingProgress&, const ChunkPageBatch&)> onPreviewPages;
     std::function<void(const TriMesh&)> onToolMesh;
     std::function<void(const ToolPose&)> onToolPose;
+    // 原始毛坯 STL 网格（读取后立即回调一次）：供显示层区分毛坯面/切削面颜色。
+    std::function<void(const TriMesh&)> onStockMesh;
     std::function<bool()> cancelled;
 };
 

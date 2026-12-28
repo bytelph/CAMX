@@ -5,6 +5,7 @@ import QtQuick.Window
 import CAMX.Theme 1.0
 import CAMX.NotificationManager 1.0
 import CAMX.Simulation 1.0
+import CAMX.WebView 1.0
 
 // 单个 CAMX 文档窗口：由 WindowManager 在同一进程内动态创建（「新建项目」即再开一个）。
 // 每个窗口拥有独立的 ribbon / 3D 视口 / 状态栏 / 项目树与无边框窗口控制。
@@ -143,6 +144,10 @@ ApplicationWindow {
         if (machineMode) { machineSim.startBuiltinDemo(6, 20, 6, 0, 0, 0); return }
         simulation.runTriangleRingDemo()
     }
+    function runSLineDemo() {
+        if (machineMode) { machineSim.startBuiltinDemo(8, 20, 6, 0, 0, 0); return }
+        simulation.runSLineDemo()
+    }
     // 「仿真 → 实测案例 → NC 文件仿真…」：先让用户选择 NC 与毛坯，再启动仿真。
     function openNcSimulationDialog() {
         // 机床仿真/同框视图下，实测案例统一走机床仿真 NC 流程（NC + 毛坯 + 刀具参数）。
@@ -160,6 +165,12 @@ ApplicationWindow {
         return "file:///" + s.replace(/\\/g, "/").replace(/^\/+/, "")
     }
     function openMachineSimulationDialog() { machineSimulationDialog.open() }
+    // 浏览器 WebGL2 3D 视口：启动本机服务并打开默认浏览器
+    function toggleWebView() { webBridge.toggle() }
+    // 左侧「机床仿真 → 程序」节点右键「仿真」：预填 NC/毛坯/机床后打开机床仿真对话框。
+    function openMachineSimulationForProgram(ncPath, blankPath) {
+        machineSimulationDialog.openForProgram(ncPath, blankPath)
+    }
     function machineFiles() { return machineSim.discoverMachineFiles() }
     function refreshMachineList() {
         var list = machineSim.discoverMachineFiles()
@@ -219,6 +230,12 @@ ApplicationWindow {
     function setMachineDoorOpen(on) { machineSim.doorOpen = !!on }
     function setMachineShowTool(on) { machineSim.showTool = on }
     function setMachineShowStock(on) { machineSim.showStock = on }
+    function setMachineWorkpiece(url) { machineSim.setWorkpieceModel(localFileUrl(url)) }
+    function setMachineShowWorkpiece(on) { machineSim.showWorkpiece = on }
+    // 毛坯设定：按长/宽/高参数生成方块 STL，返回本地文件路径（失败返回空串）。
+    function generateStockBoxStl(length, width, height) {
+        return simulation.generateBoxStockStl(length, width, height)
+    }
     function scrubSeek(step) {
         simulation.seek(step)
     }
@@ -353,6 +370,8 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: root.splitView ? Math.round(parent.width / 2) : parent.width
+            // 仅普通仿真视图开启毛坯分块悬停高亮；机床仿真/同框左侧机床视图关闭。
+            simulationStockHighlight: !root.machineMode
         }
         // 同框对比右侧普通仿真视口：与主视口共享同一份仿真状态。
         Viewport {
@@ -362,6 +381,7 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: Math.round(parent.width / 2)
+            simulationStockHighlight: true
         }
         // 分屏标签
         Rectangle {
@@ -441,6 +461,7 @@ ApplicationWindow {
 
         // 项目树：半透明悬浮在视口左侧（上下边距一致）
         ProjectPanel {
+            ownerWindow: root
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.bottom: parent.bottom
@@ -617,7 +638,24 @@ ApplicationWindow {
     MachineSimulationController {
         id: machineSim
         viewport: mainViewport.gfxViewport
+        secondaryViewport: normalViewport.gfxViewport
         cuttingController: simulation
+    }
+
+    // 浏览器 WebGL2 3D 视口数据桥（旁路镜像主视口数据，供独立浏览器窗口查看）。
+    WebBridge {
+        id: webBridge
+        viewport: mainViewport.gfxViewport
+        simulation: simulation
+        machineSimulation: machineSim
+    }
+
+    Connections {
+        target: webBridge
+        function onLastErrorChanged() {
+            if (webBridge.lastError !== "")
+                toastLayer.push("error", "网页 3D", webBridge.lastError)
+        }
     }
 
     // 仿真完成/失败 → 顶部 toast。

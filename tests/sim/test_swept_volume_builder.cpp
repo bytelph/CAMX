@@ -94,6 +94,32 @@ int main() {
         }
     }
 
+    // ---- 顶面封口选项:近水平刀轴(约 73.5°)平底刀扫掠体闭合、无开放边 ----
+    {
+        const ToolProfile flat = makeFlatEndProfile(6.0, 20.0);
+        constexpr double theta = 73.467 * 3.14159265358979323846 / 180.0;
+        const Vec3 axis{std::sin(theta), 0.0, std::cos(theta)};
+        const ToolPose a = makeToolPose({0.0, -1.0, 0.0}, axis);
+        const ToolPose b = makeToolPose({0.0, 1.0, 0.0}, axis);
+        SweptVolumeConfig cfg;
+        cfg.capTop = true;
+        const ToolPoseSet set = ToolPoseInterpolator::interpolate(
+            a, b, InterpolationConfig{1.0, 0.05});
+        const SweptVolumeMesh sv = SweptVolumeBuilder(cfg).build(flat, set.poses);
+        CHECK(!sv.fallbackRecommended);
+        if (!sv.fallbackRecommended) {
+            CHECK(sv.closed);
+            SurfaceMesh sm;
+            sm.positions = sv.mesh.vertices;
+            sm.triangles = sv.mesh.triangles;
+            sm.updateBounds();
+            const MeshValidationReport report = validateMesh(sm, GeometryTolerance{});
+            CHECK(report.openEdges == 0);
+            CHECK(report.nonManifoldEdges == 0);
+            CHECK(report.degenerateTriangles == 0);
+        }
+    }
+
     // ---- 3 轴直线:平底刀斜向下运动(Z 向速度 > 0) ----
     {
         const ToolProfile flat = makeFlatEndProfile(6.0, 20.0);

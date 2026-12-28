@@ -237,11 +237,13 @@ ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel&
 }
 
 ReconstructionResult DexelSurfaceReconstructor::reconstruct(const TriDexelModel& model,
-                                                            const Aabb* clipBounds) const {
+                                                            const Aabb* clipBounds,
+                                                            const Aabb* stockBounds) const {
     if (cfg_.extraction == SurfaceExtractionMode::UnifiedBoundaryLoop) {
         ReconstructionResult unified;
         UnifiedBoundaryReconstructor builder(tol_);
-        if (builder.build(model, clipBounds, unified)) return unified;
+        if (builder.build(model, clipBounds, unified, nullptr, stockBounds))
+            return unified;
 
         // 统一 lattice 无法从三向网格派生:保留原因并回退到四棱柱 cap 基线。
         ReconstructionResult fallback = reconstructPillarCaps(model, clipBounds);

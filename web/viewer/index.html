@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CAMX WebGL2 3D 视口</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+
+  <div id="toolbar">
+    <label>显示模式
+      <select id="display-mode">
+        <option value="0" data-kind="shape">线框</option>
+        <option value="1" data-kind="shape">隐藏线</option>
+        <option value="2" data-kind="shape">着色</option>
+        <option value="3" data-kind="shape">着色带边</option>
+        <option value="4" data-kind="mesh">网格线框</option>
+        <option value="5" data-kind="mesh">网格着色</option>
+        <option value="6" data-kind="mesh">网格实体</option>
+        <option value="7" data-kind="mesh">网格收缩</option>
+      </select>
+    </label>
+    <label>拾取
+      <select id="pick-mode">
+        <option value="none">无</option>
+        <option value="body">体</option>
+        <option value="face">面</option>
+        <option value="edge">边</option>
+        <option value="point">点</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="grid-toggle"> 网格</label>
+    <label class="chk"><input type="checkbox" id="origin-toggle"> 坐标系</label>
+    <button id="fit-btn">适应</button>
+  </div>
+
+  <div id="sim-panel" class="panel">
+    <div class="panel-title">仿真 <span id="mode-tag" class="tag"></span></div>
+    <div id="sim-status" class="status-line">—</div>
+    <div class="progress-wrap"><div id="sim-progress"></div></div>
+    <div class="row">
+      <button id="play-btn">▶ 播放</button>
+      <input id="timeline" type="range" min="0" max="0" value="0">
+      <span id="sim-step">0 / 0</span>
+    </div>
+    <div class="row">
+      <label>速度 <input id="speed" type="range" min="0.02" max="1" step="0.01" value="1"></label>
+      <span id="sim-time"></span>
+    </div>
+    <div class="row checks">
+      <label><input type="checkbox" id="sim-tool"> 刀具</label>
+      <label><input type="checkbox" id="sim-stock"> 毛坯</label>
+      <label><input type="checkbox" id="sim-swept"> 扫掠体</label>
+      <label><input type="checkbox" id="sim-smooth"> 光滑着色</label>
+    </div>
+  </div>
+
+  <div id="machine-panel" class="panel">
+    <div class="panel-title" id="machine-name">机床</div>
+    <div id="machine-info" class="status-line"></div>
+    <div id="machine-status" class="status-line"></div>
+    <div class="row checks">
+      <label><input type="checkbox" id="machine-enclosure"> 外壳</label>
+      <label><input type="checkbox" id="machine-tool"> 刀具</label>
+      <label><input type="checkbox" id="machine-stock"> 毛坯</label>
+      <label><input type="checkbox" id="machine-workpiece"> 理论工件</label>
+      <button id="machine-door">开门</button>
+    </div>
+  </div>
+
+  <div id="conn-overlay" class="hidden"><div id="conn-text">连接中…</div></div>
+  <div id="status-bar">
+    <span id="conn-state">未连接</span>
+    <span id="coords"></span>
+    <span id="fps">-- FPS</span>
+    <span id="counts"></span>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

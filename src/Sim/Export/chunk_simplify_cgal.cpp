@@ -2,6 +2,7 @@
 
 #include "Sim/Export/chunk_simplify_internal.h"
 #include "Sim/Export/export_mesh_capture.h"
+#include "Sim/Render/chunk_edge_stitch.h"
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/Common/geometry_tolerance.h"
 
@@ -181,6 +182,20 @@ Vec3 toVec3(const Point3& p) { return Vec3{p.x(), p.y(), p.z()}; }
 // 曲率边界相邻段的转角。
 constexpr double kStraightCrossTol = 5e-3;
 constexpr double kStraightCosTol = -0.9999;
+// 边界顶点折叠使用更严格的共线判定：避免圆弧/折线边界上的近似共线点被相邻块
+// 以不同顺序折叠而破坏共享边界一致性。
+constexpr double kBoundaryCollinearCrossTol = 1e-5;
+constexpr double kBoundaryCollinearCosTol = -0.9999999;
+bool isStrictlyCollinearThrough(const Point3& a, const Point3& b, const Point3& c) {
+    const Vec3 e1 = toVec3(a) - toVec3(b);
+    const Vec3 e2 = toVec3(c) - toVec3(b);
+    const double l1 = e1.length();
+    const double l2 = e2.length();
+    if (!(l1 > 1e-12) || !(l2 > 1e-12)) return false;
+    const double cosA = e1.dot(e2) / (l1 * l2);
+    const double crossN = e1.cross(e2).length() / (l1 * l2);
+    return crossN <= kBoundaryCollinearCrossTol && cosA <= kBoundaryCollinearCosTol;
+}
 bool isStraightThroughVec(const Vec3& a, const Vec3& b, const Vec3& c) {
     const Vec3 e1 = a - b;
     const Vec3 e2 = c - b;
@@ -1099,10 +1114,12 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 const auto it = borderNbrs.find(static_cast<std::size_t>(v));
                 if (it == borderNbrs.end()) continue; // 内部顶点
                 const std::vector<VertexDesc>& nbrs = it->second;
+                // 仅按共享边界折线几何判定严格共线中间点(不依赖本块内部约束)，
+                // 使相邻块独立简化时保持一致的边界顶点集合。
                 bool removableV = false;
                 if (nbrs.size() == 2u && !vertexIncidentConstrainedEdge(v, work, ecm) &&
-                    isStraightThrough(work.point(nbrs[0]), work.point(v),
-                                      work.point(nbrs[1]))) {
+                    isStrictlyCollinearThrough(work.point(nbrs[0]), work.point(v),
+                                               work.point(nbrs[1]))) {
                     removableV = true;
                 }
                 removable[v] = removableV;
@@ -1881,6 +1898,14 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
             rep.maxDeviationInToOutMm =
                 std::max(rep.maxDeviationInToOutMm, out.devIn);
         }
+    }
+    // 各 Chunk 独立简化后边界共线点可能被两侧以不同顺序折叠；在合并前对相邻
+    // Chunk 共享边界做 T 型接缝公共细化，保证最终分页网格水密无漏洞。
+    if (stitchAllChunkBoundaries(result.chunks, params.chunkOrigin, params.chunkSize) >
+        0u) {
+        rep.outputTriangles = 0;
+        for (const auto& kv : result.chunks)
+            rep.outputTriangles += kv.second.indices.size() / 3u;
     }
     result.exportMesh = mergeExportChunks(result.chunks);
     rep.elapsedMs = msSince(tStart);

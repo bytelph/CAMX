@@ -54,7 +54,7 @@ Item {
             case "simTool": return toolVisibilityToggle.width
             case "simSmoothShading": return smoothShadingToggle.width
             case "simMode": return machineModeSelector.width
-            case "simMachine": return machineSelector.width + 10 + machineDoorButton.width
+            case "simMachine": return machineDoorButton.width
             case "actionGrid": return actionsGrid.width
             case "simModelPrecision": return modelPrecisionPanel.width
             case "simDisplay": return displayPanel.width
@@ -136,23 +136,10 @@ Item {
                       ? group.host.target.viewMode : 0
         }
 
-        // 机床选择 + 开门按钮（机床仿真模式）
-        MachineSelector {
-            id: machineSelector
-            anchors.top: parent.top
-            anchors.topMargin: 14
-            anchors.left: parent.left
-            visible: group.widget === "simMachine"
-            target: group.host ? group.host.target : null
-            machines: (group.host && group.host.target)
-                      ? group.host.target.availableMachines : []
-            selectedPath: (group.host && group.host.target)
-                          ? group.host.target.selectedMachinePath : ""
-        }
+        // 开门按钮（机床仿真模式）；工具栏不再提供机床选择下拉框。
         MachineDoorButton {
             id: machineDoorButton
-            anchors.left: machineSelector.right
-            anchors.leftMargin: 10
+            anchors.left: parent.left
             anchors.top: parent.top
             anchors.topMargin: 14
             visible: group.widget === "simMachine"

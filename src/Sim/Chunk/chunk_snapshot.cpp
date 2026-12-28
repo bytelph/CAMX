@@ -30,6 +30,7 @@ ChunkSnapshot createChunkSnapshot(const TriDexelModel& model, ChunkCoord coord,
     snap.coord = coord;
     snap.chunkWorldBounds = chunkWorldAabb(coord, origin, chunkSize);
     snap.sourceVersion = model.version;
+    snap.sourceModelBounds = triDexelModelAabb(model);
 
     const Aabb cb = snap.chunkWorldBounds;
     Aabb region;

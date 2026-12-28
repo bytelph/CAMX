@@ -118,6 +118,35 @@ DemoOperation makeTriangleRingOp(double cx, double cy, double side, double z,
     return op;
 }
 
+DemoOperation makeSLineOp(double cx, double cy, double radius, double z,
+                          int segmentsPerArc) {
+    constexpr double kPi = 3.14159265358979323846;
+    const Vec3 toolAxis{0.0, 0.0, 1.0};
+    const int n = std::max(1, segmentsPerArc);
+    DemoOperation op;
+    op.tool = DemoOperation::ToolKind::FlatEndMill;
+    op.profile = makeFlatEndProfile(6.0, 20.0);
+    op.poses.reserve(static_cast<std::size_t>(2 * n + 1));
+    auto arcPose = [&](double centerY, double angle) {
+        return makeToolPose({cx + radius * std::cos(angle),
+                             centerY + radius * std::sin(angle), z},
+                            toolAxis);
+    };
+    // 上弧：圆心 (cx, cy+R)，从顶部 +90° 经右侧 0° 到下端 -90°（与中点相切）。
+    const double upperCy = cy + radius;
+    for (int i = 0; i <= n; ++i) {
+        const double a = kPi * 0.5 - kPi * static_cast<double>(i) / static_cast<double>(n);
+        op.poses.push_back(arcPose(upperCy, a));
+    }
+    // 下弧：圆心 (cx, cy-R)，从 +90°（中点，与上弧终点重合并跳过）经左侧 180° 到 -90°。
+    const double lowerCy = cy - radius;
+    for (int i = 1; i <= n; ++i) {
+        const double a = kPi * 0.5 + kPi * static_cast<double>(i) / static_cast<double>(n);
+        op.poses.push_back(arcPose(lowerCy, a));
+    }
+    return op;
+}
+
 DemoOperation makeBallHoleOp(double cx, double cy, double startTipZ, double endTipZ,
                              int segments) {
     const Vec3 toolAxis{0.0, 0.0, 1.0};
@@ -204,6 +233,15 @@ TriangleRingDemo buildTriangleRingDemo(double dexelStep, int segmentsPerSide)
     demo.spec = RectangularStockSpec{};
     demo.stock = makeBoxZMapStock(demo.spec.xMax, demo.spec.yMax, demo.spec.zMax, dexelStep);
     demo.op = makeTriangleRingOp(50.0, 30.0, 30.0, 18.0, segmentsPerSide);
+    return demo;
+}
+
+SLineDemo buildSLineDemo(double dexelStep, int segmentsPerArc)
+{
+    SLineDemo demo;
+    demo.spec = RectangularStockSpec{};
+    demo.stock = makeBoxZMapStock(demo.spec.xMax, demo.spec.yMax, demo.spec.zMax, dexelStep);
+    demo.op = makeSLineOp(50.0, 30.0, 12.0, 18.0, segmentsPerArc);
     return demo;
 }
 

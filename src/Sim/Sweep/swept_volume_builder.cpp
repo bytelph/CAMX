@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -111,13 +112,35 @@ Vec3 axisVelocity(const std::vector<ToolPose>& poses, std::size_t i, double zA) 
     return (a1 - a0) * scale;
 }
 
+// 刀轴方向变化产生的角速度(工具局部系,按相邻位姿中心差分;端点单边差分)。
+// 只取刀轴方向的转动分量:绕刀轴自转对回转面几何无影响。
+Vec3 angularVelocityLocal(const std::vector<ToolPose>& poses, std::size_t i) {
+    const std::size_t n = poses.size();
+    if (n < 2) return Vec3{};
+    const std::size_t i0 = i == 0 ? 0 : i - 1;
+    const std::size_t i1 = i + 1 >= n ? n - 1 : i + 1;
+    const Vec3 a0 = poses[i0].toolAxis.normalized();
+    const Vec3 a1 = poses[i1].toolAxis.normalized();
+    const Vec3 cr = a0.cross(a1);
+    const double s = cr.length();
+    const double c = std::clamp(a0.dot(a1), -1.0, 1.0);
+    const double angle = std::atan2(s, c);
+    if (angle <= 1e-12 || s <= 1e-15) return Vec3{};
+    const double scale = (i == 0 || i + 1 == n) ? 1.0 : 0.5;
+    const Vec3 omegaWorld = cr * (angle * scale / s);
+    return poses[i].toolToWorld.inverseRigid().transformDirection(omegaWorld);
+}
+
 RingEnv solveRing(const Ring& ring, const std::vector<ToolPose>& poses,
-                  std::size_t pi, double eps) {
+                  std::size_t pi, double eps, const Vec3& omegaL) {
     RingEnv e;
     const Vec3 vA = axisVelocity(poses, pi, ring.zA);
     const Vec3 vL = poses[pi].toolToWorld.inverseRigid().transformDirection(vA);
-    const double A = ring.nr * vL.x;
-    const double B = ring.nr * vL.y;
+    // 环上点 q 相对刀轴上 zA 点的速度还包含 ω×(q-axisPoint);其法向投影
+    // 对圆锥/底面环贡献 ±r·nz 项(刀轴转动扫掠包络)。
+    const double k = ring.r * ring.nz;
+    const double A = ring.nr * vL.x - k * omegaL.y;
+    const double B = ring.nr * vL.y + k * omegaL.x;
     const double C = ring.nz * vL.z;
     const double R = std::hypot(A, B);
 
@@ -214,6 +237,168 @@ Arc ringArc(const RingEnv& e, bool front) {
 Vec3 ringPoint(const Ring& ring, const ToolPose& pose, double theta) {
     const Vec3 local{ring.r * std::cos(theta), ring.r * std::sin(theta), ring.z};
     return pose.toolToWorld.transformPoint(local);
+}
+
+// 封闭扫掠体顶面开口:开放边界必须是刀具顶面圆环上的简单凸环,用环心扇形补齐。
+// 仅封顶已知的刀具顶面边界(不是表面重建的猜测补面),使 Dexel 射线与扫掠体
+// 的相交次数恒为偶数;近水平刀轴时顶面进入毛坯也不会漏切。
+// 是否需要封闭顶面:只有当刀具顶面圆盘在某个 Dexel 射线方向上有可观的投影
+// (|axis·dir| ∈ (0, 0.5))且该轴未被采样器的“沿刀轴补远端”逻辑处理时才需要。
+// 竖直刀轴(0,0,1)的顶面投影在 X/Y 方向为 0、Z 方向由既有逻辑处理,无需封顶,
+// 可为三轴/近竖直程序省去封顶开销。
+bool topCapNeeded(const std::vector<ToolPose>& poses) {
+    if (poses.empty()) return false;
+    double avg[3] = {0, 0, 0};
+    for (const ToolPose& p : poses) {
+        const Vec3 a = p.toolAxis.normalized();
+        avg[0] += a.x;
+        avg[1] += a.y;
+        avg[2] += a.z;
+    }
+    const double len = std::sqrt(avg[0] * avg[0] + avg[1] * avg[1] + avg[2] * avg[2]);
+    if (!(len > 1e-12)) return true;
+    for (int k = 0; k < 3; ++k) {
+        const double d = std::fabs(avg[k] / len);
+        if (d > 1e-6 && d < 0.5) return true;
+    }
+    return false;
+}
+
+bool capOpenTopBoundary(SweptVolumeMesh& out, const std::vector<ToolPose>& poses,
+                        double topR, double topZ, std::string& reason) {
+    if (topR <= 1e-9) {
+        reason = "top ring is degenerate";
+        return false;
+    }
+    TriMesh& mesh = out.mesh;
+    auto keyOf = [](std::uint32_t a, std::uint32_t b) {
+        return std::make_pair(std::min(a, b), std::max(a, b));
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> edgeCount;
+    for (const auto& t : mesh.triangles) {
+        ++edgeCount[keyOf(t[0], t[1])];
+        ++edgeCount[keyOf(t[1], t[2])];
+        ++edgeCount[keyOf(t[2], t[0])];
+    }
+    std::map<std::uint32_t, std::vector<std::uint32_t>> adj;
+    int boundaryEdges = 0;
+    for (const auto& kv : edgeCount) {
+        if (kv.second != 1) continue;
+        ++boundaryEdges;
+        adj[kv.first.first].push_back(kv.first.second);
+        adj[kv.first.second].push_back(kv.first.first);
+    }
+    if (boundaryEdges == 0) return true;
+
+    auto onTopRing = [&](std::uint32_t vi) {
+        const Vec3& p = mesh.vertices[vi];
+        for (const ToolPose& pose : poses) {
+            const Vec3 l = pose.toolToWorld.inverseRigid().transformPoint(p);
+            if (std::fabs(l.z - topZ) <= 1e-4 &&
+                std::fabs(std::hypot(l.x, l.y) - topR) <= 1e-4) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const auto& kv : adj) {
+        if (kv.second.size() != 2 || !onTopRing(kv.first)) {
+            reason = "top boundary is not a simple loop on the tool top ring";
+            return false;
+        }
+    }
+
+    Vec3 avgAxis{0, 0, 0};
+    for (const ToolPose& pose : poses) avgAxis = avgAxis + pose.toolAxis.normalized();
+    const double axisLen = avgAxis.length();
+    if (!(axisLen > 1e-12)) {
+        reason = "top boundary has degenerate tool axis";
+        return false;
+    }
+    avgAxis = avgAxis * (1.0 / axisLen);
+    const Vec3 ref = std::fabs(avgAxis.x) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+    const Vec3 u = avgAxis.cross(ref).normalized();
+    const Vec3 v = avgAxis.cross(u).normalized(); // u × v = avgAxis
+    auto project = [&](const Vec3& p) { return Vec2{p.dot(u), p.dot(v)}; };
+
+    std::set<std::uint32_t> visited;
+    for (const auto& startKv : adj) {
+        const std::uint32_t start = startKv.first;
+        if (visited.count(start)) continue;
+        std::vector<std::uint32_t> loop;
+        std::uint32_t prev = 0;
+        std::uint32_t cur = start;
+        bool first = true;
+        for (std::size_t guard = 0; guard <= adj.size() + 1; ++guard) {
+            if (!first && cur == start) break;
+            if (visited.count(cur) && cur != start) {
+                reason = "top boundary loop is self-intersecting";
+                return false;
+            }
+            loop.push_back(cur);
+            visited.insert(cur);
+            const std::vector<std::uint32_t>& nb = adj[cur];
+            const std::uint32_t next = first ? nb[0] : (nb[0] == prev ? nb[1] : nb[0]);
+            prev = cur;
+            cur = next;
+            first = false;
+        }
+        if (cur != start || loop.size() < 3) {
+            reason = "top boundary loop is open";
+            return false;
+        }
+
+        std::vector<Vec2> pts;
+        pts.reserve(loop.size());
+        for (std::uint32_t vi : loop) pts.push_back(project(mesh.vertices[vi]));
+        double area2 = 0.0;
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec2& a = pts[i];
+            const Vec2& b = pts[(i + 1) % pts.size()];
+            area2 += a.x * b.y - b.x * a.y;
+        }
+        if (std::fabs(area2) <= 1e-12) {
+            reason = "top boundary loop is degenerate";
+            return false;
+        }
+        if (area2 < 0.0) {
+            std::reverse(loop.begin(), loop.end());
+            std::reverse(pts.begin(), pts.end());
+        }
+        // 凸性检查:闭合扇形封顶仅对凸环保证不产生折叠/自交。
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec2& a = pts[i];
+            const Vec2& b = pts[(i + 1) % pts.size()];
+            const Vec2& c = pts[(i + 2) % pts.size()];
+            const double cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            const double len = std::hypot(b.x - a.x, b.y - a.y) *
+                               std::hypot(c.x - b.x, c.y - b.y);
+            if (cross < -1e-7 * std::max(1.0, len)) {
+                reason = "top boundary loop is non-convex";
+                return false;
+            }
+        }
+        Vec3 center{0, 0, 0};
+        for (std::uint32_t vi : loop) center = center + mesh.vertices[vi];
+        center = center * (1.0 / static_cast<double>(loop.size()));
+        const std::uint32_t ci = static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(center);
+        for (std::size_t i = 0; i < loop.size(); ++i) {
+            const std::uint32_t a = loop[i];
+            const std::uint32_t b = loop[(i + 1) % loop.size()];
+            Vec3 n = (mesh.vertices[a] - center).cross(mesh.vertices[b] - center);
+            if (n.lengthSq() <= 1e-24) {
+                reason = "top cap triangle is degenerate";
+                return false;
+            }
+            if (n.dot(avgAxis) < 0.0) {
+                mesh.triangles.push_back({ci, b, a});
+            } else {
+                mesh.triangles.push_back({ci, a, b});
+            }
+        }
+    }
+    return true;
 }
 
 std::vector<Vec3> sampleArc(const Ring& ring, const ToolPose& pose, const Arc& arc,
@@ -676,6 +861,14 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
         out.fallbackReason = "ball-end swept volume mesh is empty";
         return out;
     }
+    if (cfg.capTop && topCapNeeded(poses)) {
+        std::string capReason;
+        if (!capOpenTopBoundary(out, poses, R, L, capReason)) {
+            out.fallbackRecommended = true;
+            out.fallbackReason = "ball-end top cap: " + capReason;
+            return out;
+        }
+    }
 
     SurfaceMesh sm;
     sm.positions = out.mesh.vertices;
@@ -731,9 +924,13 @@ SweptVolumeMesh SweptVolumeBuilder::build(const ToolProfile& profile,
     const std::size_t M = rings.size();
 
     // env[i][j]
+    std::vector<Vec3> omegaLocal(N);
+    for (std::size_t i = 0; i < N; ++i)
+        omegaLocal[i] = angularVelocityLocal(poses, i);
     std::vector<std::vector<RingEnv>> env(N, std::vector<RingEnv>(M));
     for (std::size_t i = 0; i < N; ++i) {
-        for (std::size_t j = 0; j < M; ++j) env[i][j] = solveRing(rings[j], poses, i, eps);
+        for (std::size_t j = 0; j < M; ++j)
+            env[i][j] = solveRing(rings[j], poses, i, eps, omegaLocal[i]);
     }
 
     // 分支连续化:逐环沿位姿序列交换 th[0]/th[1],使同一分支的角度平滑变化。
@@ -797,6 +994,7 @@ SweptVolumeMesh SweptVolumeBuilder::build(const ToolProfile& profile,
     std::size_t bottomRim = M;
     for (std::size_t j = 0; j < M; ++j) {
         if (std::fabs(rings[j].nr) > 1e-9 || rings[j].nz >= 0.0) continue;
+        if (rings[j].r <= 1e-9) continue; // 轴心点环无面积,不能作为底面边界环
         bool allBottom = true;
         for (std::size_t i = 0; i < N; ++i) {
             if (env[i][j].kind != RingKind::BottomHalf) {
@@ -1070,6 +1268,15 @@ SweptVolumeMesh SweptVolumeBuilder::build(const ToolProfile& profile,
         out.fallbackRecommended = true;
         out.fallbackReason = "swept volume mesh is empty";
         return out;
+    }
+    if (cfg_.capTop && topCapNeeded(poses)) {
+        const Ring& topRing = rings.back();
+        std::string capReason;
+        if (!capOpenTopBoundary(out, poses, topRing.r, topRing.z, capReason)) {
+            out.fallbackRecommended = true;
+            out.fallbackReason = "top cap: " + capReason;
+            return out;
+        }
     }
 
     SurfaceMesh sm;

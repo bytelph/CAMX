@@ -66,7 +66,8 @@ public:
     // 通常把 Chunk AABB 外扩一个采样单元,避免边界面片丢失)。
     ReconstructionResult reconstruct(const TriDexelModel& model) const;
     ReconstructionResult reconstruct(const TriDexelModel& model,
-                                     const Aabb* clipBounds) const;
+                                     const Aabb* clipBounds,
+                                     const Aabb* stockBounds = nullptr) const;
 
     // 仅单方向重建(含筛选),便于单元测试逐轴验证补片与法线筛选(§9.5)。
     ReconstructionResult reconstructAxis(const DexelGrid& grid, DexelAxis axis) const;

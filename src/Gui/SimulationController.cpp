@@ -27,9 +27,11 @@
 #include "Sim/ZMap/zmap_sweep.h"
 
 #include <QDebug>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QTimer>
+#include <QUuid>
 
 #include <algorithm>
 #include <chrono>
@@ -55,6 +57,8 @@ constexpr int kSquareRingSegmentsPerSide = 12;
 constexpr int kSquareRingSegments = 4 * kSquareRingSegmentsPerSide;
 constexpr int kTriangleRingSegmentsPerSide = 12;
 constexpr int kTriangleRingSegments = 3 * kTriangleRingSegmentsPerSide;
+constexpr int kSLineSegmentsPerArc = 12;
+constexpr int kSLineSegments = 2 * kSLineSegmentsPerArc;
 constexpr int kCombinedTotalSegments = kFlatCircleSegments + kSquareRingSegments +
                                        kTriangleRingSegments + 2 * kThreeAxisSegmentsPerLine +
                                        kBallHoleSegments;
@@ -357,6 +361,7 @@ void SimulationController::applyLivePageBatch(PageBatch batch)
     if (!m_viewport) return;
     m_scrubAppliedStep = -1; // 实时帧覆盖了画面,下次 seek 必须重建
     m_pageScrubMirrorValid = false; // 实时帧改变了视口页集合
+    m_scrubChunkMirrorValid = false;
     if (batch.replaceAll) {
         m_stockBoundsGui = batch.stockBounds;
         applySimPageSet(batch.stockBounds, batch.pages, batch.fit);
@@ -721,6 +726,41 @@ void SimulationController::runTriangleRingDemo()
     startScenario(Scenario::TriangleRing);
 }
 
+void SimulationController::runSLineDemo()
+{
+    startScenario(Scenario::SLine);
+}
+
+QString SimulationController::generateBoxStockStl(double length, double width, double height)
+{
+    if (!(length > 0.0) || !(width > 0.0) || !(height > 0.0) ||
+        !std::isfinite(length) || !std::isfinite(width) || !std::isfinite(height)) {
+        return QString();
+    }
+    // 坐标约定：长沿 X、宽沿 Y、高沿 Z；方块顶面中心位于工件原点 (0,0,0)，
+    // Z 轴朝上，方块位于 z ∈ [-height, 0]。
+    const camx::sim::Aabb box{{-0.5 * length, -0.5 * width, -height},
+                              {0.5 * length, 0.5 * width, 0.0}};
+    const camx::sim::TriMesh mesh = camx::sim::makeBoxStockMesh(box);
+    QDir dir(QDir::tempPath());
+    if (!dir.mkpath(QStringLiteral("CAMX"))) return QString();
+    if (!m_generatedBlankPath.isEmpty()) {
+        QFile::remove(m_generatedBlankPath);
+        m_generatedBlankPath.clear();
+    }
+    const QString path =
+        dir.filePath(QStringLiteral("CAMX/camx_box_stock_%1.stl")
+                         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+    std::string error;
+    if (!camx::sim::writeBinaryStl(QFile::encodeName(path).toStdString(), mesh,
+                                   &error)) {
+        QFile::remove(path);
+        return QString();
+    }
+    m_generatedBlankPath = path;
+    return path;
+}
+
 void SimulationController::runCombinedDemo()
 {
     startScenario(Scenario::ThreeAxisCombined);
@@ -801,16 +841,25 @@ void SimulationController::startMachineCutting(
     m_timelineMode = TimelineMode::None;
     m_scrubBaseline.reset();
     m_scrubFrames.clear();
+    m_scrubHistoryBytes = 0;
+    m_scrubCurrentChunks.clear();
+    m_scrubChunkMirrorValid = false;
     m_pageScrubBaseline.clear();
     m_pageScrubCurrent.clear();
     m_pageScrubMirrorValid = false;
     m_pageScrubFrames.clear();
+            m_pageScrubHistoryBytes = 0;
     m_seekTool.reset();
     m_scrubAppliedStep = -1;
     applySimClear();
     emit displayStepChanged();
     emit scrubEnabledChanged();
 
+    if (stockMesh && !stockMesh->triangles.empty()) {
+        if (m_viewport) m_viewport->simulationSetStockReferenceMesh(*stockMesh);
+        if (m_secondaryViewport)
+            m_secondaryViewport->simulationSetStockReferenceMesh(*stockMesh);
+    }
     const std::uint64_t gen = ++m_generation;
     const double step = static_cast<double>(m_dexelStep);
     const bool finalOnly = m_finalOnly;
@@ -862,6 +911,7 @@ void SimulationController::startScenario(Scenario scenario)
     case Scenario::FlatCircle:        m_totalSteps = kFlatCircleSegments; break;
     case Scenario::SquareRing:        m_totalSteps = kSquareRingSegments; break;
     case Scenario::TriangleRing:      m_totalSteps = kTriangleRingSegments; break;
+    case Scenario::SLine:             m_totalSteps = kSLineSegments; break;
     case Scenario::ThreeAxisCombined: m_totalSteps = kCombinedTotalSegments; break;
     case Scenario::NcMilling:         m_totalSteps = 0; break; // 解析后由 worker 回填
     case Scenario::FiveAxisS:         m_totalSteps = kSegments; break;
@@ -887,6 +937,9 @@ void SimulationController::startScenario(Scenario scenario)
     case Scenario::TriangleRing:
         setStatus(QStringLiteral("准备三轴铣三角仿真…"));
         break;
+    case Scenario::SLine:
+        setStatus(QStringLiteral("准备三轴铣S线仿真…"));
+        break;
     case Scenario::ThreeAxisCombined:
         setStatus(QStringLiteral("准备三轴综合测试仿真…"));
         break;
@@ -907,10 +960,14 @@ void SimulationController::startScenario(Scenario scenario)
     m_timelineMode = TimelineMode::None;
     m_scrubBaseline.reset();
     m_scrubFrames.clear();
+    m_scrubHistoryBytes = 0;
+    m_scrubCurrentChunks.clear();
+    m_scrubChunkMirrorValid = false;
     m_pageScrubBaseline.clear();
     m_pageScrubCurrent.clear();
     m_pageScrubMirrorValid = false;
     m_pageScrubFrames.clear();
+            m_pageScrubHistoryBytes = 0;
     m_seekTool.reset();
     m_scrubAppliedStep = -1;
     emit displayStepChanged();
@@ -937,6 +994,9 @@ void SimulationController::startScenario(Scenario scenario)
             break;
         case Scenario::TriangleRing:
             this->runWorkerTriangleRing(gen, step, finalOnly, threeAxisModel);
+            break;
+        case Scenario::SLine:
+            this->runWorkerSLine(gen, step, finalOnly, threeAxisModel);
             break;
         case Scenario::ThreeAxisCombined:
             this->runWorkerCombined(gen, step, finalOnly, threeAxisModel);
@@ -988,10 +1048,14 @@ void SimulationController::reset()
     m_timelineMode = TimelineMode::None;
     m_scrubBaseline.reset();
     m_scrubFrames.clear();
+    m_scrubHistoryBytes = 0;
+    m_scrubCurrentChunks.clear();
+    m_scrubChunkMirrorValid = false;
     m_pageScrubBaseline.clear();
     m_pageScrubCurrent.clear();
     m_pageScrubMirrorValid = false;
     m_pageScrubFrames.clear();
+            m_pageScrubHistoryBytes = 0;
     m_seekTool.reset();
     m_scrubAppliedStep = -1;
     setStatus(QString());
@@ -1109,6 +1173,7 @@ void SimulationController::onChunkSimplifyFinished(
         // 页模式顺序播放镜像已与视口（简化页）不一致，必须失效以便下一次跳转重建。
         m_pageScrubMirrorValid = false;
         m_pageScrubCurrent.clear();
+        m_scrubChunkMirrorValid = false;
         m_simplifiedFinalApplied = true;
     }
 
@@ -1349,8 +1414,12 @@ void SimulationController::postTimelineBegin(
             m_timelineMode = TimelineMode::Chunks;
             m_pageScrubBaseline.clear();
             m_pageScrubFrames.clear();
+            m_pageScrubHistoryBytes = 0;
             m_scrubBaseline = baseline;
             m_scrubFrames.clear();
+            m_scrubHistoryBytes = 0;
+            m_scrubCurrentChunks.clear();
+            m_scrubChunkMirrorValid = false;
             m_scrubFrames.push_back(*first);
             m_timelineReady = true;
             emit scrubEnabledChanged();
@@ -1381,7 +1450,7 @@ void SimulationController::postTimelineStep(
             f.changed = std::move(*changed);
             f.pose = pose;
             f.toolMesh = toolMesh;
-            m_scrubFrames.push_back(std::move(f));
+            this->recordScrubFrame(std::move(f));
             emit scrubEnabledChanged();
         },
         Qt::QueuedConnection);
@@ -1402,11 +1471,15 @@ void SimulationController::postNcTimelineBegin(
             m_timelineMode = TimelineMode::Pages;
             m_scrubBaseline.reset();
             m_scrubFrames.clear();
+            m_scrubHistoryBytes = 0;
+            m_scrubCurrentChunks.clear();
+            m_scrubChunkMirrorValid = false;
             m_pageScrubStockBounds = stockBounds;
             m_pageScrubBaseline = std::move(pages);
             m_pageScrubCurrent.clear();
             m_pageScrubMirrorValid = false;
             m_pageScrubFrames.clear();
+            m_pageScrubHistoryBytes = 0;
             PageScrubFrame first;
             first.segmentStep = 0;
             first.pose = pose;
@@ -1418,6 +1491,153 @@ void SimulationController::postNcTimelineBegin(
             maybeStartAutoPresentation();
         },
         Qt::QueuedConnection);
+}
+
+namespace {
+
+std::size_t simMeshBytes(const camx::sim::TriMesh& mesh) {
+    return sizeof(camx::sim::TriMesh) +
+           mesh.vertices.size() * sizeof(camx::sim::Vec3) +
+           mesh.triangles.size() * sizeof(std::array<std::uint32_t, 3>);
+}
+
+std::size_t simChunkBytes(const camx::sim::ChunkMesh& mesh) {
+    return sizeof(camx::sim::ChunkMesh) +
+           mesh.vertices.size() * sizeof(camx::sim::MeshVertex) +
+           mesh.indices.size() * sizeof(std::uint32_t);
+}
+
+// 按 segmentStep 将帧索引均匀映射到 buckets 个时间桶之一。
+std::size_t uniformBucket(int step, std::size_t buckets, int maxStep) {
+    if (buckets <= 1 || maxStep <= 1) return 0;
+    const std::uint64_t s = static_cast<std::uint64_t>(std::max(0, step));
+    const std::uint64_t b = static_cast<std::uint64_t>(buckets);
+    const std::uint64_t m = static_cast<std::uint64_t>(maxStep);
+    std::uint64_t idx = (s * b) / m;
+    if (idx >= b) idx = b - 1;
+    return static_cast<std::size_t>(idx);
+}
+
+} // namespace
+
+void SimulationController::recordScrubFrame(ScrubFrame frame) {
+    for (const ScrubChangedChunk& c : frame.changed) {
+        if (c.mesh) m_scrubHistoryBytes += simChunkBytes(*c.mesh);
+    }
+    m_scrubFrames.push_back(std::move(frame));
+    this->thinScrubHistory();
+}
+
+void SimulationController::thinScrubHistory() {
+    // 超过内存预算时按全时间轴均匀分桶合并（保留首帧）。不能简单从尾部/头部
+    // 两两合并：新帧不断追加在尾部会导致某一端被反复合并、回放只剩另一端细粒度。
+    const auto mergeLater = [](ScrubFrame& dst, ScrubFrame& later) {
+        dst.segmentStep = later.segmentStep;
+        dst.pose = later.pose;
+        dst.toolMesh = later.toolMesh;
+        std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::ChunkMesh>>
+            merged;
+        for (const ScrubChangedChunk& c : dst.changed)
+            if (c.mesh) merged[c.coord] = c.mesh;
+        for (const ScrubChangedChunk& c : later.changed)
+            if (c.mesh) merged[c.coord] = c.mesh;
+        dst.changed.clear();
+        dst.changed.reserve(merged.size());
+        for (auto& kv : merged) dst.changed.push_back({kv.first, std::move(kv.second)});
+    };
+    constexpr std::size_t kBudgetBytes = 256ull * 1024ull * 1024ull;
+    if (m_scrubHistoryBytes <= kBudgetBytes) return;
+    while (m_scrubHistoryBytes > kBudgetBytes && m_scrubFrames.size() > 2) {
+        const std::size_t n = m_scrubFrames.size();
+        const int maxStep = std::max(1, m_scrubFrames.back().segmentStep);
+        const std::size_t buckets = std::max<std::size_t>(1, (n - 1) / 2);
+        std::vector<ScrubFrame> acc(buckets);
+        std::vector<bool> used(buckets, false);
+        for (std::size_t i = 1; i < n; ++i) {
+            ScrubFrame& f = m_scrubFrames[i];
+            const std::size_t bi = uniformBucket(f.segmentStep, buckets, maxStep);
+            if (!used[bi]) {
+                acc[bi] = std::move(f);
+                used[bi] = true;
+            } else {
+                mergeLater(acc[bi], f);
+            }
+        }
+        std::vector<ScrubFrame> kept;
+        kept.reserve(buckets + 1);
+        kept.push_back(std::move(m_scrubFrames.front()));
+        for (std::size_t b = 0; b < buckets; ++b) {
+            if (used[b]) kept.push_back(std::move(acc[b]));
+        }
+        m_scrubFrames = std::move(kept);
+        m_scrubHistoryBytes = 0;
+        for (const ScrubFrame& f : m_scrubFrames) {
+            for (const ScrubChangedChunk& c : f.changed) {
+                if (c.mesh) m_scrubHistoryBytes += simChunkBytes(*c.mesh);
+            }
+        }
+        m_scrubChunkMirrorValid = false;
+        m_scrubAppliedStep = -1;
+    }
+}
+
+void SimulationController::recordPageScrubFrame(PageScrubFrame frame) {
+    for (const auto& kv : frame.pages) {
+        if (kv.second) m_pageScrubHistoryBytes += simMeshBytes(*kv.second);
+    }
+    m_pageScrubFrames.push_back(std::move(frame));
+    this->thinPageScrubHistory();
+}
+
+void SimulationController::thinPageScrubHistory() {
+    // 回放快照内存预算：超过后按全时间轴均匀分桶合并增量（画面状态仍正确，
+    // 回放粒度在全时间轴上均匀变粗，避免只有一段保留细粒度）。
+    const auto mergeLater = [](PageScrubFrame& dst, PageScrubFrame& later) {
+        dst.segmentStep = later.segmentStep;
+        dst.pose = later.pose;
+        dst.toolMesh = later.toolMesh;
+        for (auto& kv : later.pages) dst.pages[kv.first] = std::move(kv.second);
+        for (const camx::sim::ChunkCoord& key : later.removals) {
+            dst.pages.erase(key);
+            dst.removals.insert(key);
+        }
+        for (const auto& kv : dst.pages) dst.removals.erase(kv.first);
+    };
+    constexpr std::size_t kBudgetBytes = 256ull * 1024ull * 1024ull;
+    if (m_pageScrubHistoryBytes <= kBudgetBytes) return;
+    while (m_pageScrubHistoryBytes > kBudgetBytes && m_pageScrubFrames.size() > 2) {
+        const std::size_t n = m_pageScrubFrames.size();
+        const int maxStep = std::max(1, m_pageScrubFrames.back().segmentStep);
+        const std::size_t buckets = std::max<std::size_t>(1, (n - 1) / 2);
+        std::vector<PageScrubFrame> acc(buckets);
+        std::vector<bool> used(buckets, false);
+        for (std::size_t i = 1; i < n; ++i) {
+            PageScrubFrame& f = m_pageScrubFrames[i];
+            const std::size_t bi = uniformBucket(f.segmentStep, buckets, maxStep);
+            if (!used[bi]) {
+                acc[bi] = std::move(f);
+                used[bi] = true;
+            } else {
+                mergeLater(acc[bi], f);
+            }
+        }
+        std::vector<PageScrubFrame> kept;
+        kept.reserve(buckets + 1);
+        kept.push_back(std::move(m_pageScrubFrames.front()));
+        for (std::size_t b = 0; b < buckets; ++b) {
+            if (used[b]) kept.push_back(std::move(acc[b]));
+        }
+        m_pageScrubFrames = std::move(kept);
+        m_pageScrubHistoryBytes = 0;
+        for (const PageScrubFrame& f : m_pageScrubFrames) {
+            for (const auto& kv : f.pages) {
+                if (kv.second) m_pageScrubHistoryBytes += simMeshBytes(*kv.second);
+            }
+        }
+        // 帧索引已变化:放弃顺序增量镜像,下次 seek 从基线重建目标页集合。
+        m_pageScrubMirrorValid = false;
+        m_scrubAppliedStep = -1;
+    }
 }
 
 void SimulationController::postNcTimelineFrame(
@@ -1442,7 +1662,7 @@ void SimulationController::postNcTimelineFrame(
             f.removals = std::move(removals);
             f.pose = pose;
             f.toolMesh = toolMesh;
-            m_pageScrubFrames.push_back(std::move(f));
+            this->recordPageScrubFrame(std::move(f));
             emit scrubEnabledChanged();
         },
         Qt::QueuedConnection);
@@ -1737,19 +1957,62 @@ void SimulationController::applyScrubFrame(int step)
     const int n = std::clamp(step, 0, maxStep);
 
     const bool useSimplifiedFinal = (n == maxStep) && !m_simplifiedChunks.empty();
-    // 基线 + 第 1..n 段的变化,得到该帧的可见 Chunk 集合(只存指针,不复制网格)。
-    std::map<ChunkCoord, const ChunkMesh*> visible;
     if (useSimplifiedFinal) {
+        std::map<ChunkCoord, const ChunkMesh*> visible;
         for (const auto& kv : m_simplifiedChunks)
             visible.emplace(kv.first, &kv.second);
+        PageBatch batch = buildPageBatchPtrs(visible);
+        applySimPageSet(batch.stockBounds, batch.pages, false);
+        m_scrubChunkMirrorValid = false;
+        m_scrubCurrentChunks.clear();
     } else {
-        for (const auto& kv : *m_scrubBaseline)
-            visible.emplace(kv.first, kv.second.get());
-        for (int i = 1; i <= n; ++i) {
-            for (const ScrubChangedChunk& c :
-                 m_scrubFrames[static_cast<std::size_t>(i)].changed)
-                visible[c.coord] = c.mesh.get();
+        const ScrubFrame& frame = m_scrubFrames[static_cast<std::size_t>(n)];
+        const bool sequential =
+            m_scrubChunkMirrorValid && n == m_scrubAppliedStep + 1 && n >= 1;
+        if (sequential) {
+            // 顺序播放：只合并受影响页并增量更新视口，避免每帧重建整模型页集合。
+            std::set<ChunkCoord> affectedPages;
+            for (const ScrubChangedChunk& c : frame.changed) {
+                if (!c.mesh) continue;
+                m_scrubCurrentChunks[c.coord] = c.mesh;
+                affectedPages.insert(camx::sim::pageOfChunk(c.coord));
+            }
+            std::map<ChunkCoord, std::vector<const ChunkMesh*>> groups;
+            for (const auto& kv : m_scrubCurrentChunks) {
+                if (!kv.second || kv.second->empty()) continue;
+                const ChunkCoord pk = camx::sim::pageOfChunk(kv.first);
+                if (affectedPages.count(pk)) groups[pk].push_back(kv.second.get());
+            }
+            std::vector<camx::sim::ChunkPageMesh> upserts;
+            std::vector<ChunkCoord> removals;
+            for (const ChunkCoord& pk : affectedPages) {
+                const auto it = groups.find(pk);
+                if (it == groups.end()) {
+                    removals.push_back(pk);
+                } else {
+                    upserts.push_back(
+                        {pk, std::make_shared<const camx::sim::TriMesh>(
+                                 mergeChunkList(it->second))});
+                }
+            }
+            applySimPageRemovals(removals);
+            if (!upserts.empty()) applySimPageUpserts(upserts);
+        } else {
+            // 任意跳转：由基线 + 第 1..n 帧变化重建目标可见 Chunk 集合与页集合。
+            m_scrubCurrentChunks = *m_scrubBaseline;
+            for (int i = 1; i <= n; ++i) {
+                for (const ScrubChangedChunk& c :
+                     m_scrubFrames[static_cast<std::size_t>(i)].changed) {
+                    if (c.mesh) m_scrubCurrentChunks[c.coord] = c.mesh;
+                }
+            }
+            std::map<ChunkCoord, const ChunkMesh*> visible;
+            for (const auto& kv : m_scrubCurrentChunks)
+                if (kv.second) visible.emplace(kv.first, kv.second.get());
+            PageBatch batch = buildPageBatchPtrs(visible);
+            applySimPageSet(batch.stockBounds, batch.pages, false);
         }
+        m_scrubChunkMirrorValid = true;
     }
 
     const ScrubFrame& frame = m_scrubFrames[static_cast<std::size_t>(n)];
@@ -1759,10 +2022,6 @@ void SimulationController::applyScrubFrame(int step)
         m_seekTool = frame.toolMesh;
     }
 
-    {
-        PageBatch batch = buildPageBatchPtrs(visible);
-        applySimPageSet(batch.stockBounds, batch.pages, false);
-    }
     m_simplifiedFinalApplied = useSimplifiedFinal;
     applySimToolPose(frame.pose);
     setCurrentToolState(frame.pose, frame.toolMesh);
@@ -3021,6 +3280,178 @@ void SimulationController::runWorkerSquareRing(std::uint64_t generation, double 
     }
 }
 
+void SimulationController::runWorkerSLine(std::uint64_t generation, double dexelStep,
+                                          bool finalOnly, SimulationModelKind modelKind)
+{
+    try {
+        postStatus(generation,
+                   QStringLiteral("准备毛坯（%1 %2 mm）…")
+                       .arg(modelKind == SimulationModelKind::TriDexel
+                                ? QStringLiteral("Tri-Dexel")
+                                : QStringLiteral("Z-MAP"))
+                       .arg(dexelStep));
+
+        SLineDemo demo = buildSLineDemo(dexelStep, kSLineSegmentsPerArc);
+        ZMapModel& model = demo.stock;
+        // 分页显示用原始毛坯包围盒区分毛坯面/切削面(必须来自仿真真值)。
+        m_stockBoundsWorker = model.bounds();
+
+        ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
+                            GeometryTolerance{});
+        const Aabb stockAabb = model.bounds();
+        std::map<ChunkCoord, ChunkMesh> visible =
+            buildStockTileMeshes(makeBoxStockMesh(stockAabb), stockAabb, kChunkSize);
+
+        const ToolMesh tool = revolveProfileWithTolerance(demo.op.profile, 0.005);
+        const auto toolPtr =
+            std::make_shared<const TriMesh>(buildToolDisplayMesh(tool.mesh));
+
+        // 连续 S 曲线：整条路径构建连续扫掠包络；失败时回退离散包络。
+        TriMesh sweptMesh;
+        {
+            SweptVolumeConfig cfg;
+            cfg.ringsPerSegment = 8;
+            cfg.angularSubdiv = 48;
+            cfg.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+            SweptVolumeBuilder builder(cfg);
+            const SweptVolumeMesh sv = builder.build(demo.op.profile, demo.op.poses);
+            if (!sv.fallbackRecommended && !sv.mesh.triangles.empty())
+                sweptMesh = sv.mesh;
+            else
+                appendSweptEnvelope(sweptMesh, tool.mesh, demo.op.poses);
+        }
+        const auto swept = std::make_shared<const TriMesh>(std::move(sweptMesh));
+        const auto sweptSteps = std::make_shared<const std::vector<std::uint32_t>>(
+            sweptTriangleSteps(*swept, demo.op.poses, 0));
+
+        if (modelKind == SimulationModelKind::TriDexel) {
+            TriDexelDemoConfig cfg;
+            cfg.spec = demo.spec;
+            cfg.ops = {demo.op};
+            cfg.opNames = {QString()};
+            cfg.totalSteps = kSLineSegments;
+            cfg.statusLabel = QStringLiteral("三轴铣S线");
+            cfg.finishLabel = QStringLiteral("三轴铣S线");
+            cfg.maxLinearStep = 0.5;
+            cfg.maxAngularStep = 0.05;
+            cfg.sweptMesh = swept;
+            cfg.sweptSteps = sweptSteps;
+            runWorkerTriDexelDemo(generation, dexelStep, finalOnly, cfg);
+            return;
+        }
+
+        if (!finalOnly) {
+            postSimulationFrame(generation, buildPageBatch(visible, true),
+                                demo.op.poses.front(), toolPtr);
+            postSweptVolume(generation, swept, sweptSteps);
+            postTimelineBegin(generation, m_stockBoundsWorker, makeScrubBaseline(visible),
+                              makeScrubFrame(demo.op.poses.front(), toolPtr));
+        }
+        postProgress(generation, 0, kSLineSegments);
+
+        MotionSegmentOptions opts;
+        opts.interpolation.maxLinearStep = 0.5;
+        opts.interpolation.maxAngularStep = 0.05;
+        opts.useGpu = true;
+        opts.sweptVolume.chordTolerance = std::clamp(dexelStep / 50.0, 0.002, 0.008);
+
+        TaskPool pool(workerBudget(), 64);
+        SegmentRebuildPipeline rebuild(
+            pool,
+            [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+            std::max<std::size_t>(2, workerBudget()));
+        ZMapSweepProcessor proc(&pool);
+
+        int completed = 0;
+        std::uint64_t segmentId = 0;
+        std::size_t i = 0;
+        while (i + 1 < demo.op.poses.size()) {
+            if (m_cancel.load()) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段")
+                                 .arg(completed)
+                                 .arg(kSLineSegments),
+                             true);
+                return;
+            }
+            const std::size_t frameFirst = i;
+            while (i + 1 < demo.op.poses.size() && !m_cancel.load()) {
+                if (i > frameFirst) break;
+                const ZMapSweepResult r =
+                    proc.process(model, demo.op.profile, demo.op.poses[i],
+                                 demo.op.poses[i + 1], ++segmentId, &chunks);
+                if (r.status != ZMapSweepStatus::Applied) {
+                    postFinished(generation, false,
+                                 QStringLiteral("第 %1 段失败：%2")
+                                     .arg(i + 1)
+                                     .arg(QString::fromStdString(r.message)),
+                                 false);
+                    return;
+                }
+                ++i;
+                ++completed;
+            }
+            if (i == frameFirst) {
+                postFinished(generation, true,
+                             QStringLiteral("已暂停：%1/%2 段")
+                                 .arg(completed)
+                                 .arg(kSLineSegments),
+                             true);
+                return;
+            }
+            postStatus(generation,
+                       QStringLiteral("三轴铣S线：第 %1/%2 段…")
+                           .arg(completed)
+                           .arg(kSLineSegments));
+            if (!finalOnly) {
+                std::vector<ScrubChangedChunk> changed =
+                    settleAnimationFrame(rebuild, model, chunks, visible);
+                postSimulationFrame(generation, buildPageBatch(visible, false),
+                                    demo.op.poses[i]);
+                postTimelineStep(
+                    generation, completed,
+                    std::make_shared<std::vector<ScrubChangedChunk>>(std::move(changed)),
+                    demo.op.poses[i], toolPtr);
+            }
+            postProgress(generation, completed, kSLineSegments);
+        }
+
+        for (;;) {
+            rebuild.submitDirty(model, chunks);
+            rebuild.waitAll();
+            rebuild.collect(chunks, visible);
+            if (rebuild.idle() && chunks.dirtyCount() == 0) break;
+        }
+        postPageBatch(generation, buildPageBatch(visible, false));
+
+        if (finalOnly) {
+            rebuildDirtyParallel(model, chunks, visible);
+            postSimulationFrame(generation, buildPageBatch(visible, true),
+                                demo.op.poses.back(), toolPtr);
+            postSweptVolume(generation, swept, sweptSteps);
+        }
+
+        postChunkSimplify(
+            generation,
+            std::make_shared<const std::map<ChunkCoord, ChunkMesh>>(
+                std::move(visible)),
+            makeChunkParamsForModel(effectiveSamplingStepMm(model), model.bounds(),
+                                    true));
+        postFinished(generation, true,
+                     QStringLiteral("三轴铣S线完成：Φ6 平底刀，S 形曲线（两段 R12 半圆弧）、"
+                                    "切深 2 mm，%1 段，最终版本 v%2")
+                         .arg(kSLineSegments)
+                         .arg(static_cast<qulonglong>(model.version)),
+                     false);
+    } catch (const std::exception& e) {
+        postFinished(generation, false,
+                     QStringLiteral("仿真异常：%1").arg(QString::fromUtf8(e.what())),
+                     false);
+    } catch (...) {
+        postFinished(generation, false, QStringLiteral("仿真异常：未知错误"), false);
+    }
+}
+
 void SimulationController::runWorkerTriangleRing(std::uint64_t generation, double dexelStep,
                                                  bool finalOnly, SimulationModelKind modelKind)
 {
@@ -3508,7 +3939,7 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         bool timelineStarted = false;
         bool hasInitialPages = false;
         Aabb initialStockBounds{};
-        std::map<ChunkCoord, std::shared_ptr<const TriMesh>> initialPages;
+        std::shared_ptr<ScrubBaseline> timelineBaseline;
 
         NcMillingCallbacks cb;
         cb.onStatus = [this, generation](const std::string& text) {
@@ -3536,20 +3967,29 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         };
         cb.onPreviewPages = [this, generation, &latestPose, &hasPose,
                              &timelineStarted, &hasInitialPages, &initialStockBounds,
-                             &initialPages, &currentToolMesh](
+                             &timelineBaseline, &currentToolMesh](
                                 const NcMillingProgress& p,
                                 const ChunkPageBatch& pages) {
-            std::map<ChunkCoord, std::shared_ptr<const TriMesh>> pageMap;
-            for (const ChunkPageMesh& page : pages.pages) {
-                if (page.mesh) pageMap[page.key] = page.mesh;
-            }
-            std::set<ChunkCoord> removals(pages.removals.begin(), pages.removals.end());
             const bool isInitial = !timelineStarted && !hasInitialPages &&
                                    pages.replaceAll;
+            std::shared_ptr<std::vector<ScrubChangedChunk>> changed;
             if (isInitial) {
                 initialStockBounds = pages.stockBounds;
-                initialPages = std::move(pageMap);
+                timelineBaseline = std::make_shared<ScrubBaseline>();
+                for (const auto& ck : pages.chunks) {
+                    if (ck.second && !ck.second->empty())
+                        (*timelineBaseline)[ck.first] = ck.second;
+                }
                 hasInitialPages = true;
+            } else {
+                // 回放时间轴改为 Chunk 级增量（每帧只保存变化的小 Chunk 快照），
+                // 避免整页合并网格常驻导致内存预算压缩掉早期时间轴。
+                changed = std::make_shared<std::vector<ScrubChangedChunk>>();
+                changed->reserve(pages.chunks.size());
+                for (const auto& ck : pages.chunks) {
+                    if (!ck.second) continue;
+                    changed->push_back(ScrubChangedChunk{ck.first, ck.second});
+                }
             }
             PageBatch batch;
             batch.stockBounds = pages.stockBounds;
@@ -3560,15 +4000,28 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
             if (hasPose) {
                 postSimulationFrame(generation, std::move(batch), latestPose,
                                     currentToolMesh);
-                if (timelineStarted) {
-                    postNcTimelineFrame(
-                        generation, static_cast<int>(p.block), std::move(pageMap),
-                        std::move(removals), latestPose, currentToolMesh);
+                if (timelineStarted && changed) {
+                    postTimelineStep(generation, static_cast<int>(p.block),
+                                     std::move(changed), latestPose,
+                                     currentToolMesh);
                 }
             } else {
                 postPageBatch(generation, std::move(batch));
             }
             return !m_cancel.load();
+        };
+        cb.onStockMesh = [this, generation](const TriMesh& mesh) {
+            auto ref = std::make_shared<TriMesh>(mesh);
+            QMetaObject::invokeMethod(
+                this,
+                [this, generation, ref]() {
+                    if (generation != m_generation.load()) return;
+                    if (m_viewport)
+                        m_viewport->simulationSetStockReferenceMesh(*ref);
+                    if (m_secondaryViewport)
+                        m_secondaryViewport->simulationSetStockReferenceMesh(*ref);
+                },
+                Qt::QueuedConnection);
         };
         cb.onToolMesh = [&pendingToolMesh, &currentToolMesh](const TriMesh& mesh) {
             auto ptr =
@@ -3578,16 +4031,17 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         };
         cb.onToolPose = [this, generation, &latestPose, &hasPose, &pendingToolMesh,
                          &currentToolMesh, &timelineStarted, &hasInitialPages,
-                         &initialStockBounds, &initialPages](const ToolPose& pose) {
+                         &initialStockBounds, &timelineBaseline](const ToolPose& pose) {
             latestPose = pose;
             if (!hasPose) {
                 // 首个位姿：与刀具模板在同一次 GUI 提交里替换并摆位。
                 if (pendingToolMesh) {
                     postSimulationFrame(generation, PageBatch{}, pose, pendingToolMesh);
-                    if (hasInitialPages) {
-                        postNcTimelineBegin(generation, initialStockBounds,
-                                            std::move(initialPages), pose,
-                                            currentToolMesh);
+                    if (hasInitialPages && timelineBaseline) {
+                        postTimelineBegin(
+                            generation, initialStockBounds,
+                            std::shared_ptr<const ScrubBaseline>(std::move(timelineBaseline)),
+                            makeScrubFrame(pose, currentToolMesh));
                         timelineStarted = true;
                         hasInitialPages = false;
                     }

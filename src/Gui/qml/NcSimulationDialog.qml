@@ -17,13 +17,21 @@ Window {
     visible: false
 
     width: 720
-    height: 630
+    height: 700
     minimumWidth: 640
-    minimumHeight: 600
+    minimumHeight: 660
 
     property var ownerWindow: null
     property url ncUrl: ""
     property url blankUrl: ""
+    // 毛坯设定：0 = 导入 STL，1 = 参数生成方块（长/宽/高，顶面中心在原点、Z 轴朝上）
+    property int blankMode: 0
+    property string blankError: ""
+    // 选中 NC 文件后的自动解析结果(多方言解析模块:标准 G 代码 / 海德汉等)
+    property bool ncParseOk: false
+    property bool ncHasRotary: false
+    property string ncParseInfo: ""
+    property string ncParseError: ""
 
     readonly property color textColor: "#2b3038"
     readonly property color mutedColor: "#6b7280"
@@ -64,11 +72,71 @@ Window {
         return toolTypeFor(diameterField.text, cornerField.text)
     }
 
+    // 选中 NC 文件后立即用 src/Nc 多方言解析模块自动识别并解析。
+    function parseSelectedNc() {
+        ncParseOk = false
+        ncHasRotary = false
+        ncParseInfo = ""
+        ncParseError = ""
+        if (ncUrl.toString() === "") return
+        if (typeof NcParser === "undefined" || !NcParser) {
+            ncParseError = "NC 解析模块不可用"
+            return
+        }
+        var res = NcParser.parseFile(ncUrl.toString())
+        if (!res || res.ok !== true) {
+            ncParseError = (res && res.error) ? res.error : "NC 解析失败"
+            return
+        }
+        ncParseOk = true
+        ncHasRotary = res.hasRotaryMotion === true
+        var s = res.dialectName || res.dialect || "NC"
+        if (res.blockCount > 0) s += " · " + res.blockCount + " 段"
+        if (res.unsupported > 0) s += " · 未支持 " + res.unsupported
+        if (ncHasRotary) s += " · 含旋转轴（将使用机床仿真）"
+        ncParseInfo = s
+    }
+
+    function boxBlankValid() {
+        var l = parseFloat(boxLengthField.text)
+        var w = parseFloat(boxWidthField.text)
+        var h = parseFloat(boxHeightField.text)
+        return isFinite(l) && l > 0 && isFinite(w) && w > 0 && isFinite(h) && h > 0
+    }
+
+    function blankValid() {
+        if (blankMode === 1)
+            return boxBlankValid()
+        return blankUrl.toString() !== ""
+    }
+
+    // 生效的毛坯文件 URL：导入模式直接用已选 STL；参数模式先生成方块临时 STL。
+    function effectiveBlankUrl() {
+        if (blankMode === 0)
+            return blankUrl.toString()
+        var p = ""
+        if (ownerWindow && ownerWindow.generateStockBoxStl) {
+            p = ownerWindow.generateStockBoxStl(parseFloat(boxLengthField.text),
+                                                parseFloat(boxWidthField.text),
+                                                parseFloat(boxHeightField.text))
+        }
+        if (!p) {
+            blankError = "毛坯方块生成失败：请检查长/宽/高参数"
+            return ""
+        }
+        blankError = ""
+        return ownerWindow && ownerWindow.localFileUrl
+               ? ownerWindow.localFileUrl(p) : p
+    }
+
     function ready() {
-        return ncUrl.toString() !== "" && blankUrl.toString() !== "" && toolValid()
+        return ncUrl.toString() !== "" && blankValid()
+               && toolValid() && ncParseOk
     }
 
     function open() {
+        if (ncUrl.toString() !== "")
+            parseSelectedNc()
         if (ownerWindow) {
             x = ownerWindow.x + Math.round((ownerWindow.width - width) / 2)
             y = ownerWindow.y + Math.round((ownerWindow.height - height) / 2)
@@ -80,7 +148,17 @@ Window {
 
     function startSimulation() {
         if (!ready()) return
-        ownerWindow.runNcMillingDemo(ncUrl, blankUrl,
+        var blank = effectiveBlankUrl()
+        if (blank === "")
+            return
+        if (ncHasRotary && ownerWindow && ownerWindow.openMachineSimulationForProgram) {
+            // 多轴程序(如海德汉 A/C)走机床仿真对话框(预填 NC/毛坯/当前机床)。
+            var nc = ncUrl.toString()
+            close()
+            ownerWindow.openMachineSimulationForProgram(nc, blank)
+            return
+        }
+        ownerWindow.runNcMillingDemo(ncUrl, blank,
                                      parseFloat(diameterField.text),
                                      parseFloat(lengthField.text),
                                      parseFloat(cornerField.text),
@@ -120,7 +198,7 @@ Window {
                 text: dlg.displayPath(dlg.ncUrl)
                 readOnly: true
                 selectByMouse: true
-                placeholderText: "请选择 .nc / .tap / .gcode 程序"
+                placeholderText: "请选择 .nc / .h / .tap / .gcode 程序（标准 G 代码 / 海德汉）"
                 color: dlg.textColor
                 placeholderTextColor: "#9aa0a8"
                 font.pixelSize: 12
@@ -140,16 +218,54 @@ Window {
                 onClicked: ncFileDialog.open()
             }
         }
+        Text {
+            Layout.fillWidth: true
+            visible: dlg.ncUrl.toString() !== ""
+                     && (dlg.ncParseInfo !== "" || dlg.ncParseError !== "")
+            text: dlg.ncParseError !== "" ? "解析失败：" + dlg.ncParseError : dlg.ncParseInfo
+            color: dlg.ncParseError !== "" ? "#d9534f"
+                   : (dlg.ncHasRotary ? "#b45309" : dlg.mutedColor)
+            font.pixelSize: 11
+            font.family: Theme.fontFamily
+            wrapMode: Text.WordWrap
+        }
 
         Text {
-            text: "毛坯 STL"
+            text: "毛坯设定"
             color: dlg.textColor
             font.pixelSize: 12
             font.family: Theme.fontFamily
         }
         RowLayout {
             Layout.fillWidth: true
+            spacing: 16
+            RadioButton {
+                id: blankStlRadio
+                text: "导入 STL"
+                checked: dlg.blankMode === 0
+                font.pixelSize: 12
+                font.family: Theme.fontFamily
+                onClicked: {
+                    dlg.blankMode = 0
+                    dlg.blankError = ""
+                }
+            }
+            RadioButton {
+                id: blankBoxRadio
+                text: "参数生成方块"
+                checked: dlg.blankMode === 1
+                font.pixelSize: 12
+                font.family: Theme.fontFamily
+                onClicked: {
+                    dlg.blankMode = 1
+                    dlg.blankError = ""
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
             spacing: 8
+            visible: dlg.blankMode === 0
             TextField {
                 id: blankField
                 Layout.fillWidth: true
@@ -176,6 +292,123 @@ Window {
                 text: "浏览…"
                 onClicked: blankFileDialog.open()
             }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            visible: dlg.blankMode === 1
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    text: "长度 X (mm)"
+                    color: dlg.mutedColor
+                    font.pixelSize: 11
+                    font.family: Theme.fontFamily
+                }
+                TextField {
+                    id: boxLengthField
+                    Layout.fillWidth: true
+                    height: 30
+                    text: "100"
+                    selectByMouse: true
+                    color: dlg.textColor
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                    verticalAlignment: TextInput.AlignVCenter
+                    leftPadding: 8
+                    rightPadding: 8
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    onTextChanged: dlg.blankError = ""
+                    background: Rectangle {
+                        radius: 3
+                        color: "#ffffff"
+                        border.color: boxLengthField.activeFocus ? dlg.accentBlue : dlg.lineColor
+                        border.width: 1
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    text: "宽度 Y (mm)"
+                    color: dlg.mutedColor
+                    font.pixelSize: 11
+                    font.family: Theme.fontFamily
+                }
+                TextField {
+                    id: boxWidthField
+                    Layout.fillWidth: true
+                    height: 30
+                    text: "60"
+                    selectByMouse: true
+                    color: dlg.textColor
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                    verticalAlignment: TextInput.AlignVCenter
+                    leftPadding: 8
+                    rightPadding: 8
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    onTextChanged: dlg.blankError = ""
+                    background: Rectangle {
+                        radius: 3
+                        color: "#ffffff"
+                        border.color: boxWidthField.activeFocus ? dlg.accentBlue : dlg.lineColor
+                        border.width: 1
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text {
+                    text: "高度 Z (mm)"
+                    color: dlg.mutedColor
+                    font.pixelSize: 11
+                    font.family: Theme.fontFamily
+                }
+                TextField {
+                    id: boxHeightField
+                    Layout.fillWidth: true
+                    height: 30
+                    text: "20"
+                    selectByMouse: true
+                    color: dlg.textColor
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                    verticalAlignment: TextInput.AlignVCenter
+                    leftPadding: 8
+                    rightPadding: 8
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    onTextChanged: dlg.blankError = ""
+                    background: Rectangle {
+                        radius: 3
+                        color: "#ffffff"
+                        border.color: boxHeightField.activeFocus ? dlg.accentBlue : dlg.lineColor
+                        border.width: 1
+                    }
+                }
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: dlg.blankMode === 1
+            text: "坐标原点默认位于方块顶面中心 (0,0,0)，Z 轴朝上（方块位于 z = 0 至 -高度）。"
+            color: dlg.mutedColor
+            font.pixelSize: 11
+            font.family: Theme.fontFamily
+            wrapMode: Text.WordWrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: dlg.blankError !== ""
+            text: dlg.blankError
+            color: "#d9534f"
+            font.pixelSize: 11
+            font.family: Theme.fontFamily
+            wrapMode: Text.WordWrap
         }
 
         Text {
@@ -450,10 +683,15 @@ Window {
         title: "选择 NC 程序"
         fileMode: FileDialog.OpenFile
         nameFilters: [
-            "NC 程序 (*.nc *.tap *.gcode *.txt *.iso *.mpf)",
+            "NC 程序 (*.h *.H *.i *.I *.hc *.HC *.nc *.NC *.tap *.TAP *.gcode *.GCODE *.ngc *.txt *.TXT *.iso *.mpf)",
+            "海德汉 (*.h *.H *.i *.I *.hc *.HC)",
+            "标准 G 代码 (*.nc *.NC *.tap *.TAP *.gcode *.GCODE *.ngc *.txt *.iso *.mpf)",
             "所有文件 (*)"
         ]
-        onAccepted: dlg.ncUrl = selectedFile
+        onAccepted: {
+            dlg.ncUrl = selectedFile
+            dlg.parseSelectedNc()
+        }
     }
 
     FileDialog {

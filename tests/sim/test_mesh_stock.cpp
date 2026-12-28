@@ -106,6 +106,29 @@ int main() {
         CHECK_NEAR(ray.front().end, 0.5, 0.06);
     }
 
+    // ---- 3b. 非整数倍尺寸：各轴步长微调使包围盒两端都落在网格节点上 ----
+    {
+        const TriMesh mesh = boxMesh({0, 0, 0}, {10, 20, 10.5});
+        const MeshStockResult r = makeStockFromMesh(mesh, 1.0);
+        CHECK(r.ok);
+        CHECK(r.axisAlignedBox);
+        const Aabb aabb = triDexelModelAabb(r.model);
+        CHECK_NEAR(aabb.min.x, 0.0, 1e-9);
+        CHECK_NEAR(aabb.max.x, 10.0, 1e-9);
+        CHECK_NEAR(aabb.min.y, 0.0, 1e-9);
+        CHECK_NEAR(aabb.max.y, 20.0, 1e-9);
+        CHECK_NEAR(aabb.min.z, 0.0, 1e-9);
+        CHECK_NEAR(aabb.max.z, 10.5, 1e-9);
+        const DexelGrid& gx = r.model.xGrid; // v 轴 = Z
+        CHECK_NEAR(gx.vMin, 0.0, 1e-12);
+        CHECK_NEAR(gx.vMin + static_cast<double>(gx.vCount - 1) * gx.dv, 10.5,
+                   1e-12);
+        const DexelGrid& gz = r.model.zGrid; // u 轴 = X
+        CHECK_NEAR(gz.uMin, 0.0, 1e-12);
+        CHECK_NEAR(gz.uMin + static_cast<double>(gz.uCount - 1) * gz.du, 10.0,
+                   1e-12);
+    }
+
     // ---- 4. 空网格失败 ----
     {
         const MeshStockResult r = makeStockFromMesh(TriMesh{}, 1.0);

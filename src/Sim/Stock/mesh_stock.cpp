@@ -37,13 +37,29 @@ bool rayTriangle(const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b,
     return true;
 }
 
-void fillBoxGrid(DexelGrid& grid, double uMin, double uMax, double vMin, double vMax,
-                 double dMin, double dMax, double step) {
-    const int uCount =
-        std::max(1, static_cast<int>(std::lround((uMax - uMin) / step)) + 1);
-    const int vCount =
-        std::max(1, static_cast<int>(std::lround((vMax - vMin) / step)) + 1);
-    grid.configure(uCount, vCount, uMin, vMin, step, step);
+// 计算某一世界轴的采样节点：区间数取 round(span/step)，再将实际步长微调为
+// span/区间数，使轴的 min/max 两端都精确落在 lattice 平面上。这样毛坯的顶/底/
+// 侧面不会落在网格半格中，切削边界与水平面交线可由 X/Y/Z 三个方向同时精确
+// 采样，避免 1mm 网格上的阶梯状锯齿；步长变化最大约 1/(区间数)（大毛坯远小于
+// 1%）。
+struct StockAxisNodes {
+    int count = 1;   // 节点数
+    double origin = 0.0;
+    double step = 1.0;
+};
+
+StockAxisNodes axisNodes(double lo, double hi, double step) {
+    const double span = std::max(0.0, hi - lo);
+    if (!(span > 1e-12)) return {1, lo, step};
+    const double raw = span / step;
+    const int intervals =
+        std::max(1, static_cast<int>(std::max(1.0, std::round(raw))));
+    return {intervals + 1, lo, span / static_cast<double>(intervals)};
+}
+
+void fillBoxGrid(DexelGrid& grid, const StockAxisNodes& u, const StockAxisNodes& v,
+                 double dMin, double dMax) {
+    grid.configure(u.count, v.count, u.origin, v.origin, u.step, v.step);
     grid.fillSolid({dMin, dMax});
 }
 
@@ -107,19 +123,13 @@ BinGrid buildBins(const TriMesh& mesh, const AxisProjection& pr, const Aabb& bou
 }
 
 void fillVoxelGrid(DexelGrid& grid, DexelAxis axis, const TriMesh& mesh,
-                   const Aabb& bounds, double step, std::atomic<std::size_t>& unbalanced) {
+                   const Aabb& bounds, double step, const StockAxisNodes& uNodes,
+                   const StockAxisNodes& vNodes, std::atomic<std::size_t>& unbalanced) {
     const AxisProjection pr = axisProjection(axis);
-    const double uMin = worldComp(bounds.min, pr.uAxis);
-    const double uMax = worldComp(bounds.max, pr.uAxis);
-    const double vMin = worldComp(bounds.min, pr.vAxis);
-    const double vMax = worldComp(bounds.max, pr.vAxis);
     const double depthMin = worldComp(bounds.min, pr.depthAxis);
     const double depthMax = worldComp(bounds.max, pr.depthAxis);
-    const int uCount =
-        std::max(1, static_cast<int>(std::lround((uMax - uMin) / step)) + 1);
-    const int vCount =
-        std::max(1, static_cast<int>(std::lround((vMax - vMin) / step)) + 1);
-    grid.configure(uCount, vCount, uMin, vMin, step, step);
+    grid.configure(uNodes.count, vNodes.count, uNodes.origin, vNodes.origin,
+                   uNodes.step, vNodes.step);
     // 并行逐射线写入:先统一物化,避免同一 tile 被多个线程并发物化。
     grid.materializeAll();
 
@@ -134,9 +144,9 @@ void fillVoxelGrid(DexelGrid& grid, DexelAxis axis, const TriMesh& mesh,
         std::vector<double> hits;
         hits.reserve(32);
         for (int j = vBegin; j < vEnd; ++j) {
-            const double v = vMin + static_cast<double>(j) * grid.dv;
+            const double v = grid.vMin + static_cast<double>(j) * grid.dv;
             for (int i = 0; i < grid.uCount; ++i) {
-                const double u = uMin + static_cast<double>(i) * grid.du;
+                const double u = grid.uMin + static_cast<double>(i) * grid.du;
                 Vec3 origin{0.0, 0.0, 0.0};
                 origin[pr.uAxis] = u;
                 origin[pr.vAxis] = v;
@@ -178,14 +188,14 @@ void fillVoxelGrid(DexelGrid& grid, DexelAxis axis, const TriMesh& mesh,
     const int threads = static_cast<int>(
         std::min<unsigned>(static_cast<unsigned>(kMaxFillThreads),
                            std::max<unsigned>(1u, hc == 0 ? 4u : hc)));
-    if (vCount < 2 || threads <= 1) {
-        fillRows(0, vCount);
+    if (grid.vCount < 2 || threads <= 1) {
+        fillRows(0, grid.vCount);
     } else {
         std::vector<std::thread> workers;
         workers.reserve(static_cast<std::size_t>(threads));
         for (int t = 0; t < threads; ++t) {
-            const int begin = vCount * t / threads;
-            const int end = vCount * (t + 1) / threads;
+            const int begin = grid.vCount * t / threads;
+            const int end = grid.vCount * (t + 1) / threads;
             if (begin >= end) continue;
             workers.emplace_back([&fillRows, begin, end] { fillRows(begin, end); });
         }
@@ -234,17 +244,21 @@ MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step) {
     const Aabb bounds = mesh.boundingBox();
     result.axisAlignedBox = isAxisAlignedBox(mesh);
 
+    const StockAxisNodes nx = axisNodes(bounds.min.x, bounds.max.x, step);
+    const StockAxisNodes ny = axisNodes(bounds.min.y, bounds.max.y, step);
+    const StockAxisNodes nz = axisNodes(bounds.min.z, bounds.max.z, step);
     if (result.axisAlignedBox) {
-        fillBoxGrid(result.model.xGrid, bounds.min.y, bounds.max.y, bounds.min.z,
-                    bounds.max.z, bounds.min.x, bounds.max.x, step);
-        fillBoxGrid(result.model.yGrid, bounds.min.x, bounds.max.x, bounds.min.z,
-                    bounds.max.z, bounds.min.y, bounds.max.y, step);
-        fillBoxGrid(result.model.zGrid, bounds.min.x, bounds.max.x, bounds.min.y,
-                    bounds.max.y, bounds.min.z, bounds.max.z, step);
+        fillBoxGrid(result.model.xGrid, ny, nz, bounds.min.x, bounds.max.x);
+        fillBoxGrid(result.model.yGrid, nx, nz, bounds.min.y, bounds.max.y);
+        fillBoxGrid(result.model.zGrid, nx, ny, bounds.min.z, bounds.max.z);
     } else {
         std::atomic<std::size_t> unbalanced{0};
-        for (DexelAxis axis : kAllAxes)
-            fillVoxelGrid(result.model.grid(axis), axis, mesh, bounds, step, unbalanced);
+        fillVoxelGrid(result.model.xGrid, DexelAxis::X, mesh, bounds, step, ny, nz,
+                      unbalanced);
+        fillVoxelGrid(result.model.yGrid, DexelAxis::Y, mesh, bounds, step, nx, nz,
+                      unbalanced);
+        fillVoxelGrid(result.model.zGrid, DexelAxis::Z, mesh, bounds, step, nx, ny,
+                      unbalanced);
         if (unbalanced.load() > 0) {
             result.error = "STL 网格可能不封闭（" + std::to_string(unbalanced.load()) +
                            " 条射线交点数为奇数，已跳过）";

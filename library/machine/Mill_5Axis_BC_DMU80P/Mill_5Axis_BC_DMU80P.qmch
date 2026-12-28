@@ -1,0 +1,211 @@
+<QJMachine MachineType="Mill" Name="Mill_5Axis_BC_DMU80P" MachineVersion="0.1">
+    <Component Name="Base" Type="base" Subsystem="1" Draw="shaded">
+        <Attach/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_base.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="X" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="X" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_x.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Z" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>X</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="Z" MaxLinearVelocity="5000" InitValue="600" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_z.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="B" Type="rotary" Subsystem="1" Draw="shaded">
+        <Attach>Z</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="22.697844833400001" Z="-77.201044833400005"/>
+        <Rotation I="45" J="0" K="0"/>
+        <Link Axis="Y" Register="B" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_b.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="0.70710678118699999" Z="-0.70710678118699999"/>
+                <MatrixZAxis X="0" Y="0.70710678118699999" Z="0.70710678118699999"/>
+                <MatrixOrigin X="0.00063491038963499997" Y="32.739836147600002" Z="70.639876732600001"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+	<Component Name="UpperTurret" Type="gang_tooling_post" Subsystem="1" Draw="shaded">
+        <Attach>B</Attach>
+        <Turret TurretLocation="UpperTurret"/>
+        <Appearance Name="Machine Component" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="160" G="160" B="160"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Spindle" Type="spindle" Subsystem="1" Draw="shaded">
+        <Attach>UpperTurret</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="33.729347015999998" Z="71.630270487600001"/>
+        <Rotation I="-45" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Tool" Type="tool" Subsystem="1" Draw="shaded">
+        <Attach>Spindle</Attach>
+        <Tool TurretIndex="1" Type="mutable"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Y" Type="linear" Subsystem="*1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Y" Register="Y" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_y.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="C" Type="rotary" Subsystem="*1" Draw="shaded">
+        <Attach>Y</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="C" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_c.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="6.1232339957400004e-17" Y="1" Z="0"/>
+                <MatrixYAxis X="-1" Y="6.1232339957400004e-17" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Attach" Type="attach" Subsystem="*1" Draw="shaded">
+        <Attach>C</Attach>
+        <Spindle SpindleType="DefaultSpindle"/>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+    </Component>
+    <Component Name="Enclosure" Type="other" Subsystem="1" Draw="shaded">
+        <Attach>Base</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="3000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_enclosure.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Tool Changer Door" Type="linear" Subsystem="1" Draw="shaded">
+        <Attach>Enclosure</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Z" Register="" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_tool_changer_door.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Side Door" Type="linear" Subsystem="1" Draw="translucent">
+        <Attach>Enclosure</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="Y" Register="" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_side_door.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>dmg_dmu80p_side_door_logo.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+    <Component Name="Front Door" Type="linear" Subsystem="1" Draw="translucent">
+        <Attach>Enclosure</Attach>
+        <Appearance Name="Default" Ambient="0.20000000000000001" Diffuse="0.69999999999999996" Reflect="0.20000000000000001" Specular="1" Shininess="6" Translucency="1" R="75" G="75" B="75"/>
+        <Position X="0" Y="0" Z="0"/>
+        <Rotation I="0" J="0" K="0"/>
+        <Link Axis="X" Register="" MaxLinearVelocity="5000" InitValue="0" TlMin="-10000000" TlMax="10000000"/>
+        <STL>
+            <File>dmg_dmu80p_front_door.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+        <STL>
+            <File>dmg_dmu80p_front_door_logo.stl</File>
+            <ModelMatrix>
+                <MatrixXAxis X="1" Y="0" Z="0"/>
+                <MatrixYAxis X="0" Y="1" Z="0"/>
+                <MatrixZAxis X="0" Y="0" Z="1"/>
+                <MatrixOrigin X="0" Y="0" Z="0"/>
+            </ModelMatrix>
+        </STL>
+    </Component>
+</QJMachine>

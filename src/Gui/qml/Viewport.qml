@@ -39,6 +39,16 @@ Rectangle {
     // 原点坐标系是否显示（「显示」工具栏「坐标系」开关）。
     property bool originVisible: true
 
+    // 仿真毛坯分块悬停高亮（普通仿真开启；机床仿真视口关闭）。
+    property bool simulationStockHighlight: false
+
+    function applySimulationStockHighlight() {
+        if (loader.item)
+            loader.item.simulationStockHighlight = simulationStockHighlight
+    }
+    onSimulationStockHighlightChanged: applySimulationStockHighlight()
+    onGfxViewportChanged: applySimulationStockHighlight()
+
     // 把「导入模型」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
     function importFile(url) {
         if (loader.item && loader.item.importFile)
@@ -90,6 +100,7 @@ Rectangle {
         anchors.fill: parent
         // occAvailable 由 main.cpp 注入；避免无 OCCT 构建下解析 CAMX.Graphics 模块失败
         sourceComponent: occAvailable ? occViewport : placeholder
+        onLoaded: viewport.applySimulationStockHighlight()
     }
 
     Connections {

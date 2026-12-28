@@ -2,17 +2,19 @@ set(GUI_HEADERS
     WindowController.h
     SystemTheme.h
     ToolLibraryController.h
+    NcParserBridge.h
 )
 
 set(GUI_SOURCES
     WindowController.cpp
     SystemTheme.cpp
     ToolLibraryController.cpp
+    NcParserBridge.cpp
 )
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）
 if(CAMX_WITH_OCCT)
-    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h SimulationController.h MachineSimulationController.h)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h ViewportFeed.h SimulationController.h MachineSimulationController.h)
     list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp SimulationController.cpp MachineSimulationController.cpp)
 endif()
 
@@ -28,6 +30,7 @@ target_link_libraries(camx_gui PUBLIC
     Qt6::OpenGL
     Qt6::QuickDialogs2
     camx_toollib
+    camx_nc
 )
 
 # 源码 / 注释为 UTF-8（含中文）；显式 /utf-8，避免 GBK 代码页破坏词法。
