@@ -27,7 +27,8 @@ public:
     // openNormal:扫掠网格开放边界的法矢(默认 +Z,即竖直刀轴)。
     SweepDepthResult sample(DexelAxis axis, const DexelGrid& modelGrid,
                             const Aabb& sweptAabb, const TriMesh& mesh,
-                            const Vec3& openNormal = Vec3{0, 0, 1}) const;
+                            const Vec3& openNormal = Vec3{0, 0, 1},
+                            bool ballEnd = false) const;
 
 private:
     GeometryTolerance tol_;

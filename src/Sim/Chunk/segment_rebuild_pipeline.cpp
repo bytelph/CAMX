@@ -32,6 +32,8 @@ void SegmentRebuildPipeline::submitDirtyImpl(const Model& model,
                                              ChunkManager& chunks) {
     if (stopping_.load()) return;
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
+    if (reqs.empty()) return;
+    const auto snapshot = chunks.snapshotBatch(model);
 
     // consumeDirtyChunks 已把请求移出 tracker；若中途退出，必须把未提交的请求
     // 重新标脏，否则这些 chunk 会一直停在非 Clean 状态。
@@ -61,7 +63,7 @@ void SegmentRebuildPipeline::submitDirtyImpl(const Model& model,
             }
         }
 
-        ChunkSnapshot snap = chunks.createSnapshot(model, req.coord);
+        ChunkSnapshot snap = snapshot(req.coord);
         pending_.fetch_add(1);
         const bool ok = pool_.submitLow(
             [this, snap = std::move(snap)]() mutable {

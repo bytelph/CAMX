@@ -18,11 +18,13 @@
 
 namespace camx::sim {
 
+class StockSurfaceIndex;
 class StockCutRimSmoother {
 public:
     // 构造时从原始毛坯网格 stockMesh 建立曲面索引副本，不保留外部引用。
     explicit StockCutRimSmoother(const TriMesh& stockMesh);
     ~StockCutRimSmoother();
+    std::shared_ptr<const StockSurfaceIndex> reference() const;
     StockCutRimSmoother(const StockCutRimSmoother&) = default;
     StockCutRimSmoother& operator=(const StockCutRimSmoother&) = default;
 

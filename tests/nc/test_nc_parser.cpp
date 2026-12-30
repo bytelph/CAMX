@@ -33,6 +33,21 @@ int main() {
     using namespace camx::nc;
     DialectRegistry& registry = DialectRegistry::instance();
 
+    {
+        auto p = registry.parseText(
+            "G90 G17 G0 Z10\nG98 G81 X1 Y2 R6 Z3 F20\nG99 X1.8 Z2.2\nG80\nG0 Z15\n",
+            "bore.nc");
+        CHECK(p.ok && p.blocks.size() == 10);
+        if (p.blocks.size() == 10) {
+            CHECK(p.blocks[3].kind == MoveKind::Linear && p.blocks[3].word[2] == 3);
+            CHECK(p.blocks[4].kind == MoveKind::Rapid && p.blocks[4].word[2] == 10);
+            CHECK(!p.blocks[5].hasWord[2] && p.blocks[5].word[0] == 1.8);
+            CHECK(p.blocks[7].word[2] == 2.2 && p.blocks[7].line == 3);
+            CHECK(p.blocks[8].word[2] == 6 && p.blocks[9].word[2] == 15);
+        }
+        CHECK(!registry.parseText("G17 G0 Z10\nG81 X1 Z2\n", "bore.nc").ok);
+    }
+
     // 内置方言注册与自动识别
     {
         const auto infos = registry.dialects();

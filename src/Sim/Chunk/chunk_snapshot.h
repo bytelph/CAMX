@@ -40,7 +40,8 @@ struct ChunkSnapshot {
 
 // 创建某 chunk 的 Halo 快照(§10.6)。model 为当前 Tri-Dexel 真值(不被修改)。
 ChunkSnapshot createChunkSnapshot(const TriDexelModel& model, ChunkCoord coord,
-                                  const Vec3& origin, double chunkSize, int haloCells);
+                                  const Vec3& origin, double chunkSize, int haloCells,
+                                  const Aabb* sourceBounds = nullptr);
 
 // Z-MAP 2.5D 分块快照：chunk.z 恒为 0，XY 覆盖 [origin + idx*chunkSize, ...]，
 // 子高度场带 halo；三角形按 XY 质心归属到唯一 chunk。

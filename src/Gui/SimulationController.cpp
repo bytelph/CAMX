@@ -114,6 +114,7 @@ TriMesh mergeChunkList(const std::vector<const ChunkMesh*>& chunks) {
         const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
         for (const MeshVertex& v : cm->vertices)
             out.vertices.push_back(Vec3{v.px, v.py, v.pz});
+        out.sources.insert(out.sources.end(), cm->sources.begin(), cm->sources.end());
         for (std::size_t k = 0; k + 2 < cm->indices.size(); k += 3) {
             out.triangles.push_back({base + cm->indices[k], base + cm->indices[k + 1],
                                      base + cm->indices[k + 2]});
@@ -1498,13 +1499,15 @@ namespace {
 std::size_t simMeshBytes(const camx::sim::TriMesh& mesh) {
     return sizeof(camx::sim::TriMesh) +
            mesh.vertices.size() * sizeof(camx::sim::Vec3) +
-           mesh.triangles.size() * sizeof(std::array<std::uint32_t, 3>);
+           mesh.triangles.size() * sizeof(std::array<std::uint32_t, 3>) +
+           mesh.sources.size() * sizeof(camx::sim::SurfaceSource);
 }
 
 std::size_t simChunkBytes(const camx::sim::ChunkMesh& mesh) {
     return sizeof(camx::sim::ChunkMesh) +
            mesh.vertices.size() * sizeof(camx::sim::MeshVertex) +
-           mesh.indices.size() * sizeof(std::uint32_t);
+           mesh.indices.size() * sizeof(std::uint32_t) +
+           mesh.sources.size() * sizeof(camx::sim::SurfaceSource);
 }
 
 // 按 segmentStep 将帧索引均匀映射到 buckets 个时间桶之一。
@@ -2153,8 +2156,11 @@ void SimulationController::runWorkerS(std::uint64_t generation, double dexelStep
                                    .arg(dexelStep));
         TriDexelModel model = makeSolidStock(kSStock, dexelStep);
         m_stockBoundsWorker = triDexelModelAabb(model);
+        // S 件使用连续摆动的球头刀，不在缓斜壁上推断层铣台阶。
+        SurfaceReconstructionConfig surface;
+        surface.extraction = SurfaceExtractionMode::SmoothBoundaryLoop;
         ChunkManager chunks(ChunkManagerConfig{Vec3{0.0, 0.0, 0.0}, kChunkSize, 1},
-                            GeometryTolerance{});
+                            GeometryTolerance{}, surface);
 
         // 未切削区域直接用毛坯 STL/长方体直显，不再为整块毛坯做 Chunk 重建。
         const Aabb stockAabb = triDexelModelAabb(model);
@@ -3890,7 +3896,7 @@ void SimulationController::runWorkerCombined(std::uint64_t generation, double de
 }
 
 // NC 文件仿真:用户在界面上选择 NC 程序与毛坯 STL,刀具参数由对话框传入;
-// 不限制 NC 行数。动画模式按 8 ms 帧预算预览并缓存时间轴供回放；
+// 不限制 NC 行数。动画模式按仿真内核的批次预览并缓存时间轴供回放；
 // 「只看结果」模式过程中不刷新网格，结束时只提交最终结果一次。
 void SimulationController::runWorkerNcMilling(std::uint64_t generation,
                                               double dexelStep, bool finalOnly,
@@ -3920,7 +3926,6 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         job.arcMaxAngleDeg = 10.0;
         job.maxNcLines = 0; // 不限制 NC 行数
         job.previewPercentStep = 10.0;
-        // 只看结果：只刷新 5 次网格；动画模式：按 8 ms 帧预算刷新并缓存时间轴。
         job.finalOnlyBatch = finalOnly;
         job.batchPerPreview = true;
         job.dataModel = modelKind;

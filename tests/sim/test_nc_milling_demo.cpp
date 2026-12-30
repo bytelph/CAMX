@@ -2,7 +2,11 @@
 // 验证解析→装料→切削→最终网格与探针几何，以及取消路径。
 
 #include "Sim/Chunk/chunk_mapping.h"
+#include "Sim/Stock/stock_cut_split.h"
+#include "Sim/Render/flat_stock_trim.h"
+#include "Sim/Stock/stl_reader.h"
 #include "Sim/Demo/nc_milling_demo.h"
+#include "Sim/Export/chunk_simplify.h"
 #include "Sim/Export/mesh_simplify.h"
 #include "test_runner.h"
 
@@ -12,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -325,6 +330,144 @@ int main() {
         CHECK_NEAR(triTopZ(rf.triDexelStock.zGrid, 50.0, 30.0), 18.0, 0.1);
     }
 
+    // 同几何刀具交替编号强制逐段，作连续短线批处理的参考结果。
+    {
+        const auto path = dir / "camx_test_short_lines.nc";
+        auto job = smallJob(path, stlPath);
+        job.dataModel = SimulationModelKind::TriDexel;
+        job.dexelStep = 1;
+        job.adaptGridToSmallTool = false;
+        job.tools[1] = job.tools[2] = NcToolSpec{6, 20, 0};
+        auto writePath = [&](bool separate) {
+            std::ofstream nc(path);
+            nc << "G21 G90 G17\nT1 M06\nG0 Z25\nG0 X20 Y20\nG1 Z17 F100\n";
+            for (int i = 1; i <= 140; ++i) {
+                if (separate || i == 101) nc << "T" << (i % 2 + 1) << " M06\n";
+                const int x = i <= 70 ? i : 140 - i;
+                nc << "G1 X" << 20 + x * 0.25 << " Y" << 20 + (i % 9) * 0.1 << "\n";
+            }
+            nc << "G1 Z15\nG1 X21\nG1 X22\nG0 Z25\n";
+        };
+        writePath(true);
+        job.finalOnlyBatch = true;
+        const auto ref = runNcMillingJob(job);
+        writePath(false);
+        job.finalOnlyBatch = false;
+        NcMillingCallbacks cb;
+        std::size_t last = 0;
+        cb.onPreviewPages = [&](const NcMillingProgress& p, const ChunkPageBatch&) {
+            CHECK(p.block >= last);
+            last = p.block;
+            return true;
+        };
+        const auto batched = runNcMillingJob(job, cb);
+        CHECK(ref.ok && batched.ok);
+        CHECK(last == batched.totalBlocks);
+        CHECK(batched.appliedMoves == ref.appliedMoves);
+        CHECK(batched.rejectedMoves == 0);
+        CHECK(batched.triDexelStock.version == ref.triDexelStock.version);
+        for (auto axis : kAllAxes) {
+            const auto& a = ref.triDexelStock.grid(axis);
+            const auto& b = batched.triDexelStock.grid(axis);
+            CHECK(a.uCount == b.uCount && a.vCount == b.vCount);
+            std::size_t differences = 0;
+            for (int v = 0; v < a.vCount; ++v)
+                for (int u = 0; u < a.uCount; ++u)
+                    if (!b.inRange(u, v) || !intervalsEqual(a.ray(u,v), b.ray(u,v), 0))
+                        ++differences;
+            CHECK(differences == 0);
+        }
+        cb.onPreviewPages = [](const NcMillingProgress& p, const ChunkPageBatch&) {
+            return p.block == 0;
+        };
+        CHECK(runNcMillingJob(job, cb).cancelled);
+        std::filesystem::remove(path);
+    }
+
+    // 等高直槽：让两侧壁落在采样行之间，检查刀位间的残留和最终网格。
+    {
+        const auto slotStl = dir / "camx_test_slot.stl";
+        const auto slotNc = dir / "camx_test_slot.nc";
+        writeBoxStl(slotStl, {0, 0, 0}, {40, 20, 10});
+        {
+            std::ofstream out(slotNc);
+            out << "G21 G90 G17\nG0 Z15\nG0 X6.3 Y9.18\n"
+                   "G1 Z6 F100\nG1 X33.7 Y9.18 F200\nG0 Z15\n";
+        }
+        NcMillingJob job = smallJob(slotNc, slotStl);
+        job.dataModel = SimulationModelKind::TriDexel;
+        job.dexelStep = 0.25;
+        job.finalOnlyBatch = true;
+        job.buildDisplayChunks = true;
+        NcMillingCallbacks cb;
+        std::size_t bottom = 0;
+        cb.onPreviewPages = [&](const NcMillingProgress& progress, const ChunkPageBatch& pages) {
+            if (progress.percent != 100) return true;
+            for (const auto& entry : pages.chunks) {
+                const auto& m = *entry.second;
+                for (std::size_t i = 0; i < m.indices.size(); i += 3) {
+                    if (m.vertices[m.indices[i]].pz == 0 &&
+                        m.vertices[m.indices[i + 1]].pz == 0 &&
+                        m.vertices[m.indices[i + 2]].pz == 0) ++bottom;
+                }
+            }
+            return true;
+        };
+        const auto r = runNcMillingJob(job, cb);
+        CHECK(bottom == 4u); // 两个切削块的底面各保留两片
+        CHECK(r.ok);
+        CHECK(r.rejectedMoves == 0u);
+        CHECK_NEAR(triTopZ(r.triDexelStock.zGrid, 20, 9), 6.0, 1e-6);
+        const auto& grid = r.triDexelStock.yGrid;
+        // z=8 截面：Φ6 刀中心 Y=9.18，槽宽应沿整段保持不变。
+        const int row = static_cast<int>(std::lround((8.0 - grid.vMin) / grid.dv));
+        for (int i = 0; i < grid.uCount; ++i) {
+            const double x = grid.uMin + i * grid.du;
+            if (x < 10 || x > 30) continue;
+            const auto& ray = grid.ray(i, row);
+            CHECK(ray.size() == 2u);
+            if (ray.size() != 2u) continue;
+            CHECK_NEAR(ray.front().end, 6.18, 1e-5);
+            CHECK_NEAR(ray.back().begin, 12.18, 1e-5);
+        }
+#ifdef CAMX_HAS_CGAL
+        ChunkSimplifyParams params;
+        params.dexelStepMm = r.effectiveDexelStep;
+        params.chunkSize = r.exportChunkSize;
+        params.chunkOrigin = r.exportChunkOrigin;
+        params.layoutBounds = r.exportLayoutBounds;
+        params.toleranceMm = 0.005; // 手动公差优先于小步长圆弧的自动公差。
+        const auto reduced = simplifyDisplayChunksLocal(r.displayChunks, params);
+        CHECK(reduced.report.ok);
+        CHECK(reduced.report.fallbackChunks == 0u);
+        CHECK(reduced.report.maxDeviationInToOutMm <= 0.005 + 1e-5);
+        CHECK(reduced.report.maxDeviationOutToInMm <= 0.005 + 1e-5);
+        CHECK(weldExportMesh(reduced.exportMesh, MeshSimplifyParams{}).ok);
+        std::size_t middle = 0, ends = 0;
+        const auto& mesh = reduced.exportMesh;
+        for (const auto& t : mesh.triangles) {
+            const Vec3& a = mesh.vertices[t[0]];
+            const Vec3& b = mesh.vertices[t[1]];
+            const Vec3& c = mesh.vertices[t[2]];
+            if (a.z == b.z && a.z == c.z) continue;
+            const Vec3 center = (a + b + c) / 3.0;
+            // 排除毛坯外壁（包括分块缝合生成的窄片）。
+            if (center.x < 3 || center.x > 37 || std::fabs(center.y - 9.18) > 3.01)
+                continue;
+            if (center.x >= 10.1 && center.x <= 29.9) ++middle;
+            if (center.x < 6.3 || center.x > 33.7) ++ends;
+        }
+        // 旧版直壁中段约 248 片。两侧各跨两块，允许少量过渡三角形。
+        CHECK(middle > 0u && middle <= 16u);
+        CHECK(ends > middle);
+        std::printf("Tri-Dexel slot: middle=%zu roundedEnds=%zu total=%zu\n",
+                    middle, ends, mesh.triangles.size());
+#endif
+        std::error_code ec;
+        std::filesystem::remove(slotStl, ec);
+        std::filesystem::remove(slotNc, ec);
+    }
+
     // ---- 1e. 刀具参数 D/L/R：非法 R 拒绝；圆角/球头刀可正常仿真 ----
     {
         NcMillingJob bad = smallJob(ncPath, stlPath);
@@ -436,6 +579,256 @@ int main() {
         const NcMillingSummary r = runNcMillingJob(job, {});
         CHECK(!r.ok);
         CHECK(!r.message.empty());
+    }
+
+    // 双槽贯穿圆柱斜顶。两个实际分辨率应产生同一条 STL 交线。
+    {
+        const auto ring = dir / "camx_twin_trim.stl";
+        const auto path = dir / "camx_twin_trim.nc";
+        {
+            std::ofstream out(ring);
+            auto point = [](int i, bool upper) {
+                const double a = 6.283185307179586 * (i % 64) / 64;
+                return Vec3{10 * std::cos(a), 10 * std::sin(a), upper ? 5.0 : 0.0};
+            };
+            out << "solid blank\n";
+            for (int i = 0; i < 64; ++i) {
+                auto a = point(i, false), b = point(i + 1, false);
+                auto c = point(i + 1, true), d = point(i, true);
+                for (auto p : {a,b,c, a,c,d, Vec3{0,0,4},d,c, Vec3{0,0,0},b,a})
+                    out << "vertex " << p.x << ' ' << p.y << ' ' << p.z << '\n';
+            }
+            out << "endsolid blank\n";
+            std::ofstream(path) << "G21 G90 G17\nG0 Z12\nG0 X-14 Y-2\nG1 Z3.12 F100\n"
+                                  "G1 X14\nG0 Z12\nG0 X-14 Y2\nG1 Z3.12 F100\n"
+                                  "G1 X14\nG0 Z12\nM30\n";
+        }
+        const auto stock = readStlFile(ring);
+        CHECK(stock.ok);
+        std::vector<Vec3> baseline;
+        for (double step : {1.0, 0.5}) {
+            auto job = smallJob(path, ring);
+            job.dataModel = SimulationModelKind::TriDexel;
+            job.adaptGridToSmallTool = false;
+            job.dexelStep = step;
+            job.toolDiameter = 2.5;
+            job.toolLength = 8;
+            job.chunkSize = 8;
+            job.buildDisplayChunks = true;
+            job.buildExportMesh = true;
+            auto r = runNcMillingJob(job, {});
+            CHECK(r.ok);
+            CHECK(r.effectiveDexelStep == step);
+            const auto& m = r.finalMesh;
+            CHECK(!m.sources.empty());
+            CHECK(m.sources == r.exportMesh.sources);
+            CHECK(m.sources.size() == m.triangles.size());
+            CHECK(std::count(m.sources.begin(), m.sources.end(), SurfaceSource::Original) >= 64);
+            auto split = splitStockAndCutTris(m, stock.mesh.boundingBox(), 0, nullptr);
+            CHECK(!split.cut.empty());
+            CHECK(!split.stock.empty());
+            using Key = std::array<double,3>;
+            std::map<std::pair<Key,Key>,int> uses;
+            for (auto t : m.triangles) {
+                auto key = [&](int i) {
+                    const auto& p = m.vertices[t[i % 3]];
+                    return Key{p.x,p.y,p.z};
+                };
+                for (int i = 0; i < 3; ++i)
+                    ++uses[std::minmax(key(i), key(i+1))];
+            }
+            for (const auto& edge : uses) CHECK(edge.second == 2);
+            for (auto t : split.cut) {
+                for (auto id : t) {
+                    auto p = m.vertices[id];
+                    if (std::abs(p.z - 3.12) > 1e-5)
+                        CHECK_NEAR(std::abs(std::abs(p.y) - 2.0), 1.25, 1e-5);
+                }
+            }
+            if (baseline.empty()) baseline = m.vertices;
+            else CHECK(m.vertices == baseline);
+        }
+        std::map<ChunkCoord, ChunkMesh> visible;
+        CHECK(!trimFlatStock(stock.mesh, {{{-14,2,3.12},{0,2,3.12},1.25}},
+                             {}, 8, 1, visible));
+        CHECK(visible.empty());
+#ifdef CAMX_HAS_CGAL
+        // Blind entry and a curved ball pass must keep the stock outside the cuts.
+        for (double step : {1.0, 0.5}) {
+            for (bool arc : {false, true}) {
+                std::ofstream(path) << "G21 G90 G17\nG0 Z12\nG0 X-4 Y1.7\nG1 Z3.12 F100\n"
+                    << (arc ? "G2 X4 Y1.7 I4 J0\n" : "G1 X4\n") << "G0 Z12\nM30\n";
+                auto job = smallJob(path, ring);
+                job.dataModel = SimulationModelKind::TriDexel;
+                job.adaptGridToSmallTool = false;
+                job.dexelStep = step;
+                job.toolDiameter = 2.5;
+                job.toolCornerRadius = arc ? 1.25 : 0.;
+                job.toolLength = 8;
+                job.buildExportMesh = true;
+                auto r = runNcMillingJob(job, {});
+                CHECK(r.ok && !r.rejectedMoves);
+                CHECK(!arc || r.arcChords > 1);
+                const auto& m = r.finalMesh;
+                CHECK(m.sources == r.exportMesh.sources);
+                CHECK(std::count(m.sources.begin(), m.sources.end(), SurfaceSource::Original) >= 128);
+                double low = 100;
+                for (std::size_t i = 0; i < m.sources.size(); ++i) {
+                    if (m.sources[i] != SurfaceSource::Machined) continue;
+                    for (auto v : m.triangles[i]) low = std::min(low, m.vertices[v].z);
+                }
+                CHECK_NEAR(low, 3.12, arc ? 0.05 : 1e-5);
+            }
+        }
+        // Flat tools on sloping stock. Check the two ledges and the actual
+        // moving disk at each intermediate height, including a very steep ramp.
+        for (double step : {1., .25}) {
+            for (int mode : {0, 1, 2}) {
+                const bool bore = mode == 0;
+                const double travel = mode == 1 ? 3. : .0676;
+                const double low = 1.8, high = bore ? 2.6 : mode == 1 ? 2.4 : 3.;
+                {
+                    std::ofstream nc(path);
+                    nc << "G21 G90 G17\nG0 X-3 Y1.1 Z10\n";
+                    if (bore)
+                        nc << "G98 G81 X-1 Y1.1 Z2.6 R6 F100\nG98 G81 X-0.2 Y1.1 Z1.8 R6\nG80\n";
+                    else
+                        nc << "G1 Z1.8 F100\nX-1\nX" << -1+travel << " Z" << high << "\nX4\n";
+                    nc << "G0 Z10\nM30\n";
+                }
+                auto job = smallJob(path, ring);
+                job.dataModel = SimulationModelKind::TriDexel;
+                job.adaptGridToSmallTool = false;
+                job.dexelStep = step;
+                job.toolDiameter = 2.5;
+                job.includeRapids = false;
+                job.buildExportMesh = true;
+                auto r = runNcMillingJob(job, {});
+                CHECK(r.ok && !r.rejectedMoves);
+                auto& mesh = r.finalMesh;
+                CHECK(mesh.sources.size() == mesh.triangles.size());
+                CHECK(mesh.sources == r.exportMesh.sources);
+                CHECK(std::count(mesh.sources.begin(),mesh.sources.end(),SurfaceSource::Original) >= 128);
+                double lower = 0, upper = 0;
+                int sections = 0;
+                using Pt = std::array<double,3>;
+                std::map<std::pair<Pt,Pt>,int> edges;
+                for (std::size_t i = 0; i < mesh.sources.size(); ++i) {
+                    auto f = mesh.triangles[i];
+                    auto key = [&](int j) {
+                        auto p = mesh.vertices[f[j%3]];
+                        return Pt{p.x,p.y,p.z};
+                    };
+                    for (int j = 0; j < 3; ++j) ++edges[{key(j),key(j+1)}];
+                    if (mesh.sources[i] != SurfaceSource::Machined) continue;
+                    auto a = mesh.vertices[f[0]], b = mesh.vertices[f[1]], c = mesh.vertices[f[2]];
+                    if (a.z == b.z && a.z == c.z) {
+                        double area = (b-a).cross(c-a).length()*.5;
+                        if (std::abs(a.z-low) < 1e-5) lower += area;
+                        else if (std::abs(a.z-high) < 1e-5) upper += area;
+                        else CHECK(false);
+                    } else {
+                        auto p = (a+b+c)/3.;
+                        if (p.z <= low+1e-5 || p.z >= high-1e-5) continue;
+                        const double x = bore ? -.2 : std::clamp(p.x,-3.,-1+travel*(p.z-low)/(high-low));
+                        CHECK_NEAR(std::hypot(p.x-x,p.y-1.1),1.25,.002);
+                        ++sections;
+                    }
+                }
+                CHECK(lower > 4.8 && upper > 1.9 && sections > 0);
+                for (auto& [edge,count] : edges)
+                    CHECK(count == 1 && edges.count({edge.second,edge.first}) == 1);
+                if (step == .25) {
+                    auto& grid = r.triDexelStock.zGrid;
+                    CHECK_NEAR(triTopZ(grid,bore ? -.2 : -1.,1.1), low, 1e-6);
+                    CHECK_NEAR(triTopZ(grid,bore ? -1.9 : 3.8,1.1), high, 1e-6);
+                }
+            }
+        }
+        // Modal I/J without endpoint words is the full finishing turn at depth.
+        // A flat cutter larger than its orbital radius sweeps a solid disk.
+        for (double step : {1., .25}) {
+            std::ofstream(path) << "G17 G21 G90\nT5 M06\nG0 X1.45 Y1.3 Z8\nG1 Z4.6 F100\n"
+                                   "G3 Z4 I-.45 J0\nZ3.4 I-.45 J0\nZ2.8 I-.45 J0\n"
+                                   "I-.45 J0\nG0 Z8\nM30\n";
+            auto job = smallJob(path, ring);
+            job.dataModel = SimulationModelKind::TriDexel;
+            job.adaptGridToSmallTool = false;
+            job.dexelStep = step;
+            job.toolDiameter = 2;
+            job.toolLength = 10;
+            job.chunkSize = 32;
+            job.buildExportMesh = true;
+            auto result = runNcMillingJob(job, {});
+            CHECK(result.ok && !result.rejectedMoves);
+            const auto& mesh = result.exportMesh;
+            double area = 0;
+            for (std::size_t i = 0; i < mesh.sources.size(); ++i) {
+                if (mesh.sources[i] != SurfaceSource::Machined) continue;
+                auto t = mesh.triangles[i];
+                auto a = mesh.vertices[t[0]], b = mesh.vertices[t[1]], c = mesh.vertices[t[2]];
+                if (a.z == b.z && a.z == c.z) {
+                    CHECK_NEAR(a.z, 2.8, 1e-5);
+                    area += (b - a).cross(c - a).length() * .5;
+                } else {
+                    for (auto p : {a, b, c})
+                        CHECK_NEAR(std::hypot(p.x - 1., p.y - 1.3), 1.45, .001);
+                }
+            }
+            CHECK_NEAR(area, 3.141592653589793 * 1.45 * 1.45, .006);
+            auto& grid = result.triDexelStock.zGrid;
+            for (int v = 0; v < grid.vCount; ++v)
+                for (int u = 0; u < grid.uCount; ++u) {
+                    if (std::hypot(grid.uMin + u * grid.du - 1., grid.vMin + v * grid.dv - 1.3) >
+                        1.449)
+                        continue;
+                    const auto& ray = grid.ray(u, v);
+                    CHECK(!ray.empty());
+                    if (!ray.empty()) CHECK_NEAR(ray.back().end, 2.8, 1e-6);
+                }
+        }
+        // Repeated roughing contours followed by a smaller corner tool.
+        // The short entry ramps are removed by the subsequent level cuts.
+        {
+            std::ofstream nc(path);
+            nc << "G17 G21 G90\nT1 M06\nG0 X-2 Y1.25 Z10\n";
+            for (int i = 1; i <= 12; ++i) {
+                nc << "G1 X-2 Y1.25 Z" << 4. - i * .1
+                   << "\nX1.5\nG3 X1.5 Y3.25 I0 J1\nX-2\nY1.25\n";
+            }
+            nc << "G0 Z10\nT2 M06\nG0 X-3.3 Y1.1\nG1 Z2.2\nX-1.9\nG0 Z10\nM30\n";
+            nc.close();
+            auto job = smallJob(path, ring);
+            job.dataModel = SimulationModelKind::TriDexel;
+            job.dexelStep = .25;
+            job.tools[1] = {4, 10, 0};
+            job.tools[2] = {2, 10, 0};
+            job.buildExportMesh = true;
+            auto r = runNcMillingJob(job, {});
+            CHECK(r.ok && !r.rejectedMoves);
+            auto& mesh = r.exportMesh;
+            CHECK(std::count(mesh.sources.begin(), mesh.sources.end(), SurfaceSource::Original) >=
+                  128);
+            CHECK_NEAR(triTopZ(r.triDexelStock.zGrid, -3.3, 1.1), 2.2, 1e-6);
+            CHECK_NEAR(triTopZ(r.triDexelStock.zGrid, 0, 1.25), 2.8, 1e-6);
+            int deep = 0, shallow = 0;
+            for (std::size_t i = 0; i < mesh.sources.size(); ++i) {
+                if (mesh.sources[i] != SurfaceSource::Machined) continue;
+                auto t = mesh.triangles[i];
+                auto a = mesh.vertices[t[0]], b = mesh.vertices[t[1]], c = mesh.vertices[t[2]];
+                if (a.z != b.z || b.z != c.z) continue;
+                if (std::abs(a.z - 2.2) < 1e-5)
+                    ++deep;
+                else if (std::abs(a.z - 2.8) < 1e-5)
+                    ++shallow;
+                else
+                    CHECK(false);
+            }
+            CHECK(deep > 0 && shallow > 0);
+        }
+#endif
+        std::filesystem::remove(ring);
+        std::filesystem::remove(path);
     }
 
     std::error_code ec;

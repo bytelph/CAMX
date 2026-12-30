@@ -319,6 +319,7 @@ add_executable(test_sim_nc_milling_demo
 target_link_libraries(test_sim_nc_milling_demo PRIVATE camx_sim)
 if(CAMX_CGAL_ENABLED)
     target_compile_definitions(test_sim_nc_milling_demo PRIVATE CAMX_HAS_CGAL=1)
+    target_compile_definitions(test_sim_machine_cutting PRIVATE CAMX_HAS_CGAL=1)
 endif()
 
 add_executable(test_sim_roi_fast_path
@@ -496,6 +497,7 @@ add_executable(test_sim_stock_cut_rim
     test_stock_cut_rim.cpp
 )
 target_link_libraries(test_sim_stock_cut_rim PRIVATE camx_sim)
+add_test(NAME sim.stock_cut_rim COMMAND test_sim_stock_cut_rim)
 
 add_executable(test_sim_stock_cut_split
     test_stock_cut_split.cpp

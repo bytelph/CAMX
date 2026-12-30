@@ -42,6 +42,7 @@ add_library(camx_sim STATIC
     Machine/machine_trajectory.cpp
     Machine/machine_cutting.h
     Machine/machine_cutting.cpp
+    Machine/machine_preview_mesh.h
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h
@@ -128,6 +129,11 @@ add_library(camx_sim STATIC
     Render/chunk_edge_stitch.h
     Render/chunk_edge_stitch.cpp
     Render/stock_cut_rim.h
+    Render/flat_stock_trim.cpp
+    Render/flat_stock_trim.h
+    Render/local_stock_trim.h
+    Render/local_stock_trim.cpp
+    Render/local_stock_boolean.cpp
     Render/stock_cut_rim.cpp
     Render/view_camera.h
     Pipeline/motion_segment_types.h
@@ -167,7 +173,7 @@ if(CAMX_CGAL_ENABLED)
     target_compile_definitions(camx_sim PRIVATE CAMX_HAS_CGAL=1 CGAL_DISABLE_GMP=1 CGAL_DISABLE_MPFR=1)
     if(MSVC)
         set_source_files_properties(Export/mesh_simplify_cgal.cpp
-            Export/chunk_simplify_cgal.cpp Render/stock_display_mesh.cpp
+            Export/chunk_simplify_cgal.cpp Render/stock_display_mesh.cpp Render/local_stock_boolean.cpp
             PROPERTIES COMPILE_OPTIONS "/bigobj")
     endif()
 else()

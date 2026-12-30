@@ -2,7 +2,9 @@
 
 #include "Sim/Render/stock_display_mesh.h"
 #include "test_runner.h"
+#include "Sim/Render/chunk_edge_stitch.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -529,5 +531,68 @@ int main() {
         CHECK_NEAR(outArea, stockArea2, 1e-4 * stockArea2);
     }
 
+    // 同一圆弧两侧有不同的中间采样点，缝合后每条接缝边必须恰有两面。
+    {
+        std::map<ChunkCoord, ChunkMesh> tiles;
+        auto& left = tiles[{0, 0, 0}];
+        auto& right = tiles[{1, 0, 0}];
+        left.stockTile = true;
+        left.vertices = {{1,0,0}, {1,0.4f,0.02f}, {1,1,0}, {0,0.5f,0}};
+        right.vertices = {{1,0,0}, {1,0.6f,0.02f}, {1,1,0}, {2,0.5f,0}};
+        left.indices = {0,1,3, 1,2,3};
+        right.indices = {1,0,3, 2,1,3};
+        const std::vector<ChunkCoord> dirty{{1,0,0}};
+        stitchStockChunkBoundaries(tiles, dirty, {}, 1, 0.01);
+        CHECK(left.indices.size() == 6 && right.indices.size() == 6);
+        stitchStockChunkBoundaries(tiles, dirty, {}, 1, 1);
+        std::map<std::pair<float,float>, int> incidence;
+        for (const auto* m : {&left, &right}) {
+            for (std::size_t f = 0; f < m->indices.size(); f += 3) {
+                for (int j = 0; j < 3; ++j) {
+                    const auto& a = m->vertices[m->indices[f+j]];
+                    const auto& b = m->vertices[m->indices[f+(j+1)%3]];
+                    if (a.px == 1 && b.px == 1) ++incidence[std::minmax(a.py, b.py)];
+                }
+            }
+        }
+        CHECK(incidence.size() == 3);
+        for (const auto& edge : incidence) CHECK(edge.second == 2);
+        stitchStockChunkBoundaries(tiles, dirty, {}, 1, 1);
+        CHECK(left.indices.size() == 9 && right.indices.size() == 9);
+    }
+    // 圆柱壁与采样面交界的三边闭环。仅拆分毛坯边，保持球刀采样点。
+    {
+        std::map<ChunkCoord, ChunkMesh> tiles;
+        auto& stockTile = tiles[{0, 0, 0}];
+        auto& sampled = tiles[{1, 0, 0}];
+        stockTile.stockTile = true;
+        stockTile.vertices = {{1,0,0.5f}, {1,1,0.5f}, {0,0.5f,0.5f}};
+        stockTile.indices = {0,1,2};
+        sampled.vertices = {{1,0,0.5f}, {1,0.5f,0.23f}, {1,1,0.5f}, {2,0.5f,0.5f}};
+        sampled.indices = {1,0,3, 2,1,3};
+        stitchStockChunkBoundaries(tiles, {{1,0,0}}, {}, 1, 0.5);
+        CHECK(stockTile.indices.size() == 6);
+        CHECK(sampled.indices.size() == 6);
+        CHECK_NEAR(stockTile.vertices.back().pz, 0.23, 1e-6);
+    }
+    // 圆柱壁两条长折线在同一个结点相遇，交汇点有四条单边。
+    {
+        std::map<ChunkCoord, ChunkMesh> tiles;
+        auto& left = tiles[{0, 0, 0}];
+        auto& right = tiles[{1, 0, 0}];
+        left.stockTile = true;
+        left.vertices = {{20,0,1}, {20,10,1}, {20,20,1}, {19,10,1}};
+        left.indices = {0,1,3, 1,2,3};
+        right.vertices.push_back({21,10,1});
+        for (unsigned i=0; i<=20; ++i) {
+            right.vertices.push_back({20,float(i),i%10 == 0 ? 1.f : 1.01f});
+            if (i) right.indices.insert(right.indices.end(), {i+1,i,0});
+        }
+        stitchStockChunkBoundaries(tiles, {{1,0,0}}, {}, 20, 1);
+        CHECK(left.indices.size() == 60);
+        CHECK(right.indices.size() == 60);
+        stitchStockChunkBoundaries(tiles, {{1,0,0}}, {}, 20, 1);
+        CHECK(left.indices.size() == 60);
+    }
     return camx::test::reportAndExit();
 }

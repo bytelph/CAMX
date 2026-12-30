@@ -19,7 +19,7 @@ public:
     // 由 Halo 快照重建 chunk 网格:对快照模型执行 Phase 4 三向重建,再按三角形质心
     // 裁剪到 chunk 权威 AABB(半开 [min,max),每个三角形恰好归属一个 chunk)。返回空网格
     // 表示该 chunk 内无材料表面(合法,非失败)。
-    ChunkMesh build(const ChunkSnapshot& snap) const;
+    ChunkMesh build(const ChunkSnapshot& snap, BoundaryCellCache* cache = nullptr) const;
 
 private:
     DexelSurfaceReconstructor rec_;

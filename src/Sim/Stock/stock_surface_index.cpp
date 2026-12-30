@@ -124,6 +124,11 @@ void StockSurfaceIndex::build(const TriMesh& mesh, double tolerance) {
 }
 
 bool StockSurfaceIndex::onSurface(const Vec3& p, const Vec3& queryNormal) const {
+    return onSurface(p, queryNormal, nullptr);
+}
+
+bool StockSurfaceIndex::onSurface(const Vec3& p, const Vec3& queryNormal,
+                                  Vec3* surfaceNormal) const {
     if (tris_.empty()) return false;
     const int ix = static_cast<int>(std::floor((p.x - origin_.x) / cell_));
     const int iy = static_cast<int>(std::floor((p.y - origin_.y) / cell_));
@@ -136,11 +141,33 @@ bool StockSurfaceIndex::onSurface(const Vec3& p, const Vec3& queryNormal) const 
     for (std::uint32_t ti : it->second) {
         const Tri& t = tris_[ti];
         if (pointTriangleDistSq(p, t.a, t.b, t.c) > tol2) continue;
-        if (!(qnLen > 1e-12)) return true;
-        const double c = std::fabs(dot(queryNormal, t.n)) / qnLen;
-        if (c >= 0.35) return true;
+        if (qnLen > 1e-12 && std::fabs(dot(queryNormal, t.n)) < 0.35 * qnLen) continue;
+        if (surfaceNormal) *surfaceNormal = t.n;
+        return true;
     }
     return false;
+}
+
+// 保持扫掠壁面的 XY，在本格高度范围内查找最近的原始表面。
+bool StockSurfaceIndex::verticalHit(const Vec3& p, double lo, double hi, double& z) const {
+    const int x = int(std::floor((p.x - origin_.x) / cell_));
+    const int y = int(std::floor((p.y - origin_.y) / cell_));
+    const int last = int(std::floor((hi - origin_.z) / cell_));
+    bool found = false;
+    for (int k = int(std::floor((lo - origin_.z) / cell_)); k <= last; ++k) {
+        const auto bucket = buckets_.find(bucketKey(x, y, k));
+        if (bucket == buckets_.end()) continue;
+        for (auto id : bucket->second) {
+            const auto& t = tris_[id];
+            if (std::abs(t.n.z) < 0.25) continue;
+            const double h = t.a.z - ((p.x - t.a.x) * t.n.x + (p.y - t.a.y) * t.n.y) / t.n.z;
+            if (h < lo || h > hi || (found && std::abs(h - p.z) >= std::abs(z - p.z))) continue;
+            if (pointTriangleDistSq({p.x, p.y, h}, t.a, t.b, t.c) > 1e-16) continue;
+            z = h;
+            found = true;
+        }
+    }
+    return found;
 }
 
 bool StockSurfaceIndex::closestPoint(const Vec3& p, Vec3& out, double maxDist) const {

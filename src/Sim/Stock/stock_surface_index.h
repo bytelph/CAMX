@@ -33,8 +33,12 @@ public:
     // p 是否落在原始毛坯曲面上(距离 <= tolerance 且法向夹角余弦 >= 0.35)。
     bool onSurface(const Vec3& p, const Vec3& queryNormal) const;
 
+    bool onSurface(const Vec3& p, const Vec3& queryNormal, Vec3* surfaceNormal) const;
+
     // 求 p 在原始毛坯曲面上的最近点；仅当最近距离 <= maxDist 时返回 true。
     bool closestPoint(const Vec3& p, Vec3& out, double maxDist) const;
+
+    bool verticalHit(const Vec3& p, double lo, double hi, double& z) const;
 
     bool empty() const { return tris_.empty(); }
     double tolerance() const { return tolerance_; }

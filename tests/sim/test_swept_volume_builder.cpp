@@ -61,6 +61,42 @@ int main() {
 
     const ToolProfile ball = makeBallEndProfile(6.0, 20.0);
 
+    // 同一线程反复命中模板，再改变刀轴、半径和采样数，逐项对照无缓存路径。
+    {
+        SweptVolumeConfig cfg;
+        cfg.capTop = true;
+        const auto compare = [&](const ToolProfile& profile, const std::vector<ToolPose>& poses) {
+            cfg.reuseBallTemplate = false;
+            const auto ref = SweptVolumeBuilder(cfg).build(profile, poses);
+            cfg.reuseBallTemplate = true;
+            const auto fast = SweptVolumeBuilder(cfg).build(profile, poses);
+            CHECK(ref.closed == fast.closed);
+            CHECK(ref.fallbackRecommended == fast.fallbackRecommended);
+            CHECK(ref.fallbackReason == fast.fallbackReason);
+            CHECK(ref.warnings == fast.warnings);
+            CHECK(ref.mesh.triangles == fast.mesh.triangles);
+            CHECK(ref.mesh.vertices.size() == fast.mesh.vertices.size());
+            if (ref.mesh.vertices.size() != fast.mesh.vertices.size()) return;
+            for (std::size_t i = 0; i < ref.mesh.vertices.size(); ++i) {
+                const auto& a = ref.mesh.vertices[i];
+                const auto& b = fast.mesh.vertices[i];
+                CHECK(a.x == b.x && a.y == b.y && a.z == b.z);
+            }
+        };
+        const auto large = makeBallEndProfile(12.0, 50.0);
+        for (int j = 0; j < 4; ++j) {
+            const double x = j * 0.125;
+            const Vec3 axis{0.2, 0.3, 0.9327379053};
+            const auto a = makeToolPose({x, 0, 0}, axis);
+            const auto b = makeToolPose({x + 0.125, 0, 0}, axis);
+            compare(large, {a, b});
+            compare(large, {a, b});
+            compare(ball, {a, b, makeToolPose({x + 0.25, 0.1, 0.03}, {0.21, 0.28, 0.94})});
+            compare(ball, {a, a});
+            cfg.angularSubdiv += 3;
+        }
+    }
+
     // ---- 3 轴直线:球头刀沿 +X 平移 ----
     {
         const ToolPose a = makeToolPose({0, 0, 0}, {0, 0, 1});

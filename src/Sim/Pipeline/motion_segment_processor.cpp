@@ -132,9 +132,6 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
         // 残留材料(论文 2.2 的连续包络才能消除)。只有显式选择 Discrete 时才走 GPU。
         const bool preferContinuous =
             options_.sweepGeometry == SweepGeometry::Continuous;
-        if (useGpuPath && !preferContinuous) {
-            ensureGpu();
-        }
 
         // 连续扫掠网格按需构建一次(仅 CPU 多区间路径需要);失败则回退离散。
         SweptVolumeMesh sweptMesh;
@@ -188,6 +185,27 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
             return refinedPoses.empty() ? poses : refinedPoses;
         };
 
+        // 三轴共用同一模型版本。先排队三个 PBO，再逐轴等待，避免每次绘制前
+        // 都等上一个方向回读完成。连续扫掠仍优先，失败才提交离散采样。
+        std::array<SweepAsync, 3> pending{};
+        bool correctedOk = false;
+        if (useGpuPath && !(preferContinuous && ensureContinuous())) {
+            ensureGpu();
+            const auto& samples = discretePoses();
+            correctedOk = options_.preferAnalyticCorrection && corrected_ &&
+                corrected_->available() && profile.segments.size() <= 8 && samples.size() <= 64;
+            const SweepSubmitInfo info{segmentId, model.version};
+            for (int i = 0; i < 3; ++i) {
+                const auto start = Clock::now();
+                const auto axis = static_cast<DexelAxis>(i);
+                if (correctedOk)
+                    pending[i] = corrected_->submit(axis, model.grid(axis), swept, profile,
+                                                    tool, samples, info);
+                else if (gpu_ && gpu_->available())
+                    pending[i] = gpu_->submit(axis, model.grid(axis), swept, tool, samples, info);
+                result.stats.samplingMs[i] = msSince(start);
+            }
+        }
         std::array<SweepDepthResult, 3> results{};
         for (int i = 0; i < 3; ++i) {
             const DexelAxis axis = static_cast<DexelAxis>(i);
@@ -208,19 +226,13 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
                                     sweptMesh.warnings.end());
             } else if (useGpuPath) {
                 const std::vector<ToolPose>& samplePoses = discretePoses();
-                const SweepSubmitInfo info{segmentId, model.version};
-                const bool correctedOk =
-                    options_.preferAnalyticCorrection && corrected_ &&
-                    corrected_->available() && profile.segments.size() <= 8 &&
-                    samplePoses.size() <= 64;
-                if (correctedOk) {
-                    res = corrected_->sample(axis, model.grid(axis), swept, profile, tool,
-                                             samplePoses, info);
-                } else if (gpu_ && gpu_->available()) {
-                    res = gpu_->sample(axis, model.grid(axis), swept, tool, samplePoses,
-                                       info);
+                auto& job = pending[i];
+                if (job.pboSlot >= 0) {
+                    const bool ready = correctedOk
+                        ? corrected_->complete(job, ~0ull, model.version)
+                        : gpu_->complete(job, ~0ull, model.version);
+                    if (ready) res = std::move(job.result);
                 }
-
                 if (anyCoverage(res)) {
                     const SweepValidationReport rep = validateSweepDepthResult(
                         res, model.grid(axis), model.version, tol_);
@@ -256,7 +268,7 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
             result.stats.gpuPath[i] = gpuAccepted;
             result.stats.fallback[i] = !gpuAccepted;
             result.stats.continuous[i] = continuousUsed;
-            result.stats.samplingMs[i] = msSince(tSample);
+            result.stats.samplingMs[i] += msSince(tSample);
             results[static_cast<std::size_t>(i)] = std::move(res);
         }
 
@@ -351,16 +363,24 @@ MotionSegmentResult MotionSegmentProcessor::applySweepResults(
                     const int w = std::min(res.width, std::max(0, grid.uCount - res.u0));
                     const int h = std::min(res.height, std::max(0, grid.vCount - res.v0));
                     std::vector<RangeData>& rows = axisData[static_cast<std::size_t>(i)];
-                    rows.resize(static_cast<std::size_t>(std::max(0, grid.tilesV)));
+                    // 校验阶段已统计非空射线。只拆分 ROI 覆盖的整行 Tile，
+                    // 保证同一 Tile 的首次物化和写入始终由一个任务完成。
+                    const auto covered = result.validation[i].coveredRays;
+                    if (covered == 0) continue;
+                    constexpr int tile = DexelGrid::kTileSize;
+                    const int first = res.v0 / tile;
+                    const int last = (res.v0 + h - 1) / tile + 1;
+                    constexpr std::size_t kParallelRayThreshold = 4096;
+                    const bool parallel = pool_ && last - first > 1 &&
+                                          covered >= kParallelRayThreshold;
+                    rows.resize(parallel ? last - first : 1);
 
                     auto processTileRows = [&](int tvBegin, int tvEnd) {
-                        RangeData& rd = rows[static_cast<std::size_t>(tvBegin)];
+                        RangeData& rd = rows[static_cast<std::size_t>(tvBegin - first)];
                         for (int tv = tvBegin; tv < tvEnd; ++tv) {
-                            const int vBegin = tv * DexelGrid::kTileSize;
-                            const int vEnd =
-                                std::min(grid.vCount, vBegin + DexelGrid::kTileSize);
+                            const int vBegin = std::max(res.v0, tv * tile);
+                            const int vEnd = std::min(res.v0 + h, (tv + 1) * tile);
                             for (int v = vBegin; v < vEnd; ++v) {
-                                if (v < res.v0 || v >= res.v0 + h) continue;
                                 const int py = v - res.v0;
                                 for (int px = 0; px < w; ++px) {
                                     const std::size_t idx =
@@ -411,10 +431,10 @@ MotionSegmentResult MotionSegmentProcessor::applySweepResults(
                         }
                     };
 
-                    if (pool_ != nullptr && grid.tilesV > 1) {
-                        pool_->parallelFor(0, grid.tilesV, processTileRows);
+                    if (parallel) {
+                        pool_->parallelFor(first, last, processTileRows);
                     } else {
-                        processTileRows(0, grid.tilesV);
+                        processTileRows(first, last);
                     }
                 }
             } catch (const std::exception& e) {

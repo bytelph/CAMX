@@ -2,13 +2,13 @@
 
 #include "Sim/Surface/dexel_surface_reconstructor.h"
 #include "Sim/Sweep/dexel_projection.h"
+#include "Sim/Stock/stock_surface_index.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <map>
-#include <set>
+#include <unordered_set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -938,28 +938,130 @@ Vec3 occupancyGradient(const bool occ[8], const Vec3& local, const Lattice& L) {
 // 顶点焊接 / 去重 / 输出(§11.1)
 // ---------------------------------------------------------------------------
 
+// Collapse independent interior stars only. Keep all boundary samples and
+// reject folds, links shared outside the star and changes across a crease.
+void reducePlanarStars(const std::vector<Vec3>& p, std::vector<std::array<std::uint32_t, 3>>& faces,
+                       double h, const Aabb* clip) {
+    using Id = std::uint32_t;
+    std::vector<std::vector<Id>> incident(p.size());
+    for (Id f = 0; f < faces.size(); ++f)
+        for (Id i : faces[f])
+            incident[i].push_back(f);
+    std::vector<char> locked(p.size());
+    std::vector<Id> ring;
+    for (Id i = 0; i < p.size(); ++i) {
+        if (locked[i] || incident[i].size() < 4 || incident[i].size() > 12) continue;
+        // ChunkMeshBuilder clips one grid step inside the reconstruction box.
+        if (clip && (!clip->contains(p[i] - Vec3{2.01 * h, 2.01 * h, 2.01 * h}) ||
+                     !clip->contains(p[i] + Vec3{2.01 * h, 2.01 * h, 2.01 * h})))
+            continue;
+        ring.clear();
+        bool valid = true;
+        for (Id f : incident[i]) {
+            const auto& t = faces[f];
+            for (Id j : t) {
+                if (j == i) continue;
+                if (locked[j]) valid = false;
+                ring.push_back(j);
+            }
+        }
+        if (!valid || ring.size() != incident[i].size() * 2) continue;
+        std::sort(ring.begin(), ring.end());
+        for (size_t k = 0; k < ring.size(); k += 2)
+            if (ring[k] != ring[k + 1] || (k && ring[k] == ring[k - 1])) valid = false;
+        if (!valid) continue;
+        Id dst = *std::min_element(ring.begin(), ring.end(), [&](Id a, Id b) {
+            return (p[a] - p[i]).lengthSq() < (p[b] - p[i]).lengthSq();
+        });
+        // Only the two triangles removed by this collapse may share links.
+        std::array<Id, 2> opposite{};
+        int common = 0;
+        for (Id f : incident[dst]) {
+            const auto& t = faces[f];
+            if (std::find(t.begin(), t.end(), i) == t.end()) continue;
+            for (Id j : t)
+                if (j != i && j != dst && common < 2) opposite[common++] = j;
+        }
+        if (common != 2 || opposite[0] == opposite[1]) continue;
+        for (Id f : incident[dst])
+            for (Id j : faces[f])
+                if (j != dst && j != opposite[0] && j != opposite[1] &&
+                    std::binary_search(ring.begin(), ring.end(), j))
+                    valid = false;
+        if (!valid) continue;
+        Vec3 ref{};
+        for (Id f : incident[i]) {
+            const auto& t = faces[f];
+            int k = t[0] == i ? 0 : t[1] == i ? 1 : 2;
+            Id a = t[(k + 1) % 3], b = t[(k + 2) % 3];
+            Vec3 n = (p[a] - p[i]).cross(p[b] - p[i]);
+            double len = n.length();
+            if (len <= 1e-14) {
+                valid = false;
+                break;
+            }
+            n = n / len;
+            if (ref.lengthSq() == 0) ref = n;
+            if (std::fabs(n.dot(ref)) < 0.98 || std::fabs(n.dot(p[dst] - p[i])) > 0.004 * h) {
+                valid = false;
+                break;
+            }
+            if (a == dst || b == dst) continue;
+            Vec3 u = p[a] - p[dst], v = p[b] - p[dst];
+            double area = u.cross(v).dot(n);
+            if (area < 0.08 * std::max({u.lengthSq(), v.lengthSq(), (u - v).lengthSq()})) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) continue;
+        for (Id j : ring)
+            locked[j] = true;
+        for (Id f : incident[i])
+            for (Id& j : faces[f])
+                if (j == i) j = dst;
+    }
+    faces.erase(
+        std::remove_if(faces.begin(), faces.end(),
+                       [](const auto& t) { return t[0] == t[1] || t[1] == t[2] || t[0] == t[2]; }),
+        faces.end());
+}
+
 SurfaceMesh finalizeMesh(const std::vector<Vec3>& positions,
                          const std::vector<std::array<std::uint32_t, 3>>& triangles,
-                         const Aabb* clip, double weldEps, double degArea) {
+                         const Aabb* clip, double weldEps, double degArea, double previewStep) {
     SurfaceMesh mesh;
     using Key = std::tuple<long long, long long, long long>;
-    std::map<Key, std::uint32_t> lut;
+    // 焊接编号仅由输入顺序决定，不遍历哈希表。
+    struct TripleHash {
+        std::size_t operator()(const Key& k) const noexcept {
+            const auto [x, y, z] = k;
+            const auto h = (x * 73856093ULL) ^ (y * 19349663ULL) ^ (z * 83492791ULL);
+            return h ^ (h >> 23);
+        }
+        std::size_t operator()(const std::array<std::uint32_t, 3>& k) const noexcept {
+            return (k[0] * 73856093ULL) ^ (k[1] * 19349663ULL) ^ (k[2] * 83492791ULL);
+        }
+    };
+    std::unordered_map<Key, std::uint32_t, TripleHash> lut;
+    lut.reserve(triangles.size());
+    mesh.positions.reserve(triangles.size());
 
     auto addVertex = [&](const Vec3& p) -> std::uint32_t {
         const Key k = {static_cast<long long>(std::llround(p.x / weldEps)),
                        static_cast<long long>(std::llround(p.y / weldEps)),
                        static_cast<long long>(std::llround(p.z / weldEps))};
-        const auto it = lut.find(k);
-        if (it != lut.end()) return it->second;
         const std::uint32_t idx = static_cast<std::uint32_t>(mesh.positions.size());
+        const auto [it, inserted] = lut.try_emplace(k, idx);
+        if (!inserted) return it->second;
         mesh.positions.push_back(p);
-        lut.emplace(k, idx);
         return idx;
     };
 
     std::vector<std::array<std::uint32_t, 3>> remapped;
     remapped.reserve(triangles.size());
-    std::set<std::array<std::uint32_t, 3>> seen;
+    std::unordered_set<std::array<std::uint32_t, 3>, TripleHash> seen;
+    seen.reserve(triangles.size());
     for (const auto& t : triangles) {
         std::array<std::uint32_t, 3> r{addVertex(positions[t[0]]),
                                        addVertex(positions[t[1]]),
@@ -977,6 +1079,13 @@ SurfaceMesh finalizeMesh(const std::vector<Vec3>& positions,
         remapped.push_back(r);
     }
 
+    if (previewStep > 0.0) {
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto before = remapped.size();
+            reducePlanarStars(mesh.positions, remapped, previewStep, clip);
+            if (before == remapped.size()) break;
+        }
+    }
     // 丢弃孤立顶点(退化/裁剪后不再被任何三角形引用的顶点)。
     std::vector<char> used(mesh.positions.size(), 0);
     for (const auto& t : remapped) {
@@ -1024,7 +1133,9 @@ UnifiedBoundaryReconstructor::UnifiedBoundaryReconstructor(const GeometryToleran
 bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb* clipBounds,
                                          ReconstructionResult& out,
                                          UnifiedBoundaryStats* statsOut,
-                                         const Aabb* stockBounds) const {
+                                         const Aabb* stockBounds, bool recoverFeatures,
+                                         bool machinePreview, BoundaryCellCache* cache,
+                                         const StockSurfaceIndex* reference) const {
     out = {};
     UnifiedBoundaryStats stats;
 
@@ -1069,6 +1180,52 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
             ++stats.normalInvalidNodes;
         return normalCache.emplace(key, nn).first->second;
     };
+    // 一个竖直格面上的 Z 交点与水平交点确定唯一的壁面折点。
+    // 规则仅依赖共享面上的射线，两侧单元（包括不同块）采用相同判据。
+    struct WallHit { EdgeKey wall; Vec3 point; };
+    std::unordered_multimap<EdgeKey, WallHit, EdgeKeyHash> wallHits;
+    auto sharedCorner = [&](const auto& z, const auto& w, Vec3& p) {
+        if (z.t <= 1e-5 || z.t >= 1.0 - 1e-5 || w.t <= 1e-5 || w.t >= 1.0 - 1e-5)
+            return false;
+        const auto range = wallHits.equal_range(z.key);
+        for (auto it = range.first; it != range.second; ++it) {
+            if (it->second.wall == w.key) {
+                p = it->second.point;
+                return true;
+            }
+        }
+        int u, v;
+        rayIndexForEdge(w.key, u, v);
+        const auto& g = gridOfAxis(model, w.key.axis);
+        const bool floor = w.pos.z > z.pos.z;
+        const int next = v + (floor ? 1 : -1);
+        if (!g.inRange(u, next)) return false;
+        double match;
+        if (!nearestEndpoint(g.ray(u, next), w.pos[w.key.axis], weldEps, match))
+            return false;
+        // 原始立壁不作为切削壁。槽底需有相邻等高端点佐证。
+        if (reference->onSurface(w.pos, Vec3{})) return false;
+        p = {w.pos.x, w.pos.y, z.pos.z};
+        if (floor) {
+            bool flat = false;
+            for (int d : {-1, 1}) {
+                const int i = z.key.i + (w.key.axis == 0 ? d : 0);
+                const int j = z.key.j + (w.key.axis == 1 ? d : 0);
+                if (!model.zGrid.inRange(i, j)) continue;
+                for (const auto& iv : model.zGrid.ray(i, j))
+                    if (std::abs(iv.end - p.z) <= weldEps) flat = true;
+            }
+            if (!flat) return false;
+        } else {
+            if (!reference->onSurface(z.pos, Vec3{0, 0, 1})) return false;
+            double hit;
+            if (!reference->verticalHit(p, w.pos.z + 4 * weldEps,
+                                        w.pos.z + L.h[2] - 4 * weldEps, hit)) return false;
+            p.z = hit;
+        }
+        wallHits.emplace(z.key, WallHit{w.key, p});
+        return true;
+    };
     struct BoundarySegment {
         int a = -1;
         int b = -1;
@@ -1098,7 +1255,67 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
     std::vector<Vec3> outPositions;
     std::vector<std::array<std::uint32_t, 3>> outTriangles;
 
+    // 缓存焊接前、按原遍历顺序生成的单元三角形。整块的焊接和裁剪仍统一执行。
+    // 带诊断的调用需要完整统计，机器预览另有特征修复规则。
+    if (statsOut || machinePreview || (!recoverFeatures && !reference)) cache = nullptr;
+    BoundaryCellCache next;
+    std::vector<unsigned char> dirty[3];
+    bool reuse = false;
+    std::size_t cursor = 0;
+    if (cache) {
+        next.layout = {nodeEps, weldEps, degArea};
+        for (int a = 0; a < 3; ++a) {
+            next.layout.insert(next.layout.end(), {L.origin[a], L.h[a], double(L.count[a]),
+                double(c0[a]), double(c1[a]), stockExtent.min[a], stockExtent.max[a]});
+        }
+        reuse = next.layout == cache->layout && !cache->cells.empty();
+        if (reuse) {
+            outPositions.reserve(cache->positions.size());
+            outTriangles.reserve(cache->positions.size() / 3);
+            next.cells.reserve(cache->cells.size());
+        }
+        for (int a = 0; a < 3; ++a) {
+            const auto& g = gridOfAxis(model, a);
+            const int width = g.uCount + 1;
+            if (reuse) dirty[a].resize(width * (g.vCount + 1));
+            for (int v = 0; v < g.vCount; ++v) {
+                for (int u = 0; u < g.uCount; ++u) {
+                    const auto& ray = g.ray(u, v);
+                    const auto n = next.ends.size();
+                    next.intervals.insert(next.intervals.end(), ray.begin(), ray.end());
+                    next.ends.push_back(next.intervals.size());
+                    if (!reuse) continue;
+                    const auto first = n ? cache->ends[n - 1] : 0;
+                    if (cache->ends[n] - first == ray.size() &&
+                        std::equal(ray.begin(), ray.end(), cache->intervals.begin() + first,
+                            [](const auto& x, const auto& y) {
+                                return x.begin == y.begin && x.end == y.end;
+                            })) continue;
+                    // 投影坐标偏移 1（空气单元从 -1 开始）。两个角点及两侧
+                    // 各两根射线覆盖法向、凸角修复和直壁拟合。沿深度整列失效。
+                    for (int y = std::max(0, v - 2); y <= std::min(g.vCount, v + 3); ++y)
+                        std::fill(dirty[a].begin() + y * width + std::max(0, u - 2),
+                                  dirty[a].begin() + y * width + std::min(width, u + 4), 1);
+                }
+            }
+        }
+    }
+
+    // 相邻单元共用格点。沿 X 滚动复用两层 YZ 占用值，保持单元和顶点遍历顺序。
+    const std::size_t stride = std::max(0, c1[2] - c0[2] + 2);
+    const auto planeSize = stride * std::max(0, c1[1] - c0[1] + 2);
+    std::vector<unsigned char> planes[2];
+    auto fillPlane = [&](int x, std::vector<unsigned char>& plane) {
+        plane.resize(planeSize);
+        std::size_t n = 0;
+        for (int y = c0[1]; y <= c1[1] + 1; ++y)
+            for (int z = c0[2]; z <= c1[2] + 1; ++z)
+                plane[n++] = occupiedAt(model, L, x, y, z, snapEps);
+    };
     for (int ci = c0[0]; ci <= c1[0]; ++ci) {
+        if (ci == c0[0]) fillPlane(ci, planes[0]);
+        else planes[0].swap(planes[1]);
+        fillPlane(ci + 1, planes[1]);
         for (int cj = c0[1]; cj <= c1[1]; ++cj) {
             for (int ck = c0[2]; ck <= c1[2]; ++ck) {
                 ++stats.candidateCells;
@@ -1108,8 +1325,8 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                 for (int dk = 0; dk < 2; ++dk) {
                     for (int dj = 0; dj < 2; ++dj) {
                         for (int di = 0; di < 2; ++di) {
-                            const bool o =
-                                occupiedAt(model, L, ci + di, cj + dj, ck + dk, snapEps);
+                            const auto index = (cj - c0[1] + dj) * stride + (ck - c0[2] + dk);
+                            const bool o = planes[di][index] != 0;
                             occ[static_cast<std::size_t>(cellCornerIndex(di, dj, dk))] = o;
                             occCount += o ? 1 : 0;
                         }
@@ -1117,6 +1334,26 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                 }
                 if (occCount == 0 || occCount == 8) continue; // 内部/外部单元
                 ++stats.boundaryCells;
+                if (reuse) {
+                    const auto id = stats.candidateCells;
+                    while (cursor < cache->cells.size() && cache->cells[cursor].index < id)
+                        ++cursor;
+                    if (cursor < cache->cells.size() && cache->cells[cursor].index == id &&
+                        !dirty[0][(ck + 1) * (L.count[1] + 1) + cj + 1] &&
+                        !dirty[1][(ck + 1) * (L.count[0] + 1) + ci + 1] &&
+                        !dirty[2][(cj + 1) * (L.count[0] + 1) + ci + 1]) {
+                        const auto first = cursor ? cache->cells[cursor - 1].end : 0;
+                        const auto end = cache->cells[cursor].end;
+                        const auto base = static_cast<std::uint32_t>(outPositions.size());
+                        outPositions.insert(outPositions.end(), cache->positions.begin() + first,
+                                            cache->positions.begin() + end);
+                        for (auto k = base; k < outPositions.size(); k += 3)
+                            outTriangles.push_back({k, k + 1, k + 2});
+                        next.cells.push_back({id, outPositions.size()});
+                        ++next.reused;
+                        continue;
+                    }
+                }
                 const std::size_t posStart = outPositions.size();
                 const std::size_t triStart = outTriangles.size();
 
@@ -1126,19 +1363,19 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                     double t = 0.0;
                     Vec3 pos;
                 };
-                std::vector<LocalNode> nodes;
-                std::unordered_map<EdgeKey, int, EdgeKeyHash> nodeIndex;
+                // 立方体只有 12 条边，每条有效边只取一个交点。
+                std::array<LocalNode, 12> nodes;
+                int nodeCount = 0;
                 bool invalid = false;
 
                 auto nodeForEdge = [&](const EdgeKey& key) -> int {
-                    const auto hit = nodeIndex.find(key);
-                    if (hit != nodeIndex.end()) return hit->second;
+                    for (int i = 0; i < nodeCount; ++i)
+                        if (nodes[i].key == key) return i;
                     const EdgeNodeList& list = edgeNodes(key);
                     if (list.ambiguous || list.ts.size() != 1u) return -1;
-                    const int idx = static_cast<int>(nodes.size());
-                    nodes.push_back({key, list.ts[0], edgePoint(L, key, list.ts[0])});
-                    nodeIndex.emplace(key, idx);
-                    return idx;
+                    if (nodeCount == 12) return -1;
+                    nodes[nodeCount] = {key, list.ts[0], edgePoint(L, key, list.ts[0])};
+                    return nodeCount++;
                 };
 
                 std::vector<BoundarySegment> segments;
@@ -1286,20 +1523,25 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                 }
 
                 // 边界邻接图:每个交点度数必须为 2(§7.3)。
-                const int nodeCount = static_cast<int>(nodes.size());
-                std::vector<std::vector<int>> adj(static_cast<std::size_t>(nodeCount));
+                int adj[12][2];
+                int degree[12]{};
                 for (int s = 0; s < static_cast<int>(segments.size()); ++s) {
                     const auto& seg = segments[static_cast<std::size_t>(s)];
                     if (seg.a < 0 || seg.b < 0 || seg.a == seg.b) {
                         invalid = true;
                         break;
                     }
-                    adj[static_cast<std::size_t>(seg.a)].push_back(s);
-                    adj[static_cast<std::size_t>(seg.b)].push_back(s);
+                    if (degree[seg.a] == 2 || degree[seg.b] == 2) {
+                        ++stats.invalidDegree;
+                        invalid = true;
+                        break;
+                    }
+                    adj[seg.a][degree[seg.a]++] = s;
+                    adj[seg.b][degree[seg.b]++] = s;
                 }
                 if (!invalid) {
                     for (int i = 0; i < nodeCount; ++i) {
-                        if (adj[static_cast<std::size_t>(i)].size() != 2u) {
+                        if (degree[i] != 2) {
                             ++stats.invalidDegree;
                             invalid = true;
                             break;
@@ -1365,7 +1607,7 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                     //     壁节点：实际扫掠采样在边界层可能有小偏移，硬拒绝会让相邻
                     //     cell 拆分不一致而产生漏洞。
                     bool splitHandled = false;
-                    {
+                    if (recoverFeatures) {
                         const Vec3 splitCellMin = latticePoint(L, ci, cj, ck);
                         const double zBottom = splitCellMin.z;
                         const double zTop = splitCellMin.z + L.h[2];
@@ -1816,6 +2058,7 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                         Vec3 nB;
                     };
                     std::vector<RefinedPoint> refinedPts;
+                    std::vector<int> wallCorners;
                     loopPos.reserve(loop.size() + 8);
                     const double cornerMaxDist = 1.5 * std::max({L.h[0], L.h[1], L.h[2]});
                     const Vec3 cellMin = latticePoint(L, ci, cj, ck);
@@ -1826,8 +2069,19 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                         const auto& nb =
                             nodes[static_cast<std::size_t>(loop[(li + 1) % loop.size()])];
                         loopPos.push_back(na.pos);
+                        // 缓斜壁的层间偏移可能远小于格距，单侧插入的投影点会
+                        // 产生薄片和 T 形接缝。曲面模式仅使用两格共享的交点。
+                        if (reference && (na.key.axis == 2) != (nb.key.axis == 2)) {
+                            Vec3 p;
+                            if (na.key.axis == 2 ? sharedCorner(na, nb, p)
+                                                 : sharedCorner(nb, na, p)) {
+                                wallCorners.push_back(static_cast<int>(loopPos.size()));
+                                loopPos.push_back(p);
+                            }
+                        }
+                        if (!recoverFeatures && !machinePreview) continue;
                         bool insertedCorner = false;
-                        if (na.key.axis <= 1 && nb.key.axis <= 1 &&
+                        if (recoverFeatures && na.key.axis <= 1 && nb.key.axis <= 1 &&
                             na.key.axis != nb.key.axis) {
                             const WallCorner c = findWallCorner(
                                 model, L, na.key.axis, na.pos, nb.key.axis, nb.pos,
@@ -1867,6 +2121,17 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                             else ++stats.creaseRejectClose;
                             continue;
                         }
+                        if (machinePreview) {
+                            // Reject extrapolated intersections and sub-grid slivers.
+                            const Vec3 ab = nb.pos - na.pos;
+                            const double h = std::min({L.h[0], L.h[1], L.h[2]});
+                            const double t = (q - na.pos).dot(ab) / ab.lengthSq();
+                            if (t <= 0.06 || t >= 0.94 ||
+                                (q - na.pos).length() < 0.08 * h ||
+                                (q - nb.pos).length() < 0.08 * h ||
+                                (q - na.pos - ab * t).length() > 0.45 * h)
+                                continue;
+                        }
                         refinedPts.push_back(
                             {static_cast<int>(loopPos.size()), q, nA.n, nB.n});
                         loopPos.push_back(q);
@@ -1874,6 +2139,8 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                     }
                     // 同一 (x,y) 尖角在不同 z 层的点连成竖直棱,作为强制对角线。
                     std::vector<std::pair<int, int>> forced;
+                    if (wallCorners.size() == 2)
+                        forced.emplace_back(wallCorners[0], wallCorners[1]);
                     for (std::size_t i = 0; i < cornerPts.size(); ++i) {
                         for (std::size_t j = i + 1; j < cornerPts.size(); ++j) {
                             const Vec3& a = cornerPts[i].second;
@@ -1935,7 +2202,49 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
 
 
                     std::vector<std::array<int, 3>> triIdx;
-                    if (!triangulateLoop(clean, forcedClean, triIdx)) {
+                    bool ok = triangulateLoop(clean, forcedClean, triIdx);
+                    if (!wallCorners.empty()) {
+                        // 特征对角线不得吞掉环边或生成退化三角形。失败时保留
+                        // 两侧共用的轮廓，仅放弃当前格的内部对角线约束。
+                        // 原环最多 12 个交点，每段最多增加一个特征点。
+                        const int n = static_cast<int>(clean.size());
+                        auto valid = [&]() {
+                            if (triIdx.size() + 2 != clean.size() || n > 24) return false;
+                            unsigned char uses[24][24]{};
+                            for (const auto& t : triIdx) {
+                                const Vec3 a = clean[t[1]] - clean[t[0]];
+                                const Vec3 b = clean[t[2]] - clean[t[0]];
+                                if (a.cross(b).lengthSq() <= 4 * degArea * degArea) return false;
+                            }
+                            for (const auto& t : triIdx) {
+                                for (int j = 0; j < 3; ++j) {
+                                    auto [a, b] = std::minmax(t[j], t[(j + 1) % 3]);
+                                    if (++uses[a][b] > 2) return false;
+                                }
+                            }
+                            for (int i = 0; i < n; ++i) {
+                                for (int j = i + 1; j < n; ++j) {
+                                    const bool rim = j == i + 1 || (i == 0 && j == n - 1);
+                                    if (rim ? uses[i][j] != 1 : uses[i][j] == 1) return false;
+                                }
+                            }
+                            return true;
+                        };
+                        if (!ok || !valid()) {
+                            triIdx.clear();
+                            ok = triangulateLoop(clean, {}, triIdx) && valid();
+                        }
+                        if (!ok) {
+                            // 局部非平面环无可用投影时，用内部点保留每条共享边。
+                            Vec3 center{};
+                            for (const auto& p : clean) center += p;
+                            clean.push_back(center / double(n));
+                            triIdx.clear();
+                            for (int j = 0; j < n; ++j) triIdx.push_back({j, (j + 1) % n, n});
+                            ok = true;
+                        }
+                    }
+                    if (!ok) {
                         ++stats.invalidTriangulate;
                         cellTriFailed = true;
                         break;
@@ -1971,12 +2280,19 @@ bool UnifiedBoundaryReconstructor::build(const TriDexelModel& model, const Aabb*
                     outTriangles.resize(triStart);
                     ++stats.invalidCells;
                 }
+                if (cache && outPositions.size() != posStart)
+                    next.cells.push_back({stats.candidateCells, outPositions.size()});
             }
         }
     }
 
-    out.mesh = finalizeMesh(outPositions, outTriangles, clipBounds, weldEps, degArea);
+    out.mesh = finalizeMesh(outPositions, outTriangles, clipBounds, weldEps, degArea,
+                            machinePreview ? std::min({L.h[0], L.h[1], L.h[2]}) : 0.0);
     stats.triangles = out.mesh.triangles.size();
+    if (cache) {
+        next.positions = std::move(outPositions);
+        *cache = std::move(next);
+    }
 
     if (stats.invalidCells > 0) {
         out.warnings.push_back("统一边界重建:" + std::to_string(stats.invalidCells) +

@@ -9,6 +9,7 @@
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Surface/dexel_surface_reconstructor.h"
 #include "Sim/Surface/surface_mesh.h"
+#include "Sim/Stock/stock_surface_index.h"
 #include "Sim/Surface/unified_boundary_surface.h"
 #include "test_runner.h"
 
@@ -264,6 +265,41 @@ void checkNoDuplicateNormalsFlip(const SurfaceMesh& mesh, const GeometryToleranc
 } // namespace
 
 int main() {
+    // 斜顶毛坯、两条平底槽，壁面、底面与顶面均不落在采样平面上。
+    {
+        const auto xy = uniform(0, 0.25, 33);
+        const auto z = uniform(0, 0.25, 17);
+        const auto groove = [](double x) {
+            return (x > 0.85 && x < 3.35) || (x > 4.85 && x < 7.35);
+        };
+        const auto height = [&](double x) { return groove(x) ? 2.12 : 3.6 + 0.01*x; };
+        const auto model = makeModel(xy, xy, z,
+            [&](double x, double) { return DexelIntervals{{0, height(x)}}; },
+            [](double, double h) {
+                if (h > 3.68) return DexelIntervals{};
+                if (h < 2.12) return DexelIntervals{{0, 8}};
+                return DexelIntervals{{0, 0.85}, {3.35, 4.85}, {7.35, 8}};
+            },
+            [&](double x, double h) {
+                return h < height(x) ? DexelIntervals{{0, 8}} : DexelIntervals{};
+            });
+        TriMesh top;
+        top.vertices = {{0,0,3.6}, {8,0,3.68}, {8,8,3.68}, {0,8,3.6}};
+        top.triangles = {{0,1,2}, {0,2,3}};
+        StockSurfaceIndex index;
+        index.build(top, 0.02);
+        ReconstructionResult out;
+        CHECK(UnifiedBoundaryReconstructor().build(model, nullptr, out, nullptr, nullptr,
+                                                     false, false, nullptr, &index));
+        CHECK(validateMesh(out.mesh, {}).watertight);
+        for (double x : {0.85, 3.35, 4.85, 7.35}) {
+            for (double h : {2.12, 3.6 + 0.01*x}) {
+                const Vec3 expected{x, 4, h};
+                CHECK(std::any_of(out.mesh.positions.begin(), out.mesh.positions.end(),
+                    [&](const Vec3& p) { return (p - expected).length() < 1e-6; }));
+            }
+        }
+    }
     using namespace camx::sim;
 
     const GeometryTolerance tol;

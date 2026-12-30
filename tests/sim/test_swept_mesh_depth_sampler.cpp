@@ -91,6 +91,21 @@ int main() {
         const Aabb swept = sv.mesh.boundingBox();
 
         SweptMeshDepthSampler meshSampler(tol);
+        // 球冠逐射线分箱与原始通用分箱的端点逐位相同。
+        for (auto axis : {DexelAxis::X, DexelAxis::Y, DexelAxis::Z}) {
+            DexelGrid grid;
+            grid.configure(42, 97, -6, axis == DexelAxis::Z ? -6 : 31, 0.375, 0.375);
+            const auto ref = meshSampler.sample(axis, grid, swept, sv.mesh);
+            const auto fast = meshSampler.sample(axis, grid, swept, sv.mesh, {0, 0, 1}, true);
+            CHECK(ref.rays.size() == fast.rays.size());
+            for (std::size_t j = 0; j < std::min(ref.rays.size(), fast.rays.size()); ++j) {
+                const auto& a = ref.rays[j];
+                const auto& b = fast.rays[j];
+                CHECK(a.size() == b.size());
+                for (std::size_t k = 0; k < std::min(a.size(), b.size()); ++k)
+                    CHECK(a[k].begin == b[k].begin && a[k].end == b[k].end);
+            }
+        }
         const SweepDepthResult cont =
             meshSampler.sample(DexelAxis::Z, g, swept, sv.mesh);
         const SweepDepthResult disc =

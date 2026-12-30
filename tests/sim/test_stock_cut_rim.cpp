@@ -190,6 +190,11 @@ int main() {
             }
             return total;
         };
+        const auto original = page.vertices;
+        double hit = 0;
+        CHECK(smoother.reference()->verticalHit({1, 2, 9.8}, 9.5, 10.5, hit));
+        CHECK_NEAR(hit, topZ, 1e-8);
+        CHECK(!smoother.reference()->verticalHit({1, 2, 9.8}, 9.5, 9.9, hit));
         const double before = radialVariation();
         const std::size_t moved = smoother.smooth(page);
         CHECK(moved > 0);
@@ -199,6 +204,14 @@ int main() {
             CHECK(std::hypot(p.x, p.y) < 8.0);
         }
         CHECK(radialVariation() < before * 0.5);
+        for (auto t : page.triangles) {
+            auto normal = [&](const auto& v) {
+                return (v[t[1]] - v[t[0]]).cross(v[t[2]] - v[t[0]]);
+            };
+            CHECK(normal(original).dot(normal(page.vertices)) > 0);
+        }
+        for (int i = 0; i <= segments; ++i)
+            CHECK((page.vertices[3*i+2] - original[3*i+2]).length() == 0.0);
     }
 
     // ---- 3. 轴对齐方块毛坯不需要修顺 ----

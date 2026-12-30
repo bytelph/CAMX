@@ -1,4 +1,5 @@
 #include "Sim/Render/stock_display_mesh.h"
+#include "Sim/Render/chunk_edge_stitch.h"
 
 #include <algorithm>
 #include <array>
@@ -831,7 +832,13 @@ void buildRegionMesh(const StockRegion& region, double chunkSize, double coordSc
             emitFallback();
             continue;
         }
-        if (hasHole) {
+        // 平面轮廓采用约束 Delaunay，避免从同一角点向圆弧边界扇出窄长三角形。
+        // 规则四边形保留已有统一对角线方向。
+        bool useCdt = hasHole;
+#if defined(CAMX_HAS_CGAL) && CAMX_HAS_CGAL
+        for (const auto& loop : loops) useCdt |= loop.size() > 4;
+#endif
+        if (useCdt) {
             bool cgalOk = false;
             std::vector<std::array<int, 3>> holeTris;
 #if defined(CAMX_HAS_CGAL) && CAMX_HAS_CGAL
@@ -954,6 +961,14 @@ void buildRegionMesh(const StockRegion& region, double chunkSize, double coordSc
                     if (canonicalStartLess(verts[loop[i]].p,
                                            verts[loop[start]].p, n))
                         start = i;
+                }
+                // 梯形优先短对角线，等长时仍用统一方向。
+                if (loop.size() == 4) {
+                    auto diagonal = [&](std::size_t i) {
+                        return (verts[loop[i % 4]].p - verts[loop[(i + 2) % 4]].p).lengthSq();
+                    };
+                    if (diagonal(start + 1) < 0.99999 * diagonal(start))
+                        start = (start + 1) % 4;
                 }
                 for (std::size_t k = 1; k + 1 < loop.size(); ++k) {
                     tris.push_back({loop[start], loop[(start + k) % loop.size()],
@@ -1120,7 +1135,10 @@ std::map<ChunkCoord, ChunkMesh> buildStockChunkMeshes(const TriMesh& stockMesh,
             }
         }
     }
-    return buildRegionMeshes(regions, chunkSize, coordScale);
+    auto out = buildRegionMeshes(regions, chunkSize, coordScale);
+    // 分块内合并共面碎片可能只在一侧消除共线点，首帧前统一两侧边界。
+    stitchAllChunkBoundaries(out, origin, chunkSize);
+    return out;
 }
 
 std::map<ChunkCoord, ChunkMesh> buildStockTileMeshes(const TriMesh& stockMesh,

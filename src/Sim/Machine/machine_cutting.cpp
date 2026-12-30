@@ -1,6 +1,9 @@
+#include "Sim/Machine/machine_preview_mesh.h"
 #include "Sim/Machine/machine_cutting.h"
 
 #include "Sim/Chunk/async_chunk_builder.h"
+#include "Sim/Chunk/segment_rebuild_pipeline.h"
+#include "Sim/Sweep/swept_aabb.h"
 #include "Sim/Chunk/chunk_manager.h"
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Chunk/chunk_snapshot.h"
@@ -10,6 +13,7 @@
 #include "Sim/Render/chunk_edge_stitch.h"
 #include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Stock/mesh_stock.h"
+#include "Sim/Render/local_stock_trim.h"
 #include "Sim/Tool/revolved_profile.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
@@ -17,6 +21,8 @@
 #include "Sim/ZMap/zmap_sweep.h"
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -62,15 +68,25 @@ bool isVerticalZ(const ToolPose& pose, double eps = 1e-6) {
 template <typename Model>
 void rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
                           std::map<ChunkCoord, ChunkMesh>& visible,
-                          const Vec3& chunkOrigin, double chunkSize) {
+                          const Vec3& chunkOrigin, double chunkSize, double sampleStep = 0.0,
+                          const machine_detail::BallContacts* field = nullptr) {
     const std::vector<ChunkRebuildRequest> reqs = chunks.consumeDirtyChunks();
     if (reqs.empty()) return;
+    const auto snapshot = chunks.snapshotBatch(model);
     const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
     const int workers = static_cast<int>(std::max(1u, std::min<unsigned>(16u, hc - 1)));
     const std::size_t pending =
         std::min<std::size_t>(32, std::max<std::size_t>(1, reqs.size()));
     AsyncChunkBuilder builder(
-        [&chunks](const ChunkSnapshot& snap) { return chunks.rebuild(snap); },
+        [&chunks, field, sampleStep, chunkOrigin, chunkSize](const ChunkSnapshot& snap) {
+            auto mesh = chunks.rebuild(snap);
+            if (sampleStep > 0 && !mesh.empty()) {
+                machine_detail::PreviewMesh preview;
+                preview.add(mesh, chunkOrigin, chunkSize);
+                preview.optimize(std::min(0.012, 0.025 * sampleStep), 1.65 * sampleStep, false, field, sampleStep);
+            }
+            return mesh;
+        },
         AsyncChunkConfig{workers, pending});
     std::size_t collected = 0;
     std::vector<ChunkCoord> rebuilt;
@@ -89,7 +105,7 @@ void rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
         chunks.markUploaded(out.coord, out.sourceVersion);
     };
     for (const ChunkRebuildRequest& req : reqs) {
-        if (!builder.submit(chunks.createSnapshot(model, req.coord))) {
+        if (!builder.submit(snapshot(req.coord))) {
             builder.stop();
             return;
         }
@@ -97,7 +113,7 @@ void rebuildDirtyParallel(const Model& model, ChunkManager& chunks,
     }
     while (collected < reqs.size())
         for (ChunkBuildOutput& out : builder.waitCollect(50)) publishOne(out);
-    stitchStockChunkBoundaries(visible, rebuilt, chunkOrigin, chunkSize);
+    stitchStockChunkBoundaries(visible, rebuilt, chunkOrigin, chunkSize, sampleStep);
 }
 
 void status(const MachineCuttingCallbacks& cb, const std::string& text) {
@@ -207,11 +223,32 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
             summary.exportLayoutBounds = stockAabb;
             summary.exportTwoPointFiveAxis = false;
 
-            ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1},
-                                GeometryTolerance{});
-            std::map<ChunkCoord, ChunkMesh> visible =
-                buildStockChunkMeshes(*job.stockMesh, stockAabb.min, job.chunkSize);
+            ChunkManager chunks(ChunkManagerConfig{stockAabb.min, job.chunkSize, 1, true},
+                                GeometryTolerance{},
+                                SurfaceReconstructionConfig{SurfaceExtractionMode::MachineBoundaryLoop});
+            LocalStockTrim trim;
+            bool original = !isAxisAlignedBox(*job.stockMesh);
+            std::optional<machine_detail::BallContacts> contacts;
+            std::vector<std::size_t> newContacts;
+            StockChunks visible;
+            auto useDexelChunks = [&] {
+                original = false;
+                contacts.emplace(*job.stockMesh, job.dexelStep);
+                for (auto index : newContacts) contacts->add(job.segments[index]);
+                newContacts.clear();
+                visible =
+                    buildStockChunkMeshes(*job.stockMesh, stockAabb.min, job.chunkSize);
 
+                {
+                    machine_detail::PreviewMesh stock;
+                    for (auto& kv : visible) stock.add(kv.second, stockAabb.min, job.chunkSize);
+                    stock.optimize(0.006, job.chunkSize * 0.75, true);
+                }
+            };
+            if (original)
+                visible = originalStockChunks(*job.stockMesh, stockAabb.min, job.chunkSize, 0);
+            else
+                useDexelChunks();
             ChunkPageBuilder pageBuilder;
             pageBuilder.reset(stockAabb);
             if (callbacks.onPreviewPages) {
@@ -225,10 +262,8 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                 summary.cancelled = true;
                 return summary;
             }
-            // 首帧毛坯直显后开启显示侧修棱：重建页里毛坯面与切削面的交线沿原
-            // 毛坯曲面投影修顺，消除弯曲毛坯(如圆柱壁)上的 lattice 台阶。
+            // Keep shared samples fixed across pages, including at layer steps.
             pageBuilder.setChunkSize(job.chunkSize);
-            pageBuilder.setStockReferenceMesh(*job.stockMesh);
 
             double minD = 1e300;
             for (const MachineCutSegment& seg : job.segments)
@@ -249,6 +284,7 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                 std::clamp(job.dexelStep / 50.0, 0.002, 0.008);
             // 五轴/近水平刀轴:封闭扫掠体顶面,避免开放顶面穿过毛坯漏切。
             options.sweptVolume.capTop = true;
+            options.sweptVolume.reuseBallTemplate = true;
 
             const unsigned hc = std::max(1u, std::thread::hardware_concurrency());
             TaskPool pool(hc > 1 ? hc - 1 : 1, 64);
@@ -258,38 +294,81 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
 
             MotionSegmentProcessor proc(GeometryTolerance{}, options, &pool);
 
-            // 连续扫掠网格分批并行预构建:避免一次性缓存数万段(数 GB 内存 + 启动
-            // 阶段长时间卡在“生成 Tri-Dexel 毛坯”)。每批只保留当前批网格(含回退
-            // 结果,供 process 复用而不再逐段重复构建),处理完即释放。
+            // 同一批内只读网格布局，按段并行求连续扫掠交点。布尔和回退仍按原顺序。
             constexpr std::size_t kSweepBatchSegments = 128;
-            std::shared_ptr<const std::map<std::uint64_t, SweptVolumeMesh>> sweptCache;
-            std::size_t cacheStart = ~std::size_t{0};
-            std::size_t cacheEnd = 0;
+            using Samples = std::array<SweepDepthResult, 3>;
+            std::vector<std::optional<Samples>> samples;
+            std::size_t cacheStart = 0, cacheEnd = 0;
             auto ensureSweepCache = [&](std::size_t idx) {
-                if (idx >= cacheStart && idx < cacheEnd) return;
-                cacheStart = (idx / kSweepBatchSegments) * kSweepBatchSegments;
-                cacheEnd = std::min(totalSegs, cacheStart + kSweepBatchSegments);
-                const std::size_t count = cacheEnd - cacheStart;
+                if (idx < cacheEnd) return;
+                cacheStart = idx;
+                cacheEnd = std::min(totalSegs, idx + kSweepBatchSegments);
+                const auto count = cacheEnd - idx;
+                samples.clear();
+                samples.resize(count);
                 std::vector<SweptVolumeMesh> meshes(count);
                 pool.parallelFor(0, static_cast<int>(count), [&](int b, int e) {
+                    SweptMeshDepthSampler sampler;
                     for (int j = b; j < e; ++j) {
-                        const MachineCutSegment& seg =
-                            job.segments[cacheStart + static_cast<std::size_t>(j)];
-                        const ToolRuntime& rt = toolFor(seg.tool);
-                        const ToolPoseSet set = ToolPoseInterpolator::interpolate(
+                        const auto& seg = job.segments[idx + j];
+                        const auto& rt = toolFor(seg.tool);
+                        const auto set = ToolPoseInterpolator::interpolate(
                             seg.start, seg.end, options.interpolation);
-                        meshes[static_cast<std::size_t>(j)] =
-                            SweptVolumeBuilder(options.sweptVolume)
-                                .build(rt.profile, set.poses);
+                        if (set.poses.empty()) continue;
+                        const auto box = computeSweptAabb(rt.mesh.bounds, set.poses,
+                                                          options.sweptAabbMargin);
+                        if (box.intersection(stockAabb).empty()) continue;
+                        auto& mesh = meshes[j];
+                        mesh = SweptVolumeBuilder(options.sweptVolume).build(rt.profile, set.poses);
+                        if (mesh.fallbackRecommended || mesh.mesh.triangles.empty()) continue;
+                        // 限制整批射线缓存。超大 ROI 沿用原来的单段采样。
+                        std::size_t pixels = 0;
+                        for (auto axis : kAllAxes) {
+                            const auto roi = computeSweepRoi(axis, model.grid(axis), box, 1e-3);
+                            pixels += static_cast<std::size_t>(roi.width) * roi.height;
+                        }
+                        if (pixels > 8192) continue;
+                        auto& axes = samples[j].emplace();
+                        const bool ballEnd = seg.tool.cornerRadius >= seg.tool.diameter * 0.5 - 1e-9;
+                        for (auto axis : kAllAxes) {
+                            auto& out = axes[static_cast<int>(axis)];
+                            out = sampler.sample(axis, model.grid(axis), box, mesh.mesh,
+                                                 set.poses.back().toolAxis, ballEnd);
+                            out.motionSegmentId = idx + j + 1;
+                            out.fallbackUsed = true;
+                        }
+                        mesh = {};
                     }
                 });
                 auto cache = std::make_shared<std::map<std::uint64_t, SweptVolumeMesh>>();
-                for (std::size_t j = 0; j < count; ++j) {
-                    cache->emplace(static_cast<std::uint64_t>(cacheStart + j + 1),
-                                   std::move(meshes[j]));
+                for (std::size_t j = 0; j < count; ++j)
+                    if (!samples[j]) cache->emplace(idx + j + 1, std::move(meshes[j]));
+                proc.setSweptMeshCache(std::move(cache));
+            };
+
+            // 下一批切削只记录接触段下标。上一帧的重建线程全部退出后才能写 contacts。
+            SegmentRebuildPipeline pipeline(pool, [&](const ChunkSnapshot& snap) {
+                auto mesh = chunks.rebuild(snap);
+                if (!mesh.empty()) {
+                    machine_detail::PreviewMesh preview;
+                    preview.add(mesh, stockAabb.min, job.chunkSize);
+                    preview.optimize(std::min(0.012, 0.025 * job.dexelStep),
+                                     1.65 * job.dexelStep, false, &*contacts, job.dexelStep);
                 }
-                sweptCache = std::move(cache);
-                proc.setSweptMeshCache(sweptCache);
+                return mesh;
+            }, 16);
+            std::optional<MachineCuttingProgress> pending;
+            auto publish = [&] {
+                if (!pending) return true;
+                pipeline.waitAll();
+                std::vector<ChunkCoord> rebuilt;
+                for (const auto& rc : pipeline.collect(chunks, visible)) rebuilt.push_back(rc.coord);
+                stitchStockChunkBoundaries(visible, rebuilt, stockAabb.min, job.chunkSize,
+                                           job.dexelStep);
+                const auto p = *pending;
+                pending.reset();
+                return !callbacks.onPreviewPages ||
+                       callbacks.onPreviewPages(p, pageBuilder.build(visible, false));
             };
 
             std::size_t processed = 0;
@@ -320,7 +399,7 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                             std::chrono::duration<double, std::milli>(Clock::now() -
                                                                      frameStart)
                                 .count();
-                        if (elapsedMs >= kFrameBudgetMs) break;
+                        if (elapsedMs >= (job.finalOnly ? kFrameBudgetMs : 40.0)) break;
                     }
                     if (cancelled()) {
                         summary.cancelled = true;
@@ -332,9 +411,32 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                     ensureSweepCache(i);
                     const MachineCutSegment& seg = job.segments[i];
                     const ToolRuntime& rt = toolFor(seg.tool);
-                    const MotionSegmentResult r = proc.process(
-                        model, rt.profile, rt.mesh, seg.start, seg.end,
-                        static_cast<std::uint64_t>(i) + 1, &chunks);
+                    const auto id = static_cast<std::uint64_t>(i) + 1;
+                    MotionSegmentResult r;
+                    if (auto& axes = samples[i - cacheStart]) {
+                        // 这里首次绑定材料版本。预计算只依赖刀位和静态采样格。
+                        for (auto& axis : *axes) axis.triDexelBaseVersion = model.version;
+                        r = proc.applySweepResults(model, *axes, id, &chunks);
+                    } else {
+                        r = proc.process(model, rt.profile, rt.mesh, seg.start, seg.end, id, &chunks);
+                    }
+                    if (r.status == MotionSegmentStatus::Applied) newContacts.push_back(i);
+                    if (original && !r.changedRays.empty()) {
+                        const auto add = [&](const ToolPose& a, const ToolPose& b) {
+                            trim.add(a, b, seg.tool.diameter, seg.tool.cornerRadius, seg.tool.length);
+                        };
+                        if (seg.start.toolAxis.dot(seg.end.toolAxis) < 0.995) {
+                            // Match the material sweep's SLERP for large axis changes.
+                            auto interp = options.interpolation;
+                            interp.maxLinearStep = std::max(1.0,
+                                (seg.end.tipPosition - seg.start.tipPosition).length());
+                            const auto set = ToolPoseInterpolator::interpolate(seg.start, seg.end, interp);
+                            for (std::size_t k = 1; k < set.poses.size(); ++k)
+                                add(set.poses[k-1], set.poses[k]);
+                        } else {
+                            add(seg.start, seg.end);
+                        }
+                    }
                     applyResult(r);
                     ++i;
                     processed = i;
@@ -344,6 +446,14 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                 const int step = stepForSegment(job, i - 1);
                 summary.finalStep = step;
                 const MachineCuttingProgress p{step, totalSteps, percentFor(step, totalSteps)};
+                if (!publish()) {
+                    summary.cancelled = true;
+                    return summary;
+                }
+                if (contacts) {
+                    for (auto index : newContacts) contacts->add(job.segments[index]);
+                    newContacts.clear();
+                }
                 if (job.finalOnly) {
                     if (i < n) {
                         ChunkPageBatch heartbeat;
@@ -353,13 +463,17 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                             return summary;
                         }
                     }
-                } else {
-                    rebuildDirtyParallel(model, chunks, visible, stockAabb.min,
-                                         job.chunkSize);
-                    if (callbacks.onPreviewPages &&
-                        !callbacks.onPreviewPages(p, pageBuilder.build(visible, false))) {
-                        summary.cancelled = true;
-                        return summary;
+                } else if (i < n && callbacks.onPreviewPages) {
+                    if (original && trim.build(*job.stockMesh, stockAabb, job.dexelStep,
+                                               job.chunkSize, model.version + 1, visible, &pool)) {
+                        if (!callbacks.onPreviewPages(p, pageBuilder.build(visible, false))) {
+                            summary.cancelled = true;
+                            return summary;
+                        }
+                    } else {
+                        if (original) useDexelChunks();
+                        pipeline.submitDirty(model, chunks);
+                        pending = p;
                     }
                 }
                 if (callbacks.onProgress) callbacks.onProgress(p);
@@ -371,7 +485,12 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
             }
 
             status(callbacks, "重建最终网格…");
-            rebuildDirtyParallel(model, chunks, visible, stockAabb.min, job.chunkSize);
+            if (!original || !trim.build(*job.stockMesh, stockAabb, job.dexelStep,
+                                         job.chunkSize, model.version + 1, visible, &pool)) {
+                if (original) useDexelChunks();
+                rebuildDirtyParallel(model, chunks, visible, stockAabb.min, job.chunkSize,
+                                     job.dexelStep, &*contacts);
+            }
             const MachineCuttingProgress finalP{totalSteps, totalSteps, 100};
             if (callbacks.onPreviewPages &&
                 !callbacks.onPreviewPages(finalP, pageBuilder.build(visible, false))) {

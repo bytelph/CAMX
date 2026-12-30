@@ -2,11 +2,31 @@
 
 #include "Sim/Render/stock_cut_rim.h"
 
+#include <cstring>
 #include <memory>
 #include <utility>
 
 namespace camx::sim {
 namespace {
+
+// A stock-wide revision changes after every pass. Tagged patches can still
+// share untouched pages and replay chunks across revisions.
+std::uint64_t displayRevision(const ChunkMesh& chunk) {
+    if (chunk.sources.empty() || chunk.sources.size() * 3 != chunk.indices.size())
+        return chunk.meshVersion;
+    std::uint64_t hash = 1469598103934665603ull;
+    for (auto index : chunk.indices) {
+        const auto& v = chunk.vertices[index];
+        for (float coordinate : {v.px, v.py, v.pz}) {
+            std::uint32_t bits;
+            std::memcpy(&bits, &coordinate, sizeof(bits));
+            hash = (hash ^ bits) * 1099511628211ull;
+        }
+    }
+    for (auto tag : chunk.sources)
+        hash = (hash ^ static_cast<unsigned>(tag)) * 1099511628211ull;
+    return hash;
+}
 
 std::uint64_t pageContentHash(const std::vector<const ChunkMesh*>& chunks) {
     std::uint64_t h = 1469598103934665603ull;
@@ -16,7 +36,7 @@ std::uint64_t pageContentHash(const std::vector<const ChunkMesh*>& chunks) {
     };
     for (const ChunkMesh* cm : chunks) {
         if (cm == nullptr) continue;
-        mix(cm->meshVersion);
+        mix(displayRevision(*cm));
         mix(static_cast<std::uint64_t>(cm->vertices.size()));
         mix(static_cast<std::uint64_t>(cm->indices.size()));
     }
@@ -29,7 +49,7 @@ std::uint64_t chunkContentHash(const ChunkMesh& chunk) {
         h ^= v;
         h *= 1099511628211ull;
     };
-    mix(chunk.meshVersion);
+    mix(displayRevision(chunk));
     mix(static_cast<std::uint64_t>(chunk.vertices.size()));
     mix(static_cast<std::uint64_t>(chunk.indices.size()));
     return h;
@@ -54,12 +74,13 @@ std::shared_ptr<const TriMesh> mergeChunkList(const std::vector<const ChunkMesh*
         const std::uint32_t base = static_cast<std::uint32_t>(out->vertices.size());
         for (const MeshVertex& v : cm->vertices)
             out->vertices.push_back(Vec3{v.px, v.py, v.pz});
+        out->sources.insert(out->sources.end(), cm->sources.begin(), cm->sources.end());
         for (std::size_t k = 0; k + 2 < cm->indices.size(); k += 3) {
             out->triangles.push_back({base + cm->indices[k], base + cm->indices[k + 1],
                                       base + cm->indices[k + 2]});
         }
     }
-    if (smoother != nullptr) smoother->smooth(*out, pageBounds);
+    if (smoother != nullptr && out->sources.empty()) smoother->smooth(*out, pageBounds);
     return out;
 }
 
@@ -77,8 +98,9 @@ void ChunkPageBuilder::setChunkSize(double chunkSize) {
     chunkSize_ = chunkSize > 0.0 ? chunkSize : 0.0;
 }
 
-void ChunkPageBuilder::setStockReferenceMesh(const TriMesh& stockMesh) {
+std::shared_ptr<const StockSurfaceIndex> ChunkPageBuilder::setStockReferenceMesh(const TriMesh& stockMesh) {
     smoother_ = std::make_shared<StockCutRimSmoother>(stockMesh);
+    return smoother_->reference();
 }
 
 Aabb ChunkPageBuilder::pageBounds(const ChunkCoord& key) const {

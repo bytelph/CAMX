@@ -46,13 +46,18 @@ StockCutRimSmoother::StockCutRimSmoother(const TriMesh& stockMesh)
 
 StockCutRimSmoother::~StockCutRimSmoother() = default;
 
+std::shared_ptr<const StockSurfaceIndex> StockCutRimSmoother::reference() const {
+    if (!impl_ || !impl_->enabled) return {};
+    return {impl_, &impl_->index};
+}
+
 std::size_t StockCutRimSmoother::smooth(TriMesh& mesh, const Aabb* frozenBounds) const {
     if (!impl_ || !impl_->enabled) return 0;
     const StockSurfaceIndex& index = impl_->index;
     if (mesh.vertices.empty() || mesh.triangles.size() < 4) return 0;
 
     // 1) 按位置焊接显示页内的重复顶点(Chunk 合并后相邻块边界顶点未共享索引)。
-    const double weld = 1e-4;
+    const double weld = 1e-6;
     struct WKey {
         long long x, y, z;
         bool operator==(const WKey& o) const {
@@ -181,15 +186,15 @@ std::size_t StockCutRimSmoother::smooth(TriMesh& mesh, const Aabb* frozenBounds)
     std::sort(rimEdgeLen.begin(), rimEdgeLen.end());
     const double medianEdge = rimEdgeLen[rimEdgeLen.size() / 2];
     const double maxEdge = std::max(3.0 * medianEdge, 1.0);
-    const double maxTotalMove = std::max(1.5, 2.0 * medianEdge);
+    const double maxTotalMove = 0.75 * medianEdge;
     const double maxProjDist = std::max(4.0 * index.tolerance(), 0.25);
     const double freezeEps = 1e-3;
-    const int iterations = 60;
+    const int iterations = 8;
 
     std::vector<Vec3> origPos = wpos;
     std::vector<char> moved(wpos.size(), 0);
 
-    bool anyActive = false;
+    std::vector<std::size_t> active;
     for (std::size_t v = 0; v < wpos.size(); ++v) {
         if (!rimActive[v] || rimAdj[v].size() != 2u) continue;
         if (frozenBounds != nullptr && nearBounds(origPos[v], *frozenBounds, freezeEps))
@@ -197,24 +202,22 @@ std::size_t StockCutRimSmoother::smooth(TriMesh& mesh, const Aabb* frozenBounds)
         const double lenA = (wpos[static_cast<std::size_t>(rimAdj[v][0])] - origPos[v]).length();
         const double lenB = (wpos[static_cast<std::size_t>(rimAdj[v][1])] - origPos[v]).length();
         if (lenA <= maxEdge && lenB <= maxEdge) {
-            anyActive = true;
-            break;
+            // 直线上的非均匀采样无需重新分布，避免移动精确交点。
+            const Vec3 a = wpos[rimAdj[v][0]] - origPos[v];
+            const Vec3 b = wpos[rimAdj[v][1]] - origPos[v];
+            if (dot(a, b) > -0.99999 * lenA * lenB) active.push_back(v);
         }
     }
-    if (!anyActive) return 0;
+    if (active.empty()) return 0;
 
     // 4) 沿交线做 Taubin(λ/μ) 低通修顺：纯几何迭代(无每次最近点查询)，迭代结束后
     //    每个顶点只做一次到原始毛坯曲面的最近点投影，保持低通效果同时大幅降低开销。
     auto smoothStep = [&](double factor) {
         std::vector<std::pair<int, Vec3>> updates;
-        updates.reserve(rimAdj.size() / 8 + 16);
-        for (std::size_t v = 0; v < wpos.size(); ++v) {
-            if (!rimActive[v]) continue;
-            const std::vector<int>& adj = rimAdj[v];
-            if (adj.size() != 2u) continue;
+        updates.reserve(active.size());
+        for (auto v : active) {
+            const auto& adj = rimAdj[v];
             const Vec3& p = wpos[v];
-            if (frozenBounds != nullptr && nearBounds(origPos[v], *frozenBounds, freezeEps))
-                continue;
             const Vec3& na = wpos[static_cast<std::size_t>(adj[0])];
             const Vec3& nb = wpos[static_cast<std::size_t>(adj[1])];
             const double lenA = (na - p).length();
@@ -235,83 +238,43 @@ std::size_t StockCutRimSmoother::smooth(TriMesh& mesh, const Aabb* frozenBounds)
     }
 
     // 迭代后一次性投影回原始毛坯曲面；投影失败或位移超限时恢复原交点。
-    std::size_t activeCount = 0;
-    for (std::size_t v = 0; v < wpos.size(); ++v) {
-        if (!rimActive[v]) continue;
-        const std::vector<int>& adj = rimAdj[v];
-        if (adj.size() != 2u) continue;
-        if (frozenBounds != nullptr && nearBounds(origPos[v], *frozenBounds, freezeEps))
-            continue;
-        ++activeCount;
-        const Vec3 cand = wpos[v];
-        Vec3 proj;
-        if (!index.closestPoint(cand, proj, maxProjDist) ||
-            (proj - origPos[v]).length() > maxTotalMove) {
-            wpos[v] = origPos[v];
-            continue;
-        }
-        if ((proj - origPos[v]).lengthSq() > 1e-14) {
-            wpos[v] = proj;
-            moved[v] = 1;
-        }
+    // 仅索引交线顶点的邻面。逐点提交，每个候选都相对原始法向检查，
+    // 防止相邻顶点各自合法但同时移动导致翻面、塌边或狭长面。
+    std::vector<std::vector<std::size_t>> incident(wpos.size());
+    for (std::size_t i = 0; i < tris.size(); ++i) {
+        const auto& t = tris[i];
+        for (auto v : {t.v0, t.v1, t.v2})
+            if (rimActive[v]) incident[v].push_back(i);
     }
-    (void)activeCount;
-
-    // 5) 轻微修顺交线内侧一圈被 lattice 阶梯化的切削面顶点：这些顶点与已修顺的
-    //    rim 相连，保留它们不动会让交界处在哑光着色下仍呈锯齿状面片。仅做切向
-    //    Laplacian 低通并限制位移，避免改变切削面整体形状。
-    {
-        std::vector<char> isRim(wpos.size(), 0);
-        for (std::size_t v = 0; v < wpos.size(); ++v)
-            if (!rimAdj[v].empty()) isRim[v] = 1;
-        std::vector<std::vector<int>> cutAdj(wpos.size());
-        std::vector<char> band(wpos.size(), 0);
-        for (const TriInfo& tr : tris) {
-            if (!tr.cut) continue;
-            const int vv[3] = {static_cast<int>(tr.v0), static_cast<int>(tr.v1),
-                               static_cast<int>(tr.v2)};
-            bool touchActiveRim = false;
-            for (int v : vv)
-                if (rimActive[v] && isRim[v]) touchActiveRim = true;
-            if (!touchActiveRim) continue;
-            for (int k = 0; k < 3; ++k) {
-                const int a = vv[k], b = vv[(k + 1) % 3];
-                if (a == b) continue;
-                auto add = [&](int u, int w) {
-                    std::vector<int>& adj = cutAdj[static_cast<std::size_t>(u)];
-                    if (std::find(adj.begin(), adj.end(), w) == adj.end()) adj.push_back(w);
-                };
-                add(a, b);
-                add(b, a);
-            }
-            for (int v : vv)
-                if (!isRim[v]) band[v] = 1;
-        }
-        std::vector<int> bandIds;
-        for (std::size_t v = 0; v < wpos.size(); ++v)
-            if (band[v] && !cutAdj[v].empty()) bandIds.push_back(static_cast<int>(v));
-        const double bandMove = std::max(0.5, 0.7 * medianEdge);
-        for (int iter = 0; iter < 3 && !bandIds.empty(); ++iter) {
-            for (int vid : bandIds) {
-                const std::size_t v = static_cast<std::size_t>(vid);
-                const Vec3& pcur = wpos[v];
-                Vec3 avg{0.0, 0.0, 0.0};
-                for (int nb : cutAdj[v]) avg = avg + wpos[static_cast<std::size_t>(nb)];
-                avg = avg * (1.0 / static_cast<double>(cutAdj[v].size()));
-                const Vec3 cand = pcur * 0.65 + avg * 0.35;
-                if ((cand - origPos[v]).length() > bandMove) continue;
-                if ((cand - pcur).lengthSq() <= 1e-14) continue;
-                wpos[v] = cand;
-                moved[v] = 1;
+    auto candidates = std::move(wpos);
+    wpos = origPos;
+    for (auto v : active) {
+        Vec3 proj;
+        if (!index.closestPoint(candidates[v], proj, maxProjDist) ||
+            (proj - origPos[v]).length() > maxTotalMove ||
+            (proj - origPos[v]).lengthSq() <= 1e-14) continue;
+        wpos[v] = proj;
+        bool safe = true;
+        for (auto i : incident[v]) {
+            const auto& t = tris[i];
+            const auto normal = [&](const std::vector<Vec3>& pts) {
+                return cross(pts[t.v1] - pts[t.v0], pts[t.v2] - pts[t.v0]);
+            };
+            const Vec3 n = normal(wpos);
+            if (dot(n, t.normal) <= 0.25 * std::max(n.length(), normal(origPos).length())) {
+                safe = false;
+                break;
             }
         }
+        if (safe) moved[v] = 1;
+        else wpos[v] = origPos[v];
     }
 
     std::size_t movedCount = 0;
     for (const auto& v : moved) movedCount += v ? 1 : 0;
     if (movedCount == 0) return 0;
 
-    // 6) 写回显示网格(同一位置的重复顶点同步更新，保持页内水密)。
+    // 5) 写回显示网格(同一位置的重复顶点同步更新，保持页内水密)。
     for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
         const int id = meshToWeld[i];
         if (id >= 0 && moved[static_cast<std::size_t>(id)])

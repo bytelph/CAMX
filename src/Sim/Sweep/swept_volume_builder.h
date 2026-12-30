@@ -31,6 +31,8 @@ struct SweptVolumeConfig {
     // 毛坯范围,Dexel 射线穿过开放顶面会产生奇数交点并被误判为掠射伪影而漏切;
     // 近水平五轴连续扫掠应开启(默认 false 保持历史“顶面开放”行为)。
     bool capTop = false;
+    // 仅 Tri-Dexel 机床仿真开启。复用球头刀采样模板，不缓存世界坐标。
+    bool reuseBallTemplate = false;
 };
 
 struct SweptVolumeMesh {

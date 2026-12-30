@@ -45,7 +45,21 @@
 
 namespace camx::sim {
 
+class StockSurfaceIndex;
 struct ReconstructionResult; // dexel_surface_reconstructor.h
+
+// 单个分块的未焊接三角形。仅在同一任务、同一重建配置下独占复用。
+struct BoundaryCellCache {
+    struct Cell {
+        std::size_t index, end;
+    };
+    std::vector<double> layout;
+    std::vector<std::size_t> ends;
+    std::vector<DexelInterval> intervals;
+    std::vector<Cell> cells;
+    std::vector<Vec3> positions;
+    std::size_t reused = 0;
+};
 
 struct UnifiedBoundaryStats {
     std::size_t candidateCells = 0;   // 参与检测的网格单元数
@@ -81,7 +95,9 @@ public:
     // stockBounds: 毛坯全局 AABB(可选，chunk 快照裁剪后用于识别毛坯外边界退化 cell)
     bool build(const TriDexelModel& model, const Aabb* clipBounds,
                ReconstructionResult& out, UnifiedBoundaryStats* stats = nullptr,
-               const Aabb* stockBounds = nullptr) const;
+               const Aabb* stockBounds = nullptr, bool recoverFeatures = true,
+               bool machinePreview = false, BoundaryCellCache* cache = nullptr,
+               const StockSurfaceIndex* reference = nullptr) const;
 
 private:
     GeometryTolerance tol_;

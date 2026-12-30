@@ -193,5 +193,23 @@ int main() {
         CHECK(!p.error.empty());
     }
 
+    {
+        auto p = parseNcText("G17 G90 G0 X0 Y0 Z10\nG98 G81 X1 R6 Z2\nX2 Z1\nG80\n");
+        CHECK(p.ok && p.moves.size() == 8);
+        if (p.moves.size() == 8) {
+            CHECK(p.moves[2].kind == NcMoveKind::Linear);
+            CHECK(p.moves[4].start.z == 10 && p.moves[4].end.z == 10);
+            CHECK(p.moves[6].end.z == 1 && p.moves[7].end.z == 10);
+        }
+    }
+    {
+        const auto p = parseNcText("G17 G90 G0 X1 Y0 Z2\nG3 Z1 I-1 J0\nI-1 J0\n");
+        CHECK(p.ok && p.moves.size() == 2);
+        if (p.moves.size() == 2) {
+            CHECK(p.moves[0].helical);
+            CHECK(p.moves[1].kind == NcMoveKind::Arc && !p.moves[1].helical);
+            CHECK(p.moves[1].start == p.moves[1].end);
+        }
+    }
     return camx::test::reportAndExit();
 }

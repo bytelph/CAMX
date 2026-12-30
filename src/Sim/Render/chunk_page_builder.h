@@ -17,6 +17,7 @@
 namespace camx::sim {
 
 class StockCutRimSmoother;
+class StockSurfaceIndex;
 
 struct ChunkPageBatch {
     Aabb stockBounds{};
@@ -36,7 +37,7 @@ public:
     // 可选:设置后对重建页执行显示侧毛坯/切削交线修顺(不改 Tri-Dexel 真值)。
     // chunkSize 用于计算页世界 AABB 并冻结页边界顶点，避免相邻页出现裂缝。
     void setChunkSize(double chunkSize);
-    void setStockReferenceMesh(const TriMesh& stockMesh);
+    std::shared_ptr<const StockSurfaceIndex> setStockReferenceMesh(const TriMesh& stockMesh);
 
     ChunkPageBatch build(const std::map<ChunkCoord, ChunkMesh>& visible, bool fit);
 

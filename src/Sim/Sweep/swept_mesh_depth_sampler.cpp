@@ -36,7 +36,7 @@ bool intersectRayTriangle(const Vec3& o, const Vec3& d, const Vec3& a, const Vec
 SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& modelGrid,
                                                const Aabb& sweptAabb,
                                                const TriMesh& mesh,
-                                               const Vec3& openNormal) const {
+                                               const Vec3& openNormal, bool ballEnd) const {
     const AxisProjection pr = axisProjection(axis);
     const SweepRoi roi = computeSweepRoi(axis, modelGrid, sweptAabb, 1e-3);
 
@@ -83,7 +83,9 @@ SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& 
 
     // 2D 空间分箱:按 (u,v) 像素块建立三角形候选表,每条射线只检查同块内的
     // 候选三角形,避免逐射线遍历整张扫掠网格(五轴连续扫掠网格可达数千三角面)。
-    constexpr int kBinPixels = 4;
+    // 球冠大量小三角形落在射线之间。小 ROI 直接建立逐射线候选表。
+    const bool direct = ballEnd && npix <= 8192;
+    const int kBinPixels = direct ? 1 : 4;
     constexpr std::size_t kMaxBinsPerTri = 256;
     const int binsU = std::max(1, (roi.width + kBinPixels - 1) / kBinPixels);
     const int binsH = std::max(1, (roi.height + kBinPixels - 1) / kBinPixels);
@@ -115,6 +117,12 @@ SweepDepthResult SweptMeshDepthSampler::sample(DexelAxis axis, const DexelGrid& 
             px1 = std::max(0, std::min(roi.width - 1, px1));
             py0 = std::max(0, std::min(roi.height - 1, py0));
             py1 = std::max(0, std::min(roi.height - 1, py1));
+            if (direct) {
+                // 与 testTriangle 使用完全相同的格点坐标和包含判定，保留切点。
+                if (roi.uMin + (roi.u0 + px0) * roi.du < box.u0 - bboxEps) ++px0;
+                if (roi.vMin + (roi.v0 + py0) * roi.dv < box.v0 - bboxEps) ++py0;
+                if (px0 > px1 || py0 > py1) continue;
+            }
             const int bx0 = px0 / kBinPixels;
             const int bx1 = px1 / kBinPixels;
             const int by0 = py0 / kBinPixels;

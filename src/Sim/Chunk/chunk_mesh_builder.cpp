@@ -66,7 +66,7 @@ void clipPolygonToBox(std::vector<Vec3>& poly, const Aabb& box) {
 
 } // namespace
 
-ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
+ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap, BoundaryCellCache* cache) const {
     ChunkMesh out;
     out.sourceTriDexelVersion = snap.sourceVersion;
     out.meshVersion = snap.sourceVersion; // v1:mesh 代数与源版本一致
@@ -90,7 +90,7 @@ ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
 
     const Aabb* stockBounds =
         snap.sourceModelBounds.empty() ? nullptr : &snap.sourceModelBounds;
-    const ReconstructionResult r = rec_.reconstruct(snap.model, &clipBounds, stockBounds);
+    const ReconstructionResult r = rec_.reconstruct(snap.model, &clipBounds, stockBounds, cache);
     if (r.mesh.triangles.empty()) {
         out.bounds = snap.chunkWorldBounds;
         return out;
@@ -125,16 +125,18 @@ ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
     constexpr double kQuant = 1e-6;
     auto q = [kQuant](double v) { return static_cast<std::int64_t>(std::llround(v / kQuant)); };
     std::unordered_map<VertexKey, std::uint32_t, VertexKeyHash> vertexCache;
+    vertexCache.reserve(r.mesh.positions.size());
+    out.vertices.reserve(r.mesh.positions.size());
+    out.indices.reserve(3 * r.mesh.triangles.size());
 
     auto addVertex = [&](const Vec3& p, const Vec3& n) -> std::uint32_t {
         const VertexKey key{{q(p.x), q(p.y), q(p.z)}, {q(n.x), q(n.y), q(n.z)}};
-        const auto it = vertexCache.find(key);
-        if (it != vertexCache.end()) return it->second;
         const std::uint32_t idx = static_cast<std::uint32_t>(out.vertices.size());
+        const auto [it, inserted] = vertexCache.try_emplace(key, idx);
+        if (!inserted) return it->second;
         out.vertices.push_back({static_cast<float>(p.x), static_cast<float>(p.y),
                                 static_cast<float>(p.z), static_cast<float>(n.x),
                                 static_cast<float>(n.y), static_cast<float>(n.z)});
-        vertexCache.emplace(key, idx);
         return idx;
     };
 
@@ -153,7 +155,13 @@ ChunkMesh ChunkMeshBuilder::build(const ChunkSnapshot& snap) const {
             std::min({a.z, b.z, c.z}) > cb.max.z + 1e-9)
             continue;
         poly = {a, b, c};
-        clipPolygonToBox(poly, cb);
+        // 块内三角形不需要逐面裁剪。保留同一套最大面归属和退化面过滤。
+        if (!cb.contains(a) || !cb.contains(b) || !cb.contains(c)) {
+            clipPolygonToBox(poly, cb);
+        } else if ((a - b).lengthSq() <= 1e-20 || (b - c).lengthSq() <= 1e-20 ||
+                   (c - a).lengthSq() <= 1e-20) {
+            continue;
+        }
         if (poly.size() < 3u) continue;
         // 与半开归属 [min,max) 一致：恰好落在 chunk 最大面平面上的共面三角形
         // 归相邻的更大 chunk，不在本块重复生成。

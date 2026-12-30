@@ -20,6 +20,7 @@
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Surface/surface_mesh.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,13 @@ namespace camx::sim {
 enum class SurfaceExtractionMode {
     PillarCaps,
     UnifiedBoundaryLoop,
+    // 连续曲面刀路：仅连接共享 Dexel 交点，禁止逐格推断台阶和锐棱。
+    SmoothBoundaryLoop,
+    // 机床预览：保留可信的法向交线，简化块内平坦区域。
+    MachineBoundaryLoop,
 };
+
+class StockSurfaceIndex;
 
 struct SurfaceReconstructionConfig {
     // 提取路径。默认使用统一网格边拓扑 + 边界环(FastPath 的共享顶点/边界一致性
@@ -49,12 +56,15 @@ struct SurfaceReconstructionConfig {
     // 63° 斜面连成跨台阶 quad。只按「四角总跨度」收紧会误伤 45° 对角平面
     // (其跨度天然可达 2×cell),所以判据落在边差 + 扭曲上,而不是 max−min。
     double matchSlopeTolerance = 1.5;
+    std::shared_ptr<const StockSurfaceIndex> stockReference;
 };
 
 struct ReconstructionResult {
     SurfaceMesh mesh;
     std::vector<std::string> warnings; // 复杂拓扑 / 匹配歧义 / 网格过小等诊断(§9.9)
 };
+
+struct BoundaryCellCache;
 
 class DexelSurfaceReconstructor {
 public:
@@ -67,7 +77,8 @@ public:
     ReconstructionResult reconstruct(const TriDexelModel& model) const;
     ReconstructionResult reconstruct(const TriDexelModel& model,
                                      const Aabb* clipBounds,
-                                     const Aabb* stockBounds = nullptr) const;
+                                     const Aabb* stockBounds = nullptr,
+                                     BoundaryCellCache* cache = nullptr) const;
 
     // 仅单方向重建(含筛选),便于单元测试逐轴验证补片与法线筛选(§9.5)。
     ReconstructionResult reconstructAxis(const DexelGrid& grid, DexelAxis axis) const;

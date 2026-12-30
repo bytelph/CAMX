@@ -21,6 +21,7 @@
 #include "Sim/Dexel/changed_dexel_ray.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/Dexel/tri_dexel_boolean.h"
+#include "Sim/Surface/unified_boundary_surface.h"
 #include "test_runner.h"
 
 #include <algorithm>
@@ -121,6 +122,38 @@ int main() {
     using namespace camx::sim;
 
     const GeometryTolerance tol;
+    // 局部材料变化后，复用远端单元，重建结果（含顶点顺序）必须等于完整重建。
+    {
+        ChunkManager chunks({{0, 0, 0}, 16.0, 1});
+        auto model = makeCube(0, 16, 17);
+        BoundaryCellCache cache;
+        const auto before = chunks.rebuild(chunks.createSnapshot(model, {}), &cache);
+        CHECK(!before.empty());
+        for (int step = 0; step < 3; ++step) {
+            const int x = 5 + step;
+            for (int y = 5; y <= 8; ++y)
+                model.zGrid.mutableRay(x, y) = {{0, 12.5}};
+            for (int z = 13; z <= 16; ++z) {
+                for (int y = 5; y <= 8; ++y)
+                    model.xGrid.mutableRay(y, z) = {{0, 4.5}, {x + 0.5, 16}};
+                model.yGrid.mutableRay(x, z) = {{0, 4.5}, {8.5, 16}};
+            }
+            ++model.version;
+            const auto snap = chunks.createSnapshot(model, {});
+            const auto full = chunks.rebuild(snap);
+            const auto inc = chunks.rebuild(snap, &cache);
+            CHECK(cache.reused > 0);
+            CHECK(cache.reused < cache.cells.size());
+            CHECK(inc.indices == full.indices);
+            CHECK(inc.vertices.size() == full.vertices.size());
+            for (std::size_t j = 0; j < std::min(inc.vertices.size(), full.vertices.size()); ++j) {
+                const auto& a = inc.vertices[j];
+                const auto& b = full.vertices[j];
+                CHECK(a.px == b.px && a.py == b.py && a.pz == b.pz);
+                CHECK(a.nx == b.nx && a.ny == b.ny && a.nz == b.nz);
+            }
+        }
+    }
     const ChunkManagerConfig cfg{Vec3{0.0, 0.0, 0.0}, /*chunkSize*/ 2.0, /*haloCells*/ 1};
 
     // ================= 1) ChunkCoord / 哈希 / 序 =================
@@ -151,6 +184,19 @@ int main() {
 
     // 基准:立方体 [0,4]³,n=9(采样中心 0,0.5,...,4,单元格 0.5,8 单元格)。
     const TriDexelModel cube = makeCube(0.0, 4.0, 9);
+
+    // 靠近块界的切削即使没有穿过界面，也会影响另一侧的共享单元。
+    {
+        ChunkManager mgr(ChunkManagerConfig{{0, 0, 0}, 2.0, 1, true});
+        ChangedDexelRay ray{DexelAxis::Z, 5u, 2u};
+        ray.changedBounds = Aabb{{2.5, 1, 0.9}, {2.5, 1, 1.1}};
+        mgr.markDirty(cube, {ray}, 6u);
+        const auto reqs = mgr.consumeDirtyChunks();
+        CHECK(reqs.size() == 2);
+        std::set<int> xs;
+        for (const auto& req : reqs) xs.insert(req.coord.x);
+        CHECK(xs.count(0) && xs.count(1));
+    }
 
     // ================= 3) 变化射线 → world AABB(非空区间) =================
     {

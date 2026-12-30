@@ -1,6 +1,7 @@
 #include "Sim/NC/nc_program.h"
 
 #include "Sim/NC/nc_words.h"
+#include "Nc/standard_gcode_dialect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -62,6 +63,21 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
         for (const nc::Word& w : words) {
             if (w.letter == 'G' && w.hasValue) {
                 const double g = w.value;
+                // Reuse the standard dialect's modal cycle expansion, including
+                // the initial plane established before the first G81.
+                if (g == 81) {
+                    std::size_t end = 0;
+                    if (maxLines) {
+                        for (std::size_t i = 0; i < maxLines; ++i) {
+                            end = text.find('\n', end);
+                            if (end == std::string::npos) break;
+                            ++end;
+                        }
+                    }
+                    const auto parsed = camx::nc::StandardGcodeDialect{}.parse(
+                        maxLines ? text.substr(0, end) : text, {});
+                    return ncProgramFromNc(parsed, maxLines);
+                }
                 if (isIntegral(g) && g >= 0.0 && g <= 3.0) {
                     motion = static_cast<int>(std::lround(g));
                 } else if (isIntegral(g) && std::lround(g) == 90) {
@@ -106,7 +122,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             // G53 机器坐标:不更新工件坐标,也不产生运动段。
             continue;
         }
-        if (!hasCoord) continue;
+        if (!hasCoord && !((modalMotion == 2 || modalMotion == 3) && (hasI || hasJ))) continue;
 
         const double scale = inch ? 25.4 : 1.0;
         Vec3 next = current;
@@ -198,7 +214,7 @@ NcProgram ncProgramFromNc(const camx::nc::Program& program, std::size_t maxLines
         const bool hasX = block.hasWord[0];
         const bool hasY = block.hasWord[1];
         const bool hasZ = block.hasWord[2];
-        if (!hasX && !hasY && !hasZ) continue;
+        if (!hasX && !hasY && !hasZ && block.kind != camx::nc::MoveKind::Arc) continue;
 
         Vec3 next = current;
         if (hasX) next.x = block.incremental ? current.x + block.word[0] : block.word[0];

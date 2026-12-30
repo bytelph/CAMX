@@ -17,6 +17,13 @@ StockCutSplit splitStockAndCutTris(const TriMesh& mesh, const Aabb& stockBox, do
     };
 
     out.stock.reserve(mesh.triangles.size());
+    if (mesh.sources.size() == mesh.triangles.size()) {
+        for (std::size_t i = 0; i < mesh.sources.size(); ++i) {
+            auto& faces = mesh.sources[i] == SurfaceSource::Machined ? out.cut : out.stock;
+            faces.push_back(mesh.triangles[i]);
+        }
+        return out;
+    }
     for (const auto& tri : mesh.triangles) {
         const Vec3& a = mesh.vertices[tri[0]];
         const Vec3& b = mesh.vertices[tri[1]];

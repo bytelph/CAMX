@@ -304,11 +304,230 @@ void appendSharedFaceVertices(const ChunkMesh& neighbor, const ChunkCoord& targe
     }
 }
 
+// 交线正好经过毛坯折角时，两个结点可能只相隔几微米。只折叠同一
+// 毛坯块上的边界短边，并验证一环，避免为了闭合再造一片翻转的薄片。
+bool mergeStockKnot(ChunkMesh& m, const Vec3& from, const Vec3& to) {
+    auto a = posKeyOf(from), b = posKeyOf(to);
+    std::set<PosKey> fanA, fanB;
+    std::size_t removed = m.indices.size();
+    for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+        Vec3 p[3];
+        int ia = -1, ib = -1;
+        for (int j = 0; j < 3; ++j) {
+            p[j] = toVec(m.vertices[m.indices[i + j]]);
+            if (posKeyOf(p[j]) == a) ia = j;
+            if (posKeyOf(p[j]) == b) ib = j;
+        }
+        if (ia >= 0 && ib >= 0) {
+            if (removed != m.indices.size()) return false;
+            removed = i;
+        } else if (ia >= 0) {
+            Vec3 x = p[(ia + 1) % 3], y = p[(ia + 2) % 3];
+            Vec3 n = (x - from).cross(y - from);
+            if ((x - to).cross(y - to).dot(n) < 0.1 * n.lengthSq()) return false;
+        }
+        for (const auto& v : p) {
+            if (ia >= 0) fanA.insert(posKeyOf(v));
+            if (ib >= 0) fanB.insert(posKeyOf(v));
+        }
+    }
+    if (removed == m.indices.size()) return false;
+    int common = 0;
+    for (const auto& id : fanA)
+        if (fanB.count(id)) ++common;
+    if (common != 3) return false;
+    for (auto& v : m.vertices)
+        if (posKeyOf(toVec(v)) == a) {
+            v.px = float(to.x);
+            v.py = float(to.y);
+            v.pz = float(to.z);
+        }
+    m.indices.erase(m.indices.begin() + removed, m.indices.begin() + removed + 3);
+    ++m.meshVersion;
+    return true;
+}
+
+// Only compare edges on interfaces between original STL and sampled surfaces.
+// At a narrow closed seam, subdivide the longer side with existing knots from
+// the other side. Never cap an open chain or move a cut sample.
+void matchSampledSeams(std::map<ChunkCoord, ChunkMesh>& visible,
+                       const std::set<ChunkCoord>& targets, const Vec3& origin, double size,
+                       double step) {
+    struct Edge {
+        ChunkMesh* mesh;
+        std::size_t face;
+        int side;
+        int count;
+    };
+    using Key = std::pair<PosKey, PosKey>;
+    auto key = [](PosKey a, PosKey b) { return a < b ? Key{a, b} : Key{b, a}; };
+    std::map<Key, Edge> edges;
+    std::map<PosKey, Vec3> points;
+    for (const auto& t : targets) {
+        for (const auto& d : kDirs) {
+            ChunkCoord nb{t.x + d[0], t.y + d[1], t.z + d[2]};
+            auto it = visible.find(nb);
+            if (it == visible.end() || it->second.stockTile) continue;
+            int axis = d[0] ? 0 : d[1] ? 1 : 2;
+            int index = axis == 0 ? t.x : axis == 1 ? t.y : t.z;
+            double plane = axisOf(origin, axis) + (index + (d[axis] > 0)) * size;
+            for (ChunkMesh* m : {&visible.at(t), &it->second}) {
+                for (std::size_t f = 0; f + 2 < m->indices.size(); f += 3) {
+                    Vec3 p[3];
+                    int mask = 0;
+                    for (int j = 0; j < 3; ++j) {
+                        p[j] = toVec(m->vertices[m->indices[f + j]]);
+                        if (std::fabs(axisOf(p[j], axis) - plane) <= 1e-4) mask |= 1 << j;
+                    }
+                    for (int j = 0; j < 3; ++j) {
+                        int k = (j + 1) % 3;
+                        if (!(mask & (1 << j)) || !(mask & (1 << k))) continue;
+                        auto a = posKeyOf(p[j]), b = posKeyOf(p[k]);
+                        if (a == b) continue;
+                        points[a] = p[j];
+                        points[b] = p[k];
+                        auto& edge = edges.try_emplace(key(a, b), Edge{m, f, j, 0}).first->second;
+                        ++edge.count;
+                    }
+                }
+            }
+        }
+    }
+    std::map<PosKey, std::vector<PosKey>> adj;
+    for (const auto& [k, e] : edges) {
+        if (e.count != 1) continue;
+        adj[k.first].push_back(k.second);
+        adj[k.second].push_back(k.first);
+    }
+    struct Merge {
+        ChunkMesh* mesh;
+        Vec3 from, to;
+    };
+    std::vector<Merge> pending;
+    std::set<PosKey> seen;
+    for (const auto& [start, neighbors] : adj) {
+        if (seen.count(start) || neighbors.size() != 2) continue;
+        std::vector<PosKey> ring{start};
+        PosKey next = neighbors.front();
+        while (next != start && ring.size() < 128) {
+            auto& n = adj.at(next);
+            PosKey after{};
+            if (n.size() == 2) {
+                after = n[0] == ring.back() ? n[1] : n[0];
+            } else {
+                // 多条接缝可在块角共用一个点，只跟随同向且来源相反的唯一边。
+                const Vec3 dir = (points.at(ring.back()) - points.at(next)).normalized();
+                bool stock = edges.at(key(next, ring.back())).mesh->stockTile;
+                int matches = 0;
+                for (const auto& candidate : n) {
+                    if (edges.at(key(next, candidate)).mesh->stockTile == stock) continue;
+                    if (dir.dot((points.at(candidate) - points.at(next)).normalized()) < 0.98)
+                        continue;
+                    after = candidate;
+                    ++matches;
+                }
+                if (matches != 1) break;
+            }
+            ring.push_back(next);
+            next = after;
+        }
+        if (next != start || ring.size() < 3) continue;
+        seen.insert(ring.begin(), ring.end());
+        // 分块平面上两侧可能有长短不同的折线。只拼接两条连续且
+        // 来源相反的链；每次插点单独检查距离、朝向和邻接关系。
+        int switches = 0;
+        for (std::size_t j = 0; j < ring.size(); ++j) {
+            auto a = ring[j], b = ring[(j + 1) % ring.size()], c = ring[(j + 2) % ring.size()];
+            if (edges.at(key(a, b)).mesh->stockTile != edges.at(key(b, c)).mesh->stockTile)
+                ++switches;
+        }
+        if (switches != 2) continue;
+        while (ring.size() >= 3) {
+            bool split = false;
+            const int n = static_cast<int>(ring.size());
+            for (int j = 0; j < n && !split; ++j) {
+                const auto a = ring[j];
+                for (int dir : {-1, 1}) {
+                    auto b = ring[(j + n + dir) % n], x = ring[(j + n - dir) % n];
+                    Edge e = edges.at(key(a, b));
+                    if (e.mesh->stockTile == edges.at(key(a, x)).mesh->stockTile) continue;
+                    if (n > 3 && edges.count(key(b, x))) continue;
+                    double tolerance = 0.12 * step;
+                    if (n == 3) {
+                        // 只有当对面两条边同属采样面，才将毛坯长边拆到现有采样点。
+                        // 取半个方格对角线为上限，不改变任何切削点。
+                        if (e.mesh->stockTile == edges.at(key(b, x)).mesh->stockTile) continue;
+                        tolerance = std::sqrt(0.5) * step;
+                    }
+                    if (!pointOnOpenSegment(points.at(x), points.at(a), points.at(b), tolerance))
+                        continue;
+                    auto& m = *e.mesh;
+                    auto i0 = m.indices[e.face + e.side], i1 = m.indices[e.face + (e.side + 1) % 3],
+                         i2 = m.indices[e.face + (e.side + 2) % 3];
+                    Vec3 p = toVec(m.vertices[i0]), q = toVec(m.vertices[i1]),
+                         r = toVec(m.vertices[i2]), v = points.at(x);
+                    Vec3 normal = (q - p).cross(r - p);
+                    if ((v - p).cross(r - p).dot(normal) <= 1e-6 * normal.lengthSq() ||
+                        (q - v).cross(r - v).dot(normal) <= 1e-6 * normal.lengthSq())
+                        continue;
+                    // The second child inherits q-r. Keep references valid if
+                    // the same triangle touches another interface at a corner.
+                    auto adjacent = edges.find(key(posKeyOf(q), posKeyOf(r)));
+                    if (adjacent != edges.end() && adjacent->second.count == 1 &&
+                        adjacent->second.mesh == &m && adjacent->second.face == e.face) {
+                        adjacent->second.face = m.indices.size();
+                        adjacent->second.side = 1;
+                    }
+                    auto vi = static_cast<std::uint32_t>(m.vertices.size());
+                    auto vert = m.vertices[i0];
+                    vert.px = static_cast<float>(v.x);
+                    vert.py = static_cast<float>(v.y);
+                    vert.pz = static_cast<float>(v.z);
+                    m.vertices.push_back(vert);
+                    m.indices[e.face + (e.side + 1) % 3] = vi;
+                    auto f = m.indices.size();
+                    m.indices.insert(m.indices.end(), {vi, i1, i2});
+                    ++m.meshVersion;
+                    if (n > 3) {
+                        edges[key(b, x)] = posKeyOf(p) == b ? e : Edge{&m, f, 0, 1};
+                    }
+                    ring.erase(ring.begin() + j);
+                    split = true;
+                    break;
+                }
+            }
+            if (!split) break;
+        }
+        if (ring.size() != 3) continue;
+        for (int j = 0; j < 3; ++j) {
+            auto a = ring[j], b = ring[(j + 1) % 3], c = ring[(j + 2) % 3];
+            auto* m = edges.at(key(a, b)).mesh;
+            if (!m->stockTile || edges.at(key(a, c)).mesh != m ||
+                edges.at(key(b, c)).mesh->stockTile)
+                continue;
+            Vec3 from = points.at(a);
+            int planes = 0;
+            for (int k = 0; k < 3; ++k)
+                if (std::abs(std::remainder(from[k] - origin[k], size)) < 1e-4) ++planes;
+            if (planes != 1) continue;
+            Vec3 to = (points.at(b) - from).lengthSq() < (points.at(c) - from).lengthSq()
+                          ? points.at(b)
+                          : points.at(c);
+            if ((to - from).length() <= std::min(0.02, 0.04 * step))
+                pending.push_back({m, from, to});
+        }
+    }
+    // 删除面会改变索引，推迟到全部边引用用完。
+    for (const auto& op : pending)
+        mergeStockKnot(*op.mesh, op.from, op.to);
+}
+
 } // namespace
 
 std::size_t stitchStockChunkBoundaries(std::map<ChunkCoord, ChunkMesh>& visible,
                                        const std::vector<ChunkCoord>& rebuilt,
-                                       const Vec3& chunkOrigin, double chunkSize) {
+                                       const Vec3& chunkOrigin, double chunkSize,
+                                       double sampleStep) {
     if (rebuilt.empty() || visible.empty() || !(chunkSize > 0.0)) return 0;
 
     // 收集需要处理的毛坯块：刚重建块的面相邻毛坯块。
@@ -343,6 +562,7 @@ std::size_t stitchStockChunkBoundaries(std::map<ChunkCoord, ChunkMesh>& visible,
             ++modifiedCount;
         }
     }
+    if (sampleStep > 0.0) matchSampledSeams(visible, targets, chunkOrigin, chunkSize, sampleStep);
     return modifiedCount;
 }
 

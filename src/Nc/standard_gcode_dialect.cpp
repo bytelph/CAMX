@@ -167,6 +167,8 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
     int pendingTool = 1;
     int activeTool = 1;
     double modalFeed = 0.0;
+    double currentZ = 0, initialZ = 0, cycleR = 0, cycleZ = 0;
+    bool returnInitial = true, haveR = false, haveDepth = false;
 
     std::istringstream in(text);
     std::string line;
@@ -186,6 +188,16 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
                 const double g = w.value;
                 if (isIntegral(g) && g >= 0.0 && g <= 3.0) {
                     modalMotion = static_cast<int>(std::lround(g));
+                } else if (g == 81) {
+                    if (modalMotion != 81) {
+                        initialZ = currentZ;
+                        haveR = haveDepth = false;
+                    }
+                    modalMotion = 81;
+                } else if (g == 80 && modalMotion == 81) {
+                    modalMotion = -1;
+                } else if (g == 98 || g == 99) {
+                    returnInitial = g == 98;
                 } else if (isIntegral(g) && std::lround(g) == 90) {
                     incremental = false;
                 } else if (isIntegral(g) && std::lround(g) == 91) {
@@ -237,7 +249,10 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
         const bool hasJ = axisValue(words, 'J', rawJ);
         const bool hasK = axisValue(words, 'K', rawK);
 
-        if (!hasAnyAxis) continue;
+        // In G17 a modal G2/G3 with only I/J makes a complete orbit.
+        const bool fullCircle = (modalMotion == 2 || modalMotion == 3) &&
+                                plane == Plane::XY && (hasI || hasJ);
+        if (!hasAnyAxis && !fullCircle) continue;
 
         if (modalMotion < 0 && !machineCoords) {
             ++program.skipped;
@@ -280,6 +295,52 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
         block.workOffset = workOffset;
         block.tool = activeTool;
         block.feed = modalFeed;
+        if (modalMotion == 81) {
+            // Expand G17 drilling into independent moves. Never transfer XY
+            // between holes at the previous hole's bottom.
+            double r = 0, repeats = 1;
+            if (axisValue(words, 'R', r)) {
+                cycleR = (incremental ? initialZ : 0.) + r * scale;
+                haveR = true;
+            }
+            if (hasAxisWord[2]) {
+                cycleZ = (incremental ? cycleR : 0.) + raw[2] * scale;
+                haveDepth = true;
+            }
+            axisValue(words, 'L', repeats);
+            if (plane != Plane::XY || machineCoords || !haveR || !haveDepth || cycleZ >= cycleR ||
+                hasAxisWord[3] || hasAxisWord[4] || hasAxisWord[5] || !isIntegral(repeats) ||
+                repeats < 1 || repeats > 10000) {
+                program.ok = false;
+                program.error = "Unsupported or incomplete G81 at line " + std::to_string(lineNo);
+                return program;
+            }
+            auto vertical = [&](double z, MoveKind motion) {
+                Block move = block;
+                move.kind = motion;
+                move.incremental = false;
+                move.hasWord[0] = move.hasWord[1] = false;
+                move.hasWord[2] = true;
+                move.word[2] = z;
+                program.blocks.push_back(move);
+                currentZ = z;
+            };
+            for (int i = 0; i < int(repeats); ++i) {
+                if (currentZ < cycleR) vertical(cycleR, MoveKind::Rapid);
+                if (hasAxisWord[0] || hasAxisWord[1]) {
+                    Block locate = block;
+                    locate.kind = MoveKind::Rapid;
+                    locate.hasWord[2] = false;
+                    program.blocks.push_back(locate);
+                }
+                if (currentZ != cycleR) vertical(cycleR, MoveKind::Rapid);
+                vertical(cycleZ, MoveKind::Linear);
+                vertical(returnInitial ? std::max(initialZ, cycleR) : cycleR, MoveKind::Rapid);
+            }
+            continue;
+        }
+        if (hasAxisWord[2] && !machineCoords)
+            currentZ = (incremental ? currentZ : 0.) + block.word[2];
         program.blocks.push_back(block);
     }
 

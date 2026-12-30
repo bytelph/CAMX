@@ -19,13 +19,14 @@
 
 namespace camx::sim {
 
-// 对刚重建的 chunk 的相邻毛坯块执行边界顶点缝合；返回内容发生变化的毛坯块数。
+// 返回共线插点阶段修改的毛坯块数。sampleStep > 0 时还会细分两侧的局部错位边。
 // 运行时热路径使用：重建块彼此精确裁剪后已一致，只需修补毛坯直显块长边。
 // chunkOrigin/chunkSize 为 Chunk 网格布局(与 ChunkManager 配置一致)，用于限定
 // 只使用共享 Chunk 面上的邻块顶点。
 std::size_t stitchStockChunkBoundaries(std::map<ChunkCoord, ChunkMesh>& visible,
                                        const std::vector<ChunkCoord>& rebuilt,
-                                       const Vec3& chunkOrigin, double chunkSize);
+                                       const Vec3& chunkOrigin, double chunkSize,
+                                       double sampleStep = 0.0);
 
 // 对所有相邻 Chunk 做双向 T 型接缝公共细化(用于显示简化后各块独立折叠共线边界点
 // 造成的顶点集合差异)。返回发生变化的 Chunk 数。

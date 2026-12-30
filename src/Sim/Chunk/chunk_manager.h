@@ -33,6 +33,7 @@ struct ChunkManagerConfig {
     Vec3 origin{0.0, 0.0, 0.0};
     double chunkSize = 8.0;
     int haloCells = 1;
+    bool invalidateAdjacentCells = false; // 共享采样点的相邻单元也要同步重建
 };
 
 // Chunk 尺寸调优统计(§10.3 / Phase 6):离线测量不同 chunkSize 下的网格分布。
@@ -73,9 +74,20 @@ public:
     // Z-MAP 2.5D 快照（coord.z 忽略，按 XY tile 生成带 halo 子高度场）。
     ChunkSnapshot createSnapshot(const ZMapModel& model, ChunkCoord coord) const;
 
+    // 仅在本批 model 只读期间使用。全局材料范围按批计算一次，不能跨切削复用。
+    auto snapshotBatch(const TriDexelModel& model) const {
+        return [cfg = cfg_, &model, bounds = triDexelModelAabb(model)](ChunkCoord coord) {
+            return createChunkSnapshot(model, coord, cfg.origin, cfg.chunkSize, cfg.haloCells,
+                                       &bounds);
+        };
+    }
+    auto snapshotBatch(const ZMapModel& model) const {
+        return [this, &model](ChunkCoord coord) { return createSnapshot(model, coord); };
+    }
+
     // 由快照重建(可在 Worker 线程调用,只读快照)。按快照类型分派
     // Tri-Dexel 边界重建或 Z-MAP 高度场表面构建。
-    ChunkMesh rebuild(const ChunkSnapshot& snap) const;
+    ChunkMesh rebuild(const ChunkSnapshot& snap, BoundaryCellCache* cache = nullptr) const;
 
     // 发布:版本校验 + CPU front/back 交换(§15.2)。过期丢弃并重排;失败保留旧 front。
     PublishResult publish(ChunkCoord coord, const ChunkMesh& mesh, std::uint64_t sourceVersion);
