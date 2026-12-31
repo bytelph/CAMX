@@ -158,6 +158,9 @@ private:
     void applyEnclosureVisibility();
     void applyAxes(const camx::sim::AxisValues& axes);
     void applySample(int index);
+    void applyFractionalSample(double sample);
+    QElapsedTimer m_motionClock;
+    double m_sampleCursor=0.;
     void startTrajectory(int demoSource, const QString& ncPath, const QString& blankPath,
                          double toolLength, double toolDiameter, double toolCornerRadius,
                          const camx::sim::Vec3& offset);

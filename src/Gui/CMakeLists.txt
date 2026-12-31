@@ -14,7 +14,7 @@ set(GUI_SOURCES
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）
 if(CAMX_WITH_OCCT)
-    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h ViewportFeed.h SimulationController.h MachineSimulationController.h)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h ViewportFeed.h SimulationController.h SimulationPlayback.h TriDexelPlayback.h MachineSimulationController.h)
     list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp SimulationController.cpp MachineSimulationController.cpp)
 endif()
 

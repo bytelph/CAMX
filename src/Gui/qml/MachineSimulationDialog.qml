@@ -703,6 +703,13 @@ Window {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            CheckBox {
+                text: "碰撞检查"
+                checked: dlg.ownerWindow ? dlg.ownerWindow.collisionEnabled : true
+                onToggled: if (dlg.ownerWindow) dlg.ownerWindow.collisionEnabled = checked
+                ToolTip.visible: hovered
+                ToolTip.text: "需要毛坯。夹具使用项目树中的 STL，杆柄按刀号匹配。"
+            }
             Item { Layout.fillWidth: true }
             DialogButton {
                 text: "关闭"

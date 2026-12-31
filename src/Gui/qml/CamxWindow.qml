@@ -210,9 +210,22 @@ ApplicationWindow {
         machineSim.machineVisible = true
         ensureMachineForView()
     }
+    property bool collisionEnabled: true
+    property alias pauseOnContact: simulation.pauseOnContact
+    property alias feedPlayback: simulation.feedPlayback
+    function prepareCollision(machine, d, l, d2, l2) {
+        var tools = JSON.parse(JSON.stringify(projectToolLibrary.assemblies || []))
+        for (var i = 0; i < tools.length; ++i) {
+            tools[i].diameter = !machine && tools[i].number === 2 ? d2 : d
+            tools[i].length2 = l2
+        }
+        simulation.configureCollision(localFileUrl(projectPanel.fixturePath), tools,
+                                      collisionEnabled, machine, l)
+    }
     function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, toolCornerRadius,
                             ox, oy, oz) {
         prepareMachineSimulation()
+        prepareCollision(true, toolDiameter, Math.max(toolLength, toolCornerRadius), 0, 0)
         machineSim.startNcWithBlank(localFileUrl(ncUrl), localFileUrl(blankUrl),
                                     toolLength, toolDiameter, toolCornerRadius,
                                     ox, oy, oz)
@@ -245,6 +258,7 @@ ApplicationWindow {
     function runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                               toolCornerRadius, tool2Diameter, tool2Length,
                               tool2CornerRadius) {
+        prepareCollision(false, toolDiameter, toolLength, tool2Diameter, tool2Length)
         simulation.runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                                     toolCornerRadius, tool2Diameter, tool2Length,
                                     tool2CornerRadius)
@@ -301,6 +315,7 @@ ApplicationWindow {
     }
 
     // 供 Ribbon 精度选择器/结果开关读取的只读镜像（两种模式共享同一份仿真状态）。
+    property alias ncCutTolerance: simulation.ncCutTolerance
     readonly property real simulationResolution: simulation.dexelStep
     readonly property bool simulationRunning: simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
@@ -329,7 +344,7 @@ ApplicationWindow {
     readonly property var activeSim: simulation
     readonly property bool activeRunning: simulation.running || machineSim.busy
     readonly property bool activeScrubEnabled: simulation.scrubEnabled
-    readonly property bool activeTimelinePlaying: simulation.timelinePlaying
+    readonly property bool activeTimelinePlaying: simulation.timelinePlaying || simulation.followingLive
     readonly property int activeDisplayStep: simulation.displayStep
     readonly property int activeTotalSteps: simulation.totalSteps
 
@@ -461,6 +476,7 @@ ApplicationWindow {
 
         // 项目树：半透明悬浮在视口左侧（上下边距一致）
         ProjectPanel {
+            id: projectPanel
             ownerWindow: root
             anchors.top: parent.top
             anchors.left: parent.left
@@ -482,7 +498,8 @@ ApplicationWindow {
             anchors.leftMargin: 12
             anchors.bottomMargin: 12
             width: 360
-            height: 84
+            height: 84 + (collisionResult.visible ? collisionResult.height + 18 : 0)
+                    + (precisionInfo.visible ? precisionInfo.implicitHeight + 4 : 0)
             radius: 8
             color: "#f7ffffff"
             border.color: Theme.borderLight
@@ -571,12 +588,10 @@ ApplicationWindow {
                         width: 62
                         height: 22
                         radius: 4
-                        color: playMouse.pressed ? Theme.accent
-                                                 : (root.activeRunning ? Theme.borderLight
-                                                                       : Theme.bg)
+                        color: playMouse.pressed || root.activeTimelinePlaying ? Theme.accent : Theme.bg
                         border.color: Theme.accent
                         border.width: 1
-                        opacity: root.activeRunning ? 0.5 : 1.0
+                        opacity: playMouse.enabled ? 1.0 : 0.5
 
                         Text {
                             anchors.centerIn: parent
@@ -589,7 +604,7 @@ ApplicationWindow {
                         MouseArea {
                             id: playMouse
                             anchors.fill: parent
-                            enabled: !root.activeRunning
+                            enabled: !root.activeRunning || simulation.ncAnimation
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.toggleActivePlayback()
                         }
@@ -597,8 +612,8 @@ ApplicationWindow {
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: root.activeTimelinePlaying ? "回放中"
-                              : (root.activeRunning ? "仿真中…" : "回放")
+                        text: root.activeRunning ? "仿真中…"
+                              : (root.activeTimelinePlaying ? "回放中" : "回放")
                         color: Theme.textDim
                         font.pixelSize: 10
                         font.family: Theme.fontFamily
@@ -610,7 +625,7 @@ ApplicationWindow {
                     text: {
                         var unit = root.machineMode ? " 步" : " 段"
                         var t = simulation.displayStep + " / " + simulation.totalSteps + unit
-                        if (!root.machineMode)
+                        if (!root.machineMode && simulation.ncPrecisionReport === "")
                             t += " · " + simulation.dexelStep.toFixed(1) + " mm"
                         if (simulation.running || simulation.elapsedSeconds > 0)
                             t += " · 用时 " + formatSeconds(simulation.elapsedSeconds)
@@ -622,6 +637,48 @@ ApplicationWindow {
                     font.pixelSize: 10
                     font.family: Theme.fontFamily
                     elide: Text.ElideRight
+                }
+                Column {
+                    id: collisionResult
+                    width: parent.width
+                    visible: simulation.collisionSummary.length > 0
+                    spacing: 3
+                    Text {
+                        width: parent.width
+                        text: simulation.collisionSummary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 11
+                        color: simulation.collisionItems.length > 0 ? "#b42318" : Theme.text
+                    }
+                    Row {
+                        spacing: 6
+                        visible: simulation.collisionItems.length > 0
+                        height: visible ? 28 : 0
+                        ComboBox {
+                            id: collisionList
+                            width: 263
+                            height: 28
+                            font.pixelSize: 12
+                            model: simulation.collisionItems
+                            onActivated: index => simulation.showCollision(index)
+                        }
+                        Button {
+                            width: 64
+                            height: 28
+                            text: "定位"
+                            enabled: !simulation.running
+                            onClicked: simulation.showCollision(collisionList.currentIndex)
+                        }
+                    }
+                }
+                Text {
+                    id: precisionInfo
+                    width: parent.width
+                    visible: !root.machineMode && text.length > 0
+                    text: simulation.ncPrecisionReport
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                    font.pixelSize: 11
                 }
             }
         }

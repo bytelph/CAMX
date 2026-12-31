@@ -541,6 +541,14 @@ void MachineSimulationController::setCuttingController(QObject* controller)
     m_cuttingObject = controller;
     m_cutting = qobject_cast<SimulationController*>(controller);
     if (m_cutting) {
+        connect(m_cutting,&SimulationController::machineSampleChanged,this,[this](double index) {
+            if (m_machineVisible && m_cutting && m_cutting->machineCutting())
+                applyFractionalSample(index);
+        });
+        connect(m_cutting,&SimulationController::toolStateChanged,this,[this] {
+            if (m_machineVisible && m_cutting && !m_cutting->machineCutting())
+                followSimulationPose();
+        });
         connect(m_cutting, &SimulationController::displayStepChanged, this, [this]() {
             if (!m_cutting) return;
             if (m_machineVisible) {
@@ -1128,7 +1136,12 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
     std::shared_ptr<const camx::sim::MachineDefinition> def(
         m_import, &m_import->definition);
 
-    m_thread = std::thread([this, gen, demoSource, ncPath, def, effectiveToolLength,
+    std::map<int, double> lengths;
+    if (demoSource < 0 && m_cutting) {
+        for (const auto& entry : m_cutting->collisionOptions().assemblies)
+            lengths[entry.first] = entry.second.empty() ? cuttingLen : entry.second.back().top;
+    }
+    m_thread = std::thread([this, gen, demoSource, ncPath, def, effectiveToolLength, lengths,
                             toolDiameter, toolCornerRadius, offset]() {
         camx::sim::MachineTrajectory traj;
         auto poseCorner = std::make_shared<std::vector<double>>();
@@ -1136,6 +1149,7 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         try {
             camx::sim::MachineTrajectoryOptions opts;
             opts.toolLength = effectiveToolLength;
+            opts.assemblyLengths = lengths;
             opts.workpieceOffset = offset;
             opts.checkLimits = true;
             if (demoSource >= 0) {
@@ -1272,8 +1286,16 @@ void MachineSimulationController::onTrajectoryFinished(
     std::vector<camx::sim::ToolPose> samplePoses(m_samples.size());
     if (m_import) {
         const camx::sim::MachineDefinition& def = m_import->definition;
-        const camx::sim::KinematicsOptions kopts{m_activeToolLength, m_workpieceOffset};
+        camx::sim::KinematicsOptions kopts{m_activeToolLength, m_workpieceOffset};
         for (std::size_t i = 0; i < m_samples.size(); ++i) {
+            kopts.toolLength = m_activeToolLength;
+            if (m_cutting && m_samples[i].line) {
+                const auto& parts = m_cutting->collisionOptions().assemblies;
+                const auto it = parts.find(m_samples[i].tool);
+                if (it != parts.end())
+                    kopts.toolLength = it->second.empty() ? m_toolLength - kHolderLength - kShankLength
+                                                         : it->second.back().top;
+            }
             const camx::sim::KinematicsState s =
                 camx::sim::evaluateKinematics(def, m_samples[i].axes, kopts);
             const camx::sim::Mat4 w = s.worldToWorkpiece();
@@ -1321,7 +1343,22 @@ void MachineSimulationController::onTrajectoryFinished(
             spec.diameter = m_toolDiameter;
             spec.length = cuttingLen;
             spec.cornerRadius = std::min(corner, m_toolDiameter * 0.5);
-            cutSegments.push_back({a, b, spec});
+            camx::sim::ToolPose start = a;
+            if (m_cutting && m_samples[i].line && m_samples[i-1].tool != m_samples[i].tool) {
+                // Evaluate the previous axes with the new assembly. Do not
+                // sweep the jump in gauge length as a programmed movement.
+                const auto& tools = m_cutting->collisionOptions().assemblies;
+                const auto it = tools.find(m_samples[i].tool);
+                const double gauge = it == tools.end() ? m_toolLength :
+                    it->second.empty() ? cuttingLen : it->second.back().top;
+                const auto state = camx::sim::evaluateKinematics(m_import->definition,
+                    m_samples[i-1].axes, {gauge,m_workpieceOffset});
+                const auto w = state.worldToWorkpiece();
+                start = camx::sim::makeToolPose(w.transformPoint(state.toolTip),
+                                               w.transformDirection(state.toolAxis));
+            }
+            cutSegments.push_back({start, b, spec, m_samples[i].cutting, m_samples[i].tool,
+                                   m_samples[i].line});
             cutSegmentSamples.push_back(static_cast<int>(i));
         }
     }
@@ -1441,6 +1478,23 @@ void MachineSimulationController::applySample(int index)
     m_hasLastAxes = true;
 }
 
+void MachineSimulationController::applyFractionalSample(double sample)
+{
+    if (m_samples.empty()) return;
+    const int i=std::clamp(int(sample),0,int(m_samples.size())-1);
+    if (i+1>=int(m_samples.size()) || sample<=i) {
+        applySample(i);
+        return;
+    }
+    const auto& a=m_samples[i].axes;
+    const auto& b=m_samples[i+1].axes;
+    const auto mix=[t=sample-i](double x,double y){return x+(y-x)*t;};
+    m_lastAxes={mix(a.x,b.x),mix(a.y,b.y),mix(a.z,b.z),
+                mix(a.a,b.a),mix(a.b,b.b),mix(a.c,b.c)};
+    m_hasLastAxes=true;
+    applyAxes(m_lastAxes);
+}
+
 void MachineSimulationController::applyDisplayStep(int step)
 {
     if (m_samples.empty()) return;
@@ -1529,6 +1583,8 @@ void MachineSimulationController::play()
         emit displayStepChanged();
         applySample(0);
     }
+    if (int(m_sampleCursor)!=m_displayStep) m_sampleCursor=m_displayStep;
+    m_motionClock.start();
     m_timer->start();
     setTimelinePlaying(true);
 }
@@ -1567,6 +1623,7 @@ void MachineSimulationController::seek(int step)
     pause();
     if (m_samples.empty()) return;
     const int n = std::clamp(step, 0, static_cast<int>(m_samples.size()) - 1);
+    m_sampleCursor=n;
     if (m_displayStep != n) {
         m_displayStep = n;
         emit displayStepChanged();
@@ -1648,12 +1705,13 @@ void MachineSimulationController::onPlaybackTick()
         pause();
         return;
     }
-    const int stepsPerTick = std::max(
-        1, static_cast<int>(std::lround(static_cast<double>(m_samples.size()) *
-                                        static_cast<double>(m_playbackSpeed) / 600.0)));
-    const int next = std::min(last, m_displayStep + stepsPerTick);
-    m_displayStep = next;
-    emit displayStepChanged();
-    applySample(next);
-    if (next >= last) pause();
+    const double dt=std::clamp(m_motionClock.nsecsElapsed()*1e-9,0.,.05);
+    m_motionClock.restart();
+    m_sampleCursor=std::min(double(last),m_sampleCursor+dt*m_playbackSpeed*std::max(60.,last/10.));
+    if (m_displayStep!=int(m_sampleCursor)) {
+        m_displayStep=int(m_sampleCursor);
+        emit displayStepChanged();
+    }
+    applyFractionalSample(m_sampleCursor);
+    if (m_displayStep>=last) pause();
 }

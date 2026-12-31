@@ -3,6 +3,12 @@
 # Phase 2:刀具回转母线/表面网格、位姿 SLERP 插值、扫掠体 AABB、CPU 参考深度采样
 #          (GPU 后端在后续阶段以独立 .cpp 接入,内核本身仍 Qt-free)。
 add_library(camx_sim STATIC
+    Render/collision_overlay.h
+    Render/collision_overlay.cpp
+    Collision/collision.h
+    Collision/collision.cpp
+    Precision/precision_planner.h
+    Precision/precision_planner.cpp
     Common/sim_types.h
     Common/simulation_mode.h
     Common/geometry_tolerance.h
@@ -62,6 +68,8 @@ add_library(camx_sim STATIC
     Tool/analytic_surface.h
     Tool/analytic_surface.cpp
     Sweep/dexel_projection.h
+    Sweep/planar_tool_sweep.h
+    Sweep/planar_tool_sweep.cpp
     Sweep/swept_aabb.h
     Sweep/swept_aabb.cpp
     Sweep/sweep_roi.h

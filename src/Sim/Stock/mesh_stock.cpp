@@ -48,12 +48,12 @@ struct StockAxisNodes {
     double step = 1.0;
 };
 
-StockAxisNodes axisNodes(double lo, double hi, double step) {
+StockAxisNodes axisNodes(double lo, double hi, double step, bool strictSpacing) {
     const double span = std::max(0.0, hi - lo);
     if (!(span > 1e-12)) return {1, lo, step};
     const double raw = span / step;
     const int intervals =
-        std::max(1, static_cast<int>(std::max(1.0, std::round(raw))));
+        std::max(1, static_cast<int>(std::max(1.0, strictSpacing ? std::ceil(raw) : std::round(raw))));
     return {intervals + 1, lo, span / static_cast<double>(intervals)};
 }
 
@@ -230,7 +230,7 @@ bool isAxisAlignedBox(const TriMesh& mesh, double eps) {
     return true;
 }
 
-MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step) {
+MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step, bool strictSpacing) {
     MeshStockResult result;
     if (mesh.vertices.empty() || mesh.triangles.empty()) {
         result.error = "STL 网格为空";
@@ -244,9 +244,9 @@ MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step) {
     const Aabb bounds = mesh.boundingBox();
     result.axisAlignedBox = isAxisAlignedBox(mesh);
 
-    const StockAxisNodes nx = axisNodes(bounds.min.x, bounds.max.x, step);
-    const StockAxisNodes ny = axisNodes(bounds.min.y, bounds.max.y, step);
-    const StockAxisNodes nz = axisNodes(bounds.min.z, bounds.max.z, step);
+    const StockAxisNodes nx = axisNodes(bounds.min.x, bounds.max.x, step, strictSpacing);
+    const StockAxisNodes ny = axisNodes(bounds.min.y, bounds.max.y, step, strictSpacing);
+    const StockAxisNodes nz = axisNodes(bounds.min.z, bounds.max.z, step, strictSpacing);
     if (result.axisAlignedBox) {
         fillBoxGrid(result.model.xGrid, ny, nz, bounds.min.x, bounds.max.x);
         fillBoxGrid(result.model.yGrid, nx, nz, bounds.min.y, bounds.max.y);

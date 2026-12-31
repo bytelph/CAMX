@@ -1,0 +1,86 @@
+solid collision_clamp
+ facet normal 0 0 0
+  outer loop
+   vertex 30 -10 0
+   vertex 30 10 0
+   vertex 36 10 0
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 -10 0
+   vertex 36 10 0
+   vertex 36 -10 0
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 -10 32
+   vertex 36 -10 32
+   vertex 36 10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 -10 32
+   vertex 36 10 32
+   vertex 30 10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 -10 0
+   vertex 36 -10 0
+   vertex 36 -10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 -10 0
+   vertex 36 -10 32
+   vertex 30 -10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 36 -10 0
+   vertex 36 10 0
+   vertex 36 10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 36 -10 0
+   vertex 36 10 32
+   vertex 36 -10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 36 10 0
+   vertex 30 10 0
+   vertex 30 10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 36 10 0
+   vertex 30 10 32
+   vertex 36 10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 10 0
+   vertex 30 -10 0
+   vertex 30 -10 32
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 30 10 0
+   vertex 30 -10 32
+   vertex 30 10 32
+  endloop
+ endfacet
+endsolid collision_clamp

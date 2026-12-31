@@ -39,6 +39,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
     int plane = 17;
     int modalMotion = -1; // 0=G0, 1=G1, 2=G2, 3=G3
     int activeTool = 1;
+    bool spindleStopped = false;
     int pendingTool = 1;
 
     std::istringstream in(text);
@@ -102,8 +103,10 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             } else if (w.letter == 'T' && w.hasValue) {
                 const long id = std::lround(w.value);
                 if (id >= 1) lineTool = static_cast<int>(id);
-            } else if (w.letter == 'M' && w.hasValue && std::lround(w.value) == 6) {
-                lineM06 = true;
+            } else if (w.letter == 'M' && w.hasValue) {
+                const auto m = std::lround(w.value);
+                if (m == 6) lineM06 = true;
+                if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
             }
         }
 
@@ -157,6 +160,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             move.helical = std::fabs(next.z - start.z) > 1e-12;
             move.line = lineNo;
             move.tool = activeTool;
+            move.spindleStopped = spindleStopped;
             program.moves.push_back(move);
         } else {
             const Vec3 delta = next - start;
@@ -167,6 +171,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             move.end = next;
             move.line = lineNo;
             move.tool = activeTool;
+            move.spindleStopped = spindleStopped;
             program.moves.push_back(move);
         }
     }
@@ -243,6 +248,8 @@ NcProgram ncProgramFromNc(const camx::nc::Program& program, std::size_t maxLines
             move.helical = std::fabs(next.z - start.z) > 1e-12;
             move.line = block.line;
             move.tool = block.tool;
+            move.feed = block.feed;
+            move.spindleStopped = block.spindleStopped;
             out.moves.push_back(move);
         } else {
             const Vec3 delta = next - start;
@@ -254,14 +261,16 @@ NcProgram ncProgramFromNc(const camx::nc::Program& program, std::size_t maxLines
             move.end = next;
             move.line = block.line;
             move.tool = block.tool;
+            move.feed = block.feed;
+            move.spindleStopped = block.spindleStopped;
             out.moves.push_back(move);
         }
     }
     return out;
 }
 
-std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& options) {
-    if (move.kind != NcMoveKind::Arc) return {move.start, move.end};
+static double arcSegments(const NcMove& move, const ArcFlattenOptions& options, double& sweep) {
+    if (move.kind != NcMoveKind::Arc) return 1;
 
     const double cx = move.arcCenter.x;
     const double cy = move.arcCenter.y;
@@ -269,11 +278,11 @@ std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& option
     const double dy = move.end.y - move.start.y;
     const double r0 = std::hypot(move.start.x - cx, move.start.y - cy);
     const double r1 = std::hypot(move.end.x - cx, move.end.y - cy);
-    if (r0 <= 1e-12 || r1 <= 1e-12) return {move.start, move.end};
+    if (r0 <= 1e-12 || r1 <= 1e-12) return 1;
 
     const double a0 = std::atan2(move.start.y - cy, move.start.x - cx);
     const double a1 = std::atan2(move.end.y - cy, move.end.x - cx);
-    double sweep = 0.0;
+    sweep = 0.0;
     if (std::hypot(dx, dy) <= 1e-9) {
         sweep = move.clockwise ? -2.0 * kPi : 2.0 * kPi;
     } else if (move.clockwise) {
@@ -285,19 +294,32 @@ std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& option
     }
 
     const double rMax = std::max(r0, r1);
-    int segments = 1;
-    if (options.maxAngleRad > 0.0)
-        segments = std::max(segments,
-                            static_cast<int>(std::ceil(std::fabs(sweep) / options.maxAngleRad)));
-    if (options.sagittaTolerance > 0.0 && options.sagittaTolerance < rMax) {
+    double n = 1;
+    if (options.maxAngleRad > 0)
+        n = std::max(n, std::ceil(std::fabs(sweep) / options.maxAngleRad));
+    if (options.sagittaTolerance > 0 && options.sagittaTolerance < rMax) {
         const double halfAngle = std::acos(
             std::clamp(1.0 - options.sagittaTolerance / rMax, -1.0, 1.0));
         if (halfAngle > 1e-12)
-            segments = std::max(
-                segments,
-                static_cast<int>(std::ceil(std::fabs(sweep) / (2.0 * halfAngle))));
+            n = std::max(n, std::ceil(std::fabs(sweep) / (2.0 * halfAngle)));
     }
-    segments = std::clamp(segments, 1, std::max(1, options.maxSegments));
+    return n;
+}
+
+double requiredArcSegments(const NcMove& move, const ArcFlattenOptions& options) {
+    double sweep = 0;
+    return arcSegments(move, options, sweep);
+}
+
+std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& options) {
+    double sweep = 0;
+    const int segments = static_cast<int>(std::min(arcSegments(move, options, sweep),
+                                                   double(std::max(1, options.maxSegments))));
+    if (segments == 1) return {move.start, move.end};
+    const double cx = move.arcCenter.x, cy = move.arcCenter.y;
+    const double r0 = std::hypot(move.start.x - cx, move.start.y - cy);
+    const double r1 = std::hypot(move.end.x - cx, move.end.y - cy);
+    const double a0 = std::atan2(move.start.y - cy, move.start.x - cx);
 
     std::vector<Vec3> points;
     points.reserve(static_cast<std::size_t>(segments) + 1);

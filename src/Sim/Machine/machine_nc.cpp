@@ -36,6 +36,7 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
     int workOffset = 0;
     int pendingTool = 1;
     int activeTool = 1;
+    bool spindleStopped = false;
     double modalFeed = 0.0;
 
     std::istringstream in(text);
@@ -86,8 +87,10 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
             } else if (w.letter == 'T' && w.hasValue) {
                 const long id = std::lround(w.value);
                 if (id >= 1) lineTool = static_cast<int>(id);
-            } else if (w.letter == 'M' && w.hasValue && std::lround(w.value) == 6) {
-                lineM06 = true;
+            } else if (w.letter == 'M' && w.hasValue) {
+                const auto m = std::lround(w.value);
+                if (m == 6) lineM06 = true;
+                if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
             } else if (w.letter == 'F' && w.hasValue) {
                 modalFeed = w.value;
             }
@@ -155,6 +158,7 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
         block.machineCoords = machineCoords;
         block.workOffset = workOffset;
         block.tool = activeTool;
+        block.spindleStopped = spindleStopped;
         block.feed = modalFeed;
         program.blocks.push_back(block);
     }
@@ -218,6 +222,7 @@ MachineNcProgram machineNcFromNc(const camx::nc::Program& program) {
         block.machineCoords = src.machineCoords;
         block.workOffset = src.workOffset;
         block.tool = src.tool;
+        block.spindleStopped = src.spindleStopped;
         block.feed = src.feed;
         out.blocks.push_back(block);
     }

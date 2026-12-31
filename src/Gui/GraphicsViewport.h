@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Sim/Common/mat4.h"
+#include "Sim/Collision/collision.h"
 #include "Sim/Common/sim_types.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Render/chunk_page.h"
@@ -191,7 +192,10 @@ public:
     // 线程安全;尚未渲染过时 valid=false。
     camx::sim::ViewCameraSnapshot cameraSnapshot() const;
     // 刀具:模板网格只在开始时设置一次,之后每段更新位姿(刀尖 + 刀轴)。
-    void simulationSetToolMesh(const camx::sim::TriMesh& mesh);
+    void simulationSetFixture(std::shared_ptr<const camx::sim::TriMesh> mesh);
+    void simulationCollision(const camx::sim::CollisionEvent& event, double radius);
+    void simulationSetToolMesh(const camx::sim::TriMesh& mesh, int number = 0,
+                               const std::vector<camx::sim::ToolSection>& parts = {});
     void simulationShowTool(const camx::sim::ToolPose& pose);
     // 显示/隐藏仿真刀具（只影响显示，不改变仿真状态）。
     void simulationSetToolVisible(bool on);
@@ -308,6 +312,12 @@ private:
         std::shared_ptr<camx::sim::TriMesh> pendingSimSweptVolume; // 扫掠体网格(一次)
         bool pendingSimSweptClear = false;                        // 待清除扫掠体
         bool pendingSimFit = false;                              // 首个仿真帧是否 FitAll
+        std::shared_ptr<const camx::sim::TriMesh> fixture;
+        std::vector<std::shared_ptr<const camx::sim::CollisionEvent>> contacts;
+        bool resetContacts = false;
+        int simToolNumber = 0;
+        std::vector<camx::sim::ToolSection> simSections;
+        double collisionRadius = 0;
         bool pendingSimClear = false;                            // 待清除仿真显示对象
         std::shared_ptr<camx::sim::Mat4> pendingSimStockPose;    // 分页毛坯世界矩阵
         int pendingSimStockVisible = -1;                         // 分页毛坯显示(0/1/-1)

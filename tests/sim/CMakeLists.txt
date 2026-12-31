@@ -305,6 +305,10 @@ add_executable(test_sim_machine_trajectory test_machine_trajectory.cpp)
 target_link_libraries(test_sim_machine_trajectory PRIVATE camx_sim)
 target_compile_definitions(test_sim_machine_trajectory PRIVATE CAMX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
+add_executable(test_sim_collision test_collision.cpp)
+target_link_libraries(test_sim_collision PRIVATE camx_sim)
+add_test(NAME sim.collision COMMAND test_sim_collision)
+
 add_executable(test_sim_machine_cutting test_machine_cutting.cpp)
 target_link_libraries(test_sim_machine_cutting PRIVATE camx_sim)
 
@@ -409,6 +413,7 @@ if(MSVC)
         test_sim_machine_nc
         test_sim_machine_three_axis
         test_sim_machine_trajectory
+        test_sim_collision
         test_sim_machine_cutting
         test_sim_mesh_stock
         test_sim_nc_milling_demo

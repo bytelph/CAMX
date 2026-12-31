@@ -1,4 +1,5 @@
 #pragma once
+#include "Sim/Collision/collision.h"
 
 // NC 文件材料去除仿真 job（Qt-free / OCCT-free）。
 //
@@ -15,10 +16,13 @@
 //   - 取消在每块 / 每个圆弧小段检查；取消后不做最终重建，保留最后预览。
 
 #include "Sim/Common/sim_types.h"
+#include "Sim/Precision/precision_planner.h"
 #include "Sim/Common/simulation_mode.h"
 #include "Sim/Dexel/dexel_grid.h"
 #include "Sim/ZMap/zmap_model.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/NC/nc_program.h"
+#include "Sim/Dexel/changed_dexel_ray.h"
 #include "Sim/Render/chunk_page_builder.h"
 
 #include <cstddef>
@@ -36,6 +40,9 @@ struct NcToolSpec {
 };
 
 struct NcMillingJob {
+    CollisionOptions collision;
+    double cutTolerance = 0; // mm，0 保留手动配置，仅三轴 Tri-Dexel 使用
+    double gridBudgetMiB = 2048;
     std::string ncPath;
     std::string blankStlPath;
 
@@ -77,6 +84,8 @@ struct NcMillingProgress {
 };
 
 struct NcMillingSummary {
+    CollisionReport collisions;
+    PrecisionPlan precision;
     bool ok = false;
     bool cancelled = false;
     std::string message;
@@ -86,6 +95,8 @@ struct NcMillingSummary {
     std::size_t appliedMoves = 0;   // Applied + NoInteraction 的 process 调用数
     std::size_t rejectedMoves = 0;  // Rejected / Error
     std::size_t skippedRapids = 0;  // 毛坯上方快速移动
+    std::size_t analyticArcs = 0;
+    std::size_t analyticRoundedLines = 0;
     std::size_t arcChords = 0;      // 圆弧切分后的共线小段数
     std::size_t initialChunks = 0;  // 初始标记的毛坯表面 Chunk 数
     std::size_t finalChunks = 0;    // 最终重建的可见 Chunk 数
@@ -131,10 +142,19 @@ struct NcMillingCallbacks {
     // 分页预览：设置后不再构建整模型 TriMesh；返回 false 取消。
     std::function<bool(const NcMillingProgress&, const ChunkPageBatch&)> onPreviewPages;
     std::function<void(const TriMesh&)> onToolMesh;
+    std::function<void(int)> onToolNumber;
     std::function<void(const ToolPose&)> onToolPose;
     // 原始毛坯 STL 网格（读取后立即回调一次）：供显示层区分毛坯面/切削面颜色。
     std::function<void(const TriMesh&)> onStockMesh;
     std::function<bool()> cancelled;
+    std::function<void(const CollisionReport&, double)> onContacts;
+    // After model selection (including collision-driven promotion), before the first preview.
+    std::function<void(const std::vector<NcMove>&, double, bool, SimulationModelKind)> onPath;
+    std::function<void(const TriDexelModel&, const Aabb&)> onTriStock;
+    // [first,end] in NC step coordinates. A sweep may cover several moves or part of an arc.
+    std::function<void(const TriDexelModel&,const std::vector<ChangedDexelRay>&,const Aabb&,
+                       double first,double end,const NcMove*,size_t,const NcToolSpec&)> onTriChange;
+    std::function<void(const PrecisionPlan&)> onPrecision;
 };
 
 NcMillingSummary runNcMillingJob(const NcMillingJob& job,

@@ -55,6 +55,7 @@ public:
                                           std::uint64_t segmentId,
                                           ChunkManager* chunks = nullptr);
 
+    void setLinearStep(double step) { options_.interpolation.maxLinearStep = step; }
     const MotionSegmentOptions& options() const { return options_; }
 
     // 可选：预先并行构建的每段连续扫掠网格（按 segmentId 索引）。

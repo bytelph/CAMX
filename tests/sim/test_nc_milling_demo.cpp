@@ -1,10 +1,12 @@
 // 全量 NC 仿真 job 集成测试：小型 STL 毛坯 + 小型 NC（快速/下刀/直线/抬刀），
 // 验证解析→装料→切削→最终网格与探针几何，以及取消路径。
 
+#include "Gui/TriDexelPlayback.h"
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Stock/stock_cut_split.h"
 #include "Sim/Render/flat_stock_trim.h"
 #include "Sim/Stock/stl_reader.h"
+#include "Sim/Sweep/planar_tool_sweep.h"
 #include "Sim/Demo/nc_milling_demo.h"
 #include "Sim/Export/chunk_simplify.h"
 #include "Sim/Export/mesh_simplify.h"
@@ -109,6 +111,278 @@ int main() {
                "G1 Z18 F100\n"
                "G1 X80 Y30\n"
                "G0 Z25\n";
+    }
+
+    {
+        using namespace camx::playback;
+        NcMove move;
+        move.start={20,30,18};
+        move.end={80,30,18};
+        move.feed=120.;
+        move.kind=NcMoveKind::Linear;
+        CHECK_NEAR(duration(move,true),30.,1e-10);
+        CHECK_NEAR(position(move,.25).x,35.,1e-10);
+        Preview preview({{0,0,0},{100,60,20}},1.);
+        CHECK(preview.flat(0,move,.25,5.));
+        CHECK_NEAR(preview.grid.heightAt(40,30),18.,1e-10);
+        CHECK_NEAR(preview.grid.heightAt(41,30),20.,1e-10);
+        CHECK_NEAR(preview.grid.heightAt(40,34),20.,1e-10);
+        CHECK(!preview.tiles.consumeDirtyChunks().empty());
+        for (int i=26;i<=100;++i) preview.flat(0,move,i*.01,5.);
+        CHECK_NEAR(preview.grid.heightAt(85,30),18.,1e-10);
+        CHECK_NEAR(preview.grid.heightAt(20,36),20.,1e-10);
+        move.kind=NcMoveKind::Arc;
+        move.arcCenter={50,30,18};
+        move.end.z=16;
+        CHECK_NEAR(position(move,.5).y,0.,1e-10);
+        CHECK_NEAR(position(move,.5).z,17.,1e-10);
+        move.clockwise=true;
+        CHECK_NEAR(position(move,.5).y,60.,1e-10);
+        move.end=move.start;
+        CHECK_NEAR(position(move,.5).x,80.,1e-10);
+    }
+    {
+        NcMillingJob job;
+        job.ncPath=ncPath.string();
+        job.blankStlPath=stlPath.string();
+        job.toolDiameter=10;
+        job.toolLength=25;
+        job.retainStock=true;
+        job.collision.enabled=true;
+        job.finalOnlyBatch=true;
+        int paths=0;
+        NcMillingCallbacks callbacks;
+        callbacks.onPath=[&](const auto& moves,double,bool box,SimulationModelKind kind) {
+            CHECK(kind==SimulationModelKind::ZMap);
+            ++paths;
+            CHECK(box && moves.size()==4);
+            CHECK_NEAR(moves.at(2).feed,100.,1e-10);
+        };
+        callbacks.onPreviewPages=[](const auto&,const auto&){return true;};
+        auto reference=runNcMillingJob(job,callbacks);
+        CHECK(reference.ok && paths==0);
+        job.finalOnlyBatch=false;
+        auto animated=runNcMillingJob(job,callbacks);
+        CHECK(animated.ok && paths==1);
+        CHECK(reference.processCalls==animated.processCalls);
+        CHECK(!reference.stock.height.empty() && reference.stock.height==animated.stock.height);
+        CHECK(reference.collisions.events.size()==animated.collisions.events.size());
+
+        // A rectangular stock must not silently select the 2.5D display when
+        // the solver is Tri-Dexel. Check partial removal and all final intervals.
+        using namespace camx::playback;
+        std::shared_ptr<TriHistory> history;
+        callbacks.onPath=[&](const auto&,double,bool box,SimulationModelKind actual) {
+            CHECK(box && actual==SimulationModelKind::TriDexel);
+            ++paths;
+        };
+        callbacks.onTriStock=[&](const auto& model,const auto& bounds) {
+            history=std::make_shared<TriHistory>(model,bounds,job.chunkSize);
+        };
+        callbacks.onTriChange=[&](const auto&... data) { history->record(data...); };
+        job.dataModel=SimulationModelKind::TriDexel;
+        job.finalOnlyBatch=true;
+        auto finalTri=runNcMillingJob(job,callbacks);
+        CHECK(finalTri.ok && !history && paths==1);
+        job.finalOnlyBatch=false;
+        auto active=runNcMillingJob(job,callbacks);
+        CHECK(active.ok && history && paths==2);
+        CHECK(active.processCalls==finalTri.processCalls);
+        if (history && active.ok && finalTri.ok) {
+            auto stock=readStlFile(stlPath);
+            TriSurface preview(history,stock.mesh);
+            auto frame=preview.render(2.5);
+            CHECK(frame.replaceAll && !frame.pages.empty());
+            CHECK_NEAR(triTopZ(preview.model().zGrid,40.,30.),18.,.01);
+            CHECK_NEAR(triTopZ(preview.model().zGrid,72.,30.),20.,.01);
+            CHECK_NEAR(triTopZ(history->initial.zGrid,40.,30.),20.,.01);
+            auto later=preview.render(2.9);
+            CHECK(!later.replaceAll && !later.pages.empty());
+            CHECK_NEAR(triTopZ(preview.model().zGrid,72.,30.),18.,.01);
+            // Repeating a cursor must not requeue previously uploaded tiles.
+            auto unchanged=preview.render(2.9);
+            CHECK(!unchanged.replaceAll && unchanged.pages.empty() && unchanged.removals.empty());
+            preview.render(4);
+            for (auto axis:kAllAxes) {
+                const auto& expected=finalTri.triDexelStock.grid(axis);
+                const auto& live=active.triDexelStock.grid(axis);
+                const auto& replay=preview.model().grid(axis);
+                bool equal=expected.sameSampling(live,0) && expected.sameSampling(replay,0);
+                for(int v=0;equal && v<expected.vCount;++v) for(int u=0;u<expected.uCount;++u) {
+                    equal=intervalsEqual(expected.ray(u,v),live.ray(u,v),0.) &&
+                          intervalsEqual(expected.ray(u,v),replay.ray(u,v),0.);
+                    if(!equal) break;
+                }
+                CHECK(equal);
+            }
+        }
+
+        // A short flute in a lateral cut leaves a roof. A height field cannot
+        // represent the two disjoint Z intervals, including during slow playback.
+        history.reset();
+        job.dataModel=SimulationModelKind::ZMap;
+        job.toolLength=1.;
+        auto promoted=runNcMillingJob(job,callbacks);
+        CHECK(promoted.ok && history && paths==3 && !promoted.exportTwoPointFiveAxis);
+        if (history && promoted.ok) {
+            auto stock=readStlFile(stlPath);
+            TriSurface preview(history,stock.mesh);
+            preview.advance(2.5);
+            const auto& g=preview.model().zGrid;
+            const int u=int(std::round((40.-g.uMin)/g.du));
+            const int v=int(std::round((30.-g.vMin)/g.dv));
+            const auto& ray=g.ray(u,v);
+            CHECK(ray.size()==2);
+            if (ray.size()==2) {
+                CHECK_NEAR(ray[0].end,18.,1e-9);
+                CHECK_NEAR(ray[1].begin,19.,1e-9);
+                CHECK_NEAR(ray[1].end,20.,1e-9);
+            }
+            preview.advance(4);
+            CHECK(intervalsEqual(g.ray(u,v),promoted.triDexelStock.zGrid.ray(u,v),0.));
+        }
+    }
+
+    // 解析面上的射线交点与刀具显示网格、姿态采样间距无关。
+    {
+        NcMove line;
+        line.kind = NcMoveKind::Linear;
+        line.start = {-10, 0, 2};
+        line.end = {10, 0, 2};
+        auto sample = [](const PlanarToolSweep& sweep, DexelAxis axis, double u, double v) {
+            DexelIntervals hit;
+            sweep.intersect(axis, u, v, hit);
+            return hit;
+        };
+        const PlanarToolSweep ball(line, 5, 5, 20);
+        for (double x : {-10., -3.14159, .123, 8.75, 10.}) {
+            const auto z = sample(ball, DexelAxis::Z, x, 3);
+            CHECK(z.size() == 1);
+            if (!z.empty()) CHECK_NEAR(z.front().begin, 3, 1e-10);
+        }
+        const auto side = sample(ball, DexelAxis::Y, 0, 3);
+        CHECK(side.size() == 1);
+        if (!side.empty()) CHECK_NEAR(side.front().end, 3, 1e-10);
+        const auto corner = sample(PlanarToolSweep(line, 5, 2, 20), DexelAxis::Z, 0, 4);
+        CHECK(corner.size() == 1);
+        if (!corner.empty()) CHECK_NEAR(corner.front().begin, 4 - std::sqrt(3.), 1e-10);
+        line.end.z = 3;
+        CHECK(!PlanarToolSweep::supports(line, 2, 20));
+        line.end = {-10, 0, 10};
+        const auto vertical = sample(PlanarToolSweep(line, 5, 5, 20), DexelAxis::Z, -10, 3);
+        CHECK(vertical.size() == 1);
+        if (!vertical.empty()) {
+            CHECK_NEAR(vertical.front().begin, 3., 1e-10);
+            CHECK_NEAR(vertical.front().end, 30., 1e-10);
+        }
+        NcMove arc;
+        arc.kind = NcMoveKind::Arc;
+        arc.start = arc.end = {6, 0, 2};
+        const PlanarToolSweep ring(arc, 5, 0, 20);
+        for (auto axis : {DexelAxis::X, DexelAxis::Y}) {
+            const auto spans = sample(ring, axis, 0, 5);
+            CHECK(spans.size() == 2);
+            if (spans.size() == 2) {
+                CHECK_NEAR(spans[0].begin, -11, 1e-10);
+                CHECK_NEAR(spans[0].end, -1, 1e-10);
+                CHECK_NEAR(spans[1].begin, 1, 1e-10);
+                CHECK_NEAR(spans[1].end, 11, 1e-10);
+            }
+        }
+        CHECK(sample(ring, DexelAxis::Z, 0, 0).empty());
+        arc.end = {0, 6, 2};
+        const PlanarToolSweep quarter(arc, 1, 0, 10);
+        CHECK(sample(quarter, DexelAxis::Z, -6, 0).empty());
+        CHECK(!sample(quarter, DexelAxis::Z, 6, -.5).empty());
+        const auto cut = sample(quarter, DexelAxis::X, 3, 4);
+        CHECK(cut.size() == 1);
+        if (!cut.empty()) {
+            CHECK_NEAR(cut.front().begin, 4, 1e-10);
+            CHECK_NEAR(cut.front().end, std::sqrt(40.), 1e-10);
+        }
+        arc.clockwise = true;
+        const PlanarToolSweep major(arc, 1, 0, 10);
+        CHECK(!sample(major, DexelAxis::Z, -6, 0).empty());
+        CHECK(sample(major, DexelAxis::Z, 4, 4).empty());
+        arc.end.z = 1;
+        CHECK(!PlanarToolSweep::supports(arc, 0, 10));
+    }
+
+    // 贯穿圆槽的水平射线应留下两侧和中心三段，圆柱刃部各高度一致。
+    {
+        const auto path = dir / "camx_analytic_annulus.nc";
+        std::ofstream(path) << "G21 G90 G17\nG0 X56 Y30 Z25\nG1 Z2 F100\n"
+                               "G3 X56 Y30 I-6 J0\nM30\n";
+        auto job = smallJob(path, stlPath);
+        job.dataModel = SimulationModelKind::TriDexel;
+        job.cutTolerance = .1;
+        job.toolDiameter = 4;
+        const auto result = runNcMillingJob(job);
+        CHECK(result.ok && !result.rejectedMoves);
+        CHECK(result.analyticArcs == 1 && result.arcChords == 0);
+        const auto& g = result.triDexelStock.xGrid;
+        if (result.ok && g.uCount > 0 && g.vCount > 0) {
+            const int u = g.uCount / 2;
+            const auto dy = g.uMin + u * g.du - 30.;
+            for (int v = g.vCount / 4; v < g.vCount; ++v) {
+                const auto& ray = g.ray(u, v);
+                CHECK(ray.size() == 3);
+                if (ray.size() != 3) continue;
+                CHECK_NEAR(ray[0].end, 50 - std::sqrt(64 - dy*dy), 1e-9);
+                CHECK_NEAR(ray[1].begin, 50 - std::sqrt(16 - dy*dy), 1e-9);
+                CHECK_NEAR(ray[1].end, 50 + std::sqrt(16 - dy*dy), 1e-9);
+                CHECK_NEAR(ray[2].begin, 50 + std::sqrt(64 - dy*dy), 1e-9);
+            }
+        }
+        std::filesystem::remove(path);
+    }
+
+    // 自动公差仅三轴 Tri-Dexel 生效。检查规划结果与实际装料间距。
+    {
+        auto job = smallJob(ncPath, stlPath);
+        job.dataModel = SimulationModelKind::TriDexel;
+        job.cutTolerance = .05;
+        job.finalOnlyBatch = true;
+        bool reported = false;
+        NcMillingCallbacks callbacks;
+        callbacks.onPrecision = [&](const PrecisionPlan& plan) {
+            reported = true;
+            CHECK(plan.gridMiB > 0);
+            CHECK_NEAR(plan.arcSagitta, .01, 1e-12);
+        };
+        const auto run = runNcMillingJob(job, callbacks);
+        CHECK(run.ok && reported);
+        CHECK(run.effectiveDexelStep < job.dexelStep);
+        CHECK_NEAR(run.triDexelStock.zGrid.du, run.precision.spacing.x, 1e-12);
+        CHECK(run.triDexelStock.zGrid.du <= run.effectiveDexelStep);
+        job.gridBudgetMiB = .001;
+        CHECK(!runNcMillingJob(job).ok);
+        job.dataModel = SimulationModelKind::ZMap;
+        CHECK(runNcMillingJob(job).precision.target == 0);
+    }
+    {
+        NcMillingJob job;
+        job.cutTolerance = .025;
+        job.toolDiameter = 10;
+        NcMove arc;
+        arc.kind = NcMoveKind::Arc;
+        arc.start = arc.end = {6, 0, 1};
+        arc.line = 42;
+        NcProgram program;
+        program.moves.push_back(arc);
+        const Aabb stock{{-15,-15,0}, {15,15,10}};
+        const auto plan = planTriDexel(job, program, 1, stock);
+        CHECK(plan.error.empty());
+        CHECK(plan.limitingLine == 42);
+        CHECK_NEAR(plan.gridStep, std::sqrt(.0398), 1e-10);
+        CHECK_NEAR(planSegment(plan, arc, 10, 5).poseStep, .39992, 1e-6);
+        CHECK_NEAR(planSegment(plan, arc, 10, 0).arcSagitta, .002, 1e-12);
+        job.cutTolerance = .01;
+        CHECK(planTriDexel(job, program, 1, stock).gridStep < plan.gridStep);
+        job.cutTolerance = 1e-6;
+        CHECK(!planTriDexel(job, program, 1, stock, true).error.empty());
+        job.gridBudgetMiB = 1e9;
+        CHECK(planTriDexel(job, program, 1, stock).error.empty());
     }
 
     // ---- 1. 正常运行：4 个运动块、1 个毛坯上方快速跳过、3 次切削调用 ----
@@ -669,6 +943,18 @@ int main() {
                 auto r = runNcMillingJob(job, {});
                 CHECK(r.ok && !r.rejectedMoves);
                 CHECK(!arc || r.arcChords > 1);
+                if (arc && step == 1.) {
+                    auto automatic = job;
+                    automatic.cutTolerance = .025;
+                    const auto result = runNcMillingJob(automatic);
+                    CHECK(result.ok && !result.rejectedMoves);
+                    // R4 半圆直接扫掠，保留原面裁剪需要的折线不参与材料去除。
+                    CHECK(result.arcChords == 0);
+                    CHECK(result.analyticArcs == 1);
+                    CHECK(result.analyticRoundedLines == 2);
+                    CHECK_NEAR(result.precision.toolChord, .002, 1e-12);
+                    CHECK(result.effectiveDexelStep < .25);
+                }
                 const auto& m = r.finalMesh;
                 CHECK(m.sources == r.exportMesh.sources);
                 CHECK(std::count(m.sources.begin(), m.sources.end(), SurfaceSource::Original) >= 128);

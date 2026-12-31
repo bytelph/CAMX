@@ -1,8 +1,14 @@
 #include "Gui/SimulationController.h"
+#include "Gui/SimulationPlayback.h"
+#include "Gui/TriDexelPlayback.h"
+#include <QThreadPool>
+#include <QFutureWatcher>
+#include <QPromise>
 
 #include "Gui/GraphicsViewport.h"
 
 #include "Sim/Chunk/async_chunk_builder.h"
+#include "Sim/Stock/stl_reader.h"
 #include "Sim/Chunk/chunk_manager.h"
 #include "Sim/Chunk/chunk_mapping.h"
 #include "Sim/Chunk/chunk_snapshot.h"
@@ -480,8 +486,11 @@ void SimulationController::setSecondaryViewport(GraphicsViewport* viewport)
         m_secondaryViewport->simulationSetToolVisible(m_showTool);
         m_secondaryViewport->simulationSetStockVisible(m_simStockVisible);
         if (m_hasToolPose) {
-            if (m_currentToolMesh)
-                m_secondaryViewport->simulationSetToolMesh(*m_currentToolMesh);
+            if (m_currentToolMesh) {
+                auto it=m_appearance.find(m_currentToolMesh.get());
+                if (it==m_appearance.end()) m_secondaryViewport->simulationSetToolMesh(*m_currentToolMesh);
+                else m_secondaryViewport->simulationSetToolMesh(*m_currentToolMesh,it->second.number,it->second.sections);
+            }
             m_secondaryViewport->simulationShowTool(m_currentToolPose);
         }
     }
@@ -507,7 +516,7 @@ void SimulationController::setCurrentToolState(
     std::shared_ptr<const camx::sim::TriMesh> mesh)
 {
     m_currentToolPose = pose;
-    if (mesh) {
+    if (mesh && mesh != m_currentToolMesh) {
         m_currentToolMesh = std::move(mesh);
         const camx::sim::Aabb b = m_currentToolMesh->boundingBox();
         m_currentToolLength = b.empty() ? 0.0 : std::max(0.0, b.max.z);
@@ -516,8 +525,211 @@ void SimulationController::setCurrentToolState(
     emit toolStateChanged();
 }
 
+void SimulationController::configureCollision(const QUrl& fixture, const QVariantList& assemblies,
+                                              bool enabled, bool machine, double cuttingLength)
+{
+    using namespace camx::sim;
+    if (m_running) return;
+    m_fixturePath = fixture.toLocalFile();
+    m_collisionOptions = {};
+    m_collisionOptions.enabled = enabled;
+    if (machine && !enabled) return;
+    for (const auto& value : assemblies) {
+        const auto a = value.toMap();
+        const int id = a.value("number").toInt();
+        if (id <= 0) continue;
+        const auto tool = a.value("toolParams").toMap();
+        const auto holder = a.value("holderParams").toMap().value("sections").toList();
+        if (tool.isEmpty() && holder.isEmpty()) continue;
+        const double length = !machine && id == 2 ? a.value("length2").toDouble() : cuttingLength;
+        const double diameter = a.value("diameter").toDouble();
+        auto& parts = m_collisionOptions.assemblies[id];
+        double z = length;
+        auto append = [&](ToolPart part, double top, double r0, double r1) {
+            if (top > z) parts.push_back({part,z,top,r0,r1});
+            z = std::max(z, top);
+        };
+        // LC and LT are measured from the tip. Keep the library's exposed
+        // shank length when the NC dialog overrides the cutting length.
+        const double lc = tool.value("LC", length).toDouble();
+        const double lt = tool.value("LT", lc + 50).toDouble();
+        const double db = tool.value("DB").toDouble();
+        const double d1 = tool.value("D1").toDouble(), d2 = tool.value("D2").toDouble();
+        if (tool.value("mode").toInt() == 1 && d1 > 0 && d2 > 0) {
+            append(ToolPart::Shank, length + tool.value("L1").toDouble() - lc,
+                   diameter*.5, d1*.5);
+            append(ToolPart::Shank, length + tool.value("L2").toDouble() - lc, d1*.5, d2*.5);
+            append(ToolPart::Shank, length + lt - lc, d2*.5, d2*.5);
+        } else {
+            const double r = (db > 0 ? db : diameter)*.5;
+            append(ToolPart::Shank, length + lt - lc, r, r);
+        }
+        for (const auto& item : holder) {
+            auto h = item.toMap();
+            const double r = h.value("D").toDouble()*.5;
+            append(ToolPart::Holder, z+h.value("L").toDouble(), r-h.value("B").toDouble()*.5, r);
+        }
+    }
+}
+
+camx::sim::CollisionOptions SimulationController::collisionInput(std::uint64_t generation)
+{
+    using namespace camx::sim;
+    auto options = m_collisionOptions;
+    if (!options.enabled || m_fixturePath.isEmpty()) return options;
+    auto stl = readStlFile(std::filesystem::path(m_fixturePath.toStdWString()));
+    if (!stl.ok || stl.mesh.triangles.empty())
+        throw std::runtime_error("夹具 STL 读取失败 " + stl.error);
+    auto fixture = std::make_shared<const TriMesh>(std::move(stl.mesh));
+    options.fixtures.push_back(fixture);
+    QMetaObject::invokeMethod(this, [this, generation, fixture] {
+        if (generation != m_generation.load()) return;
+        for (auto view : {m_viewport, m_secondaryViewport})
+            if (view) view->simulationSetFixture(fixture);
+    }, Qt::QueuedConnection);
+    return options;
+}
+
+void SimulationController::registerTool(std::uint64_t generation,int id,double diameter,
+                                        double length,double corner,
+                                        const camx::sim::CollisionOptions& options,
+                                        std::shared_ptr<const camx::sim::TriMesh> mesh)
+{
+    using namespace camx::sim;
+    auto parts = assemblySections(options,id,diameter,length);
+    parts.insert(parts.begin(),ToolSection{ToolPart::Cutter,0,length,diameter*.5,diameter*.5,corner});
+    QMetaObject::invokeMethod(this,[this,generation,id,parts=std::move(parts),mesh] {
+        if (generation != m_generation.load()) return;
+        m_appearance[mesh.get()] = {id,parts};
+        m_collisionMeshes[id] = mesh;
+    },Qt::QueuedConnection);
+}
+
+void SimulationController::streamContacts(std::uint64_t generation,
+    const camx::sim::CollisionReport& report,size_t& sent,double pitch)
+{
+    if (sent >= report.events.size()) return;
+    std::vector<camx::sim::CollisionEvent> delta(report.events.begin()+sent,report.events.end());
+    sent = report.events.size();
+    QMetaObject::invokeMethod(this,[this,generation,delta=std::move(delta),pitch]() mutable {
+        if (generation != m_generation.load()) return;
+        m_overlayRadius = std::clamp(pitch*1.2,.25,2.);
+        auto& out = m_collisions.events;
+        out.insert(out.end(),std::make_move_iterator(delta.begin()),std::make_move_iterator(delta.end()));
+        if (!livePresentationThrottled() && !m_seeking && !pauseForContact(out.back().step))
+            displayContacts(m_currentStep);
+    },Qt::QueuedConnection);
+}
+
+static double contactTime(const camx::sim::CollisionEvent& e)
+{
+    return std::max(0,e.step-1)+std::clamp(e.fraction,0.,1.);
+}
+
+// 满速模式只在碰撞处插入一个精确刀位，无需逐段重放整条 NC。
+bool SimulationController::pauseForContact(double through)
+{
+    if (!m_pauseOnContact || m_path.empty() || m_shownContacts>=m_collisions.events.size())
+        return false;
+    const auto& e=m_collisions.events[m_shownContacts];
+    if (contactTime(e)>through) return false;
+    m_seeking=true;
+    m_cursor=contactTime(e);
+    const auto it=m_collisionMeshes.find(e.tool);
+    if (it!=m_collisionMeshes.end() && it->second!=m_seekTool) {
+        m_seekTool=it->second;
+        applySimToolMesh(*m_seekTool);
+    }
+    applySimToolPose(e.pose);
+    setCurrentToolState(e.pose,m_seekTool);
+    m_displayStep=int(m_cursor);
+    emit displayStepChanged();
+    displayContacts(m_cursor);
+    if (m_timelinePlaying) pauseTimeline();
+    else emit timelinePlayingChanged();
+    return true;
+}
+
+void SimulationController::displayContacts(double cursor,bool reset)
+{
+    const auto& events = m_collisions.events;
+    if (reset || m_shownContacts>events.size() ||
+        (m_shownContacts && contactTime(events[m_shownContacts-1])>cursor)) {
+        m_shownContacts = 0;
+        for (auto view : {m_viewport,m_secondaryViewport})
+            if (view) view->simulationCollision({},0);
+    }
+    while (m_shownContacts<events.size() && contactTime(events[m_shownContacts])<=cursor) {
+        const auto& e=events[m_shownContacts++];
+        for (auto view : {m_viewport,m_secondaryViewport})
+            if (view) view->simulationCollision(e,m_overlayRadius);
+    }
+}
+
+void SimulationController::postCollisions(std::uint64_t generation,
+                                          camx::sim::CollisionReport report,
+                                          ToolMeshes meshes, double step)
+{
+    QMetaObject::invokeMethod(this, [this,generation,report=std::move(report),
+                                     meshes=std::move(meshes),step]() mutable {
+        using namespace camx::sim;
+        if (generation != m_generation.load()) return;
+        m_collisions = std::move(report);
+        m_collisionMeshes = std::move(meshes);
+        m_overlayRadius = std::clamp(step * 1.2, .25, 2.0);
+        m_collisionItems.clear();
+        for (const auto& e : m_collisions.events) {
+            const QString target = e.fixture >= 0 ? QStringLiteral("夹具") : QStringLiteral("IPW");
+            const QString part = e.part == ToolPart::Cutter ? QStringLiteral("刃部") :
+                e.part == ToolPart::Holder ? QStringLiteral("刀柄") : QStringLiteral("刀杆");
+            m_collisionItems << QStringLiteral("行 %1 · T%2 · %3 × %4 · 步 %5")
+                .arg(e.line).arg(e.tool).arg(target,part).arg(e.step);
+        }
+        m_collisionSummary = QStringLiteral("碰撞 %1 项 · 已检查 %2 段")
+            .arg(m_collisionItems.size()).arg(m_collisions.segments);
+        if (m_fixturePath.isEmpty()) m_collisionSummary += QStringLiteral(" · 未载入夹具");
+        if (m_collisionOptions.assemblies.empty()) m_collisionSummary += QStringLiteral(" · 默认杆柄");
+        if (m_collisions.incomplete) m_collisionSummary += QStringLiteral(" · 检查不完整 ") +
+            QString::fromStdString(m_collisions.warning);
+        emit collisionChanged();
+        if (!ncAnimation() && !m_timelinePlaying && !m_seeking) displayContacts(m_totalSteps);
+    },Qt::QueuedConnection);
+}
+
+void SimulationController::showCollision(int index)
+{
+    if (m_running || index < 0 || index >= int(m_collisions.events.size())) return;
+    const auto& e = m_collisions.events[index];
+    seek(std::max(0,e.step-1));
+    auto it = m_collisionMeshes.find(e.tool);
+    if (it != m_collisionMeshes.end()) applySimToolMesh(*it->second);
+    applySimToolPose(e.pose);
+    setCurrentToolState(e.pose, it == m_collisionMeshes.end() ? nullptr : it->second);
+    displayContacts(contactTime(e),true);
+    m_cursor = contactTime(e);
+    if (!m_machinePoses.empty()) emit machineSampleChanged(m_cursor);
+    m_seekTool = it == m_collisionMeshes.end() ? nullptr : it->second;
+    m_collisionSelected = true;
+}
+
 void SimulationController::applySimClear()
 {
+    m_path.clear();
+    m_machinePoses.clear();
+    m_machineTools.clear();
+    resetSurface();
+    m_triHistory.reset();
+    m_previewStock.reset();
+    m_zMapPreview = false;
+    m_cursor = m_frameFraction = 0;
+    m_shownContacts = 0;
+    m_appearance.clear();
+    m_collisions = {};
+    m_collisionMeshes.clear();
+    m_collisionSelected = false;
+    m_collisionSummary.clear();
+    m_collisionItems.clear();
+    emit collisionChanged();
     if (m_viewport) m_viewport->simulationClear();
     if (m_secondaryViewport && m_secondaryViewport != m_viewport)
         m_secondaryViewport->simulationClear();
@@ -552,9 +764,12 @@ void SimulationController::applySimPageRemovals(
 
 void SimulationController::applySimToolMesh(const camx::sim::TriMesh& mesh)
 {
-    if (m_viewport) m_viewport->simulationSetToolMesh(mesh);
-    if (m_secondaryViewport && m_secondaryViewport != m_viewport)
-        m_secondaryViewport->simulationSetToolMesh(mesh);
+    const auto it = m_appearance.find(&mesh);
+    for (auto view : {m_viewport,m_secondaryViewport}) {
+        if (!view) continue;
+        if (it == m_appearance.end()) view->simulationSetToolMesh(mesh);
+        else view->simulationSetToolMesh(mesh,it->second.number,it->second.sections);
+    }
 }
 
 void SimulationController::applySimToolPose(const camx::sim::ToolPose& pose)
@@ -862,6 +1077,8 @@ void SimulationController::startMachineCutting(
             m_secondaryViewport->simulationSetStockReferenceMesh(*stockMesh);
     }
     const std::uint64_t gen = ++m_generation;
+    m_ncPrecisionReport.clear();
+    emit ncPrecisionReportChanged();
     const double step = static_cast<double>(m_dexelStep);
     const bool finalOnly = m_finalOnly;
     const camx::sim::SimulationModelKind modelKind = m_threeAxisModel;
@@ -976,10 +1193,13 @@ void SimulationController::startScenario(Scenario scenario)
     applySimClear();
 
     const std::uint64_t gen = ++m_generation;
+    m_ncPrecisionReport.clear();
+    emit ncPrecisionReportChanged();
     const double step = static_cast<double>(m_dexelStep);
     const bool finalOnly = m_finalOnly;
     const SimulationModelKind threeAxisModel = m_threeAxisModel;
-    m_thread = std::thread([this, gen, step, finalOnly, scenario, threeAxisModel] {
+    m_thread = std::thread([this, gen, step, finalOnly, scenario, threeAxisModel,
+                            tolerance = m_ncCutTolerance] {
         switch (scenario) {
         case Scenario::ThreeAxisTwoLines:
             this->runWorker3Axis(gen, step, finalOnly, threeAxisModel);
@@ -1003,7 +1223,7 @@ void SimulationController::startScenario(Scenario scenario)
             this->runWorkerCombined(gen, step, finalOnly, threeAxisModel);
             break;
         case Scenario::NcMilling:
-            this->runWorkerNcMilling(gen, step, finalOnly, threeAxisModel);
+            this->runWorkerNcMilling(gen, step, tolerance, finalOnly, threeAxisModel);
             break;
         case Scenario::FiveAxisS:
             this->runWorkerS(gen, step, finalOnly); // 五轴固定 Tri-Dexel
@@ -1124,6 +1344,8 @@ void SimulationController::startChunkJob(
 
 bool SimulationController::currentlyOnFinalFrame() const
 {
+    if (!m_machinePoses.empty() && m_cursor+1<m_machinePoses.size()) return false;
+    if (!m_path.empty() && m_cursor<m_path.size()) return false;
     if (!m_timelineReady || timelineFrameCount() <= 1) {
         return !m_seeking || m_scrubAppliedStep >= 0;
     }
@@ -1327,8 +1549,24 @@ void SimulationController::postFinished(std::uint64_t generation, bool ok,
         this,
         [this, generation, ok, summary, paused] {
             if (generation != m_generation.load()) return;
-            m_running = false;
+            // 计算结束时终止实时插值。用户主动暂停、定位或碰撞暂停时保留检查位置。
+            const bool interpolating = livePresentationThrottled() || m_timelinePlaying;
+            const bool inspecting = m_seeking && !m_timelinePlaying;
             this->finishTiming();
+            pauseTimeline();
+            if (ok && !paused && !inspecting && !pauseForContact(m_totalSteps)) {
+                const int last = timelineFrameCount()-1;
+                if (interpolating && last>=0) {
+                    presentCheckpoint(last);
+                } else {
+                    // 满速已提交 worker 的最后一批页，不再重建整份 IPW。
+                    m_cursor = m_totalSteps;
+                    displayContacts(m_cursor);
+                }
+                m_seeking = false;
+            }
+            m_running = false;
+            emit timelinePlayingChanged();
             emit runningChanged();
             this->setStatus(summary);
             if (paused) return;
@@ -1452,6 +1690,7 @@ void SimulationController::postTimelineStep(
             f.pose = pose;
             f.toolMesh = toolMesh;
             this->recordScrubFrame(std::move(f));
+            if (!m_seeking && !livePresentationThrottled()) displayContacts(segmentStep);
             emit scrubEnabledChanged();
         },
         Qt::QueuedConnection);
@@ -1666,6 +1905,7 @@ void SimulationController::postNcTimelineFrame(
             f.pose = pose;
             f.toolMesh = toolMesh;
             this->recordPageScrubFrame(std::move(f));
+            if (!m_seeking && !livePresentationThrottled()) displayContacts(segmentStep);
             emit scrubEnabledChanged();
         },
         Qt::QueuedConnection);
@@ -1729,18 +1969,28 @@ void SimulationController::seek(int step)
     const bool targetIsFinal = nFrames > 0 && target == nFrames - 1;
     const bool needApplySimplifiedFinal =
         targetIsFinal && !m_simplifiedChunks.empty() && !m_simplifiedFinalApplied;
-    if (target == m_scrubAppliedStep && !needApplySimplifiedFinal)
+    if (m_cursor == step && m_cursor == timelineFrameStep(target) && target == m_scrubAppliedStep && !needApplySimplifiedFinal && !m_collisionSelected)
         return; // 同一帧不重复重建（简化后的最终帧尚未应用时除外）
 
     // 用户接管画面:后续 worker 实时帧不再覆盖;若仍在运行则请求暂停。
     m_seeking = true;
-    if (m_running) pause();
+    if (m_running) emit timelinePlayingChanged();
+    if (m_running && !ncAnimation()) pause();
 
+    resetSurface();
     applyTimelineFrame(target, true);
+    if (ncAnimation() && step>m_cursor && step<timelineFrameStep(nFrames-1)) {
+        m_cursor=step;
+        m_surfaceClock.invalidate();
+        if (!m_path.empty()) tickNc(0);
+        else tickMachine(0);
+    }
 }
 
 void SimulationController::applyTimelineFrame(int frameIndex, bool updateDisplayStep)
 {
+    m_collisionSelected = false;
+    m_frameFraction = 0;
     const int nFrames = timelineFrameCount();
     if (nFrames <= 0) return;
     const int n = std::clamp(frameIndex, 0, nFrames - 1);
@@ -1751,6 +2001,8 @@ void SimulationController::applyTimelineFrame(int frameIndex, bool updateDisplay
     m_scrubAppliedStep = n;
     if (updateDisplayStep) {
         const int shownStep = timelineFrameStep(n);
+        m_cursor = shownStep;
+        displayContacts(m_cursor,n==0);
         if (shownStep != m_displayStep) {
             m_displayStep = shownStep;
             emit displayStepChanged();
@@ -1850,16 +2102,14 @@ void SimulationController::applyPageScrubFrame(int frameIndex)
 
 bool SimulationController::livePresentationThrottled() const
 {
-    return m_running && m_playbackSpeed < 0.999;
+    return m_running && !m_finalOnly && m_playbackSpeed < .999;
 }
 
 void SimulationController::updatePlaybackTimerInterval()
 {
     if (!m_playTimer) return;
-    const double speed = std::clamp(static_cast<double>(m_playbackSpeed), 0.02, 1.0);
-    const int intervalMs =
-        std::max(5, static_cast<int>((1000.0 / 60.0) / speed));
-    m_playTimer->setInterval(intervalMs);
+    m_playClock.start();
+    m_playTimer->setInterval(16);
 }
 
 void SimulationController::setPlaybackSpeed(qreal speed)
@@ -1868,9 +2118,14 @@ void SimulationController::setPlaybackSpeed(qreal speed)
     if (qFuzzyCompare(m_playbackSpeed, v)) return;
     m_playbackSpeed = v;
     updatePlaybackTimerInterval();
-    if (m_running) {
-        if (v >= 0.999) {
-            if (m_timelinePlaying) pauseTimeline();
+    if (m_running && (!m_seeking || m_timelinePlaying)) {
+        if (!livePresentationThrottled()) {
+            if (m_timelinePlaying) {
+                m_seeking = false;
+                pauseTimeline();
+                if (!pauseForContact(timelineFrameStep(timelineFrameCount()-1)))
+                    presentCheckpoint(timelineFrameCount()-1);
+            }
         } else if (m_timelineReady) {
             maybeStartAutoPresentation();
         }
@@ -1878,38 +2133,49 @@ void SimulationController::setPlaybackSpeed(qreal speed)
     emit playbackSpeedChanged();
 }
 
+void SimulationController::presentCheckpoint(int frame)
+{
+    if (frame < 0) return;
+    resetSurface();
+    m_surfaceClock.invalidate();
+    m_scrubChunkMirrorValid = false;
+    m_pageScrubMirrorValid = false;
+    applyTimelineFrame(frame,true);
+}
+
 void SimulationController::maybeStartAutoPresentation()
 {
     // 注意：时间轴刚建立时只有基帧（frameCount==1），scrubEnabled() 尚未为真；
     // 这里不能用 scrubEnabled() 作为门槛，否则慢速实时动画永远不会启动。
-    if (!m_running || m_playbackSpeed >= 0.999 || timelineFrameCount() <= 0 ||
+    if (followingLive() && !livePresentationThrottled()) emit timelinePlayingChanged();
+    if (!livePresentationThrottled() || timelineFrameCount() <= 0 ||
         m_timelinePlaying)
         return;
     m_timelinePlaying = true;
     updatePlaybackTimerInterval();
-    // 从当前显示进度对应的时间轴帧开始（初始为第 0 帧；中途调慢则从当前进度继续）。
-    const int nFrames = timelineFrameCount();
-    int startFrame = 0;
-    for (int i = 1; i < nFrames; ++i) {
-        if (timelineFrameStep(i) <= m_displayStep)
-            startFrame = i;
-        else
-            break;
-    }
-    applyTimelineFrame(startFrame, true);
+    // 满速转慢速时从最后已提交的检查点开始，进度通知可能滞后于画面。
+    presentCheckpoint(timelineFrameCount()-1);
     m_playTimer->start();
     emit timelinePlayingChanged();
 }
 
 void SimulationController::playTimeline()
 {
-    if (m_running || !scrubEnabled() || m_timelinePlaying) return;
+    if ((m_running && !ncAnimation()) || !scrubEnabled() || m_timelinePlaying) return;
     const int nFrames = timelineFrameCount();
     if (nFrames <= 1) return;
-    m_seeking = true;
+    if (m_running && !livePresentationThrottled()) {
+        if (pauseForContact(timelineFrameStep(nFrames-1))) return;
+        m_seeking = false;
+        presentCheckpoint(nFrames-1);
+        return;
+    }
+    m_seeking = !m_running;
     // 实时帧覆盖后或停在末尾时，从初始帧重新播放。
-    if (m_scrubAppliedStep < 0 || m_scrubAppliedStep >= nFrames - 1)
+    if ((m_scrubAppliedStep < 0 && !ncAnimation()) || (!m_running && m_cursor >= timelineFrameStep(nFrames-1))) {
+        resetSurface();
         applyTimelineFrame(0, true);
+    }
     m_timelinePlaying = true;
     updatePlaybackTimerInterval();
     m_playTimer->start();
@@ -1926,10 +2192,273 @@ void SimulationController::pauseTimeline()
 
 void SimulationController::toggleTimelinePlayback()
 {
-    if (m_timelinePlaying)
+    if (m_timelinePlaying) {
+        m_seeking = true;
         pauseTimeline();
-    else
+    } else if (followingLive() && !livePresentationThrottled()) {
+        m_seeking = true;
+        emit timelinePlayingChanged();
+    } else {
         playTimeline();
+        if (m_running && !livePresentationThrottled()) emit timelinePlayingChanged();
+    }
+}
+
+void SimulationController::tickNc(double seconds)
+{
+    using namespace camx::playback;
+    const int last=timelineFrameCount()-1;
+    const int ready=std::min(int(m_path.size()),timelineFrameStep(last));
+    const auto& events=m_collisions.events;
+    bool stop=false;
+    while (seconds>0 && m_cursor<ready) {
+        const int i=int(m_cursor);
+        const double dt=duration(m_path[i],m_feedPlayback);
+        const double end=std::min(i+1.,m_cursor+seconds/dt);
+        if (m_pauseOnContact && m_shownContacts<events.size() &&
+            contactTime(events[m_shownContacts])<=end) {
+            m_cursor=std::max(m_cursor,contactTime(events[m_shownContacts]));
+            stop=true;
+            break;
+        }
+        // A partial move consumes this tick. Subtracting two rounded positions
+        // can otherwise leave a sub-ULP time remainder and stall the event loop.
+        seconds = end < i+1. ? 0. : seconds-(end-m_cursor)*dt;
+        m_cursor=end;
+    }
+    if (m_cursor>=ready && !m_running && !stop) {
+        resetSurface();
+        m_scrubChunkMirrorValid=false;
+        applyTimelineFrame(last,true);
+        pauseTimeline();
+        return;
+    }
+    if (!ready) return;
+    const int i=std::min(int(m_cursor),ready-1);
+    const auto& move=m_path[i];
+    const auto pose=stop ? events[m_shownContacts].pose
+                         : makeToolPose(position(move,m_cursor-i),{0,0,1});
+    if (m_triHistory && !m_triHistory->disabled && m_previewStock) {
+        advanceTriSurface();
+    } else if (m_zMapPreview && m_previewStock) {
+        if (!m_surfaceClock.isValid() || m_surfaceClock.elapsed()>=40 || stop) {
+            m_surfaceClock.start();
+            advanceSurface(m_cursor);
+        }
+    } else {
+        // No resampling or Z-MAP fallback when the Tri-Dexel history exceeds its budget.
+        if (m_triHistory && m_triHistory->disabled) {
+            resetSurface();
+            m_triHistory.reset();
+            m_scrubAppliedStep=-1;
+            m_scrubChunkMirrorValid=false;
+        }
+        int frame=std::max(0,m_scrubAppliedStep);
+        while (frame<last && timelineFrameStep(frame+1)<=m_cursor) ++frame;
+        if (frame!=m_scrubAppliedStep) applyScrubFrame(frame);
+    }
+    const auto it=m_collisionMeshes.find(stop ? events[m_shownContacts].tool : move.tool);
+    if (it!=m_collisionMeshes.end() && m_seekTool!=it->second) {
+        m_seekTool=it->second;
+        applySimToolMesh(*m_seekTool);
+    }
+    applySimToolPose(pose);
+    setCurrentToolState(pose,m_seekTool);
+    if (m_displayStep!=int(m_cursor)) {
+        m_displayStep=int(m_cursor);
+        emit displayStepChanged();
+    }
+    displayContacts(m_cursor);
+    if (stop) {
+        m_seeking=true;
+        pauseTimeline();
+    }
+}
+
+struct SimulationController::TriFrame {
+    std::shared_ptr<camx::playback::TriHistory> history;
+    std::shared_ptr<camx::playback::TriSurface> surface;
+    camx::sim::ChunkPageBatch batch;
+    std::atomic<bool> stale{false};
+};
+
+void SimulationController::resetSurface()
+{
+    m_preview.reset();
+    m_surfaceClock.invalidate();
+    m_triSurface.reset();
+    m_triRequested=0;
+    if (m_pendingTri) m_pendingTri->stale=true;
+}
+
+void SimulationController::advanceTriSurface()
+{
+    if (m_pendingTri || m_triRequested>=m_cursor || !m_triHistory || m_triHistory->disabled)
+        return;
+    if (!m_triSurface && !m_triHistory->at(0)) return;
+    m_triRequested=m_cursor;
+    // One job in flight. Superseded positions are coalesced without blocking the GUI.
+    auto frame=std::make_shared<TriFrame>();
+    frame->history=m_triHistory;
+    frame->surface=m_triSurface;
+    m_pendingTri=frame;
+    auto promise=std::make_shared<QPromise<void>>();
+    promise->start();
+    auto* watcher=new QFutureWatcher<void>(this);
+    connect(watcher,&QFutureWatcher<void>::finished,this,[this,watcher] {
+        watcher->deleteLater();
+        collectTriFrame();
+    });
+    watcher->setFuture(promise->future());
+    QThreadPool::globalInstance()->start([frame,promise,stock=m_previewStock,target=m_cursor] {
+        try {
+            if (!frame->surface && !frame->stale)
+                frame->surface=std::make_shared<camx::playback::TriSurface>(frame->history,*stock);
+            if (!frame->stale) frame->batch=frame->surface->render(target,&frame->stale);
+        } catch (...) {
+            // Keep using the exact SIM checkpoints if a display-only allocation fails.
+            frame->history->disabled=true;
+        }
+        promise->finish();
+    });
+}
+
+void SimulationController::collectTriFrame()
+{
+    if (!m_pendingTri) return;
+    auto frame=std::move(m_pendingTri);
+    if (frame->stale || frame->history!=m_triHistory) {
+        // A seek can supersede an in-flight request while playback is paused.
+        if (m_triHistory && m_previewStock && !m_path.empty() && m_cursor>0 &&
+            m_cursor<m_path.size() && m_playbackSpeed<.999)
+            advanceTriSurface();
+        return;
+    }
+    if (m_triHistory->disabled) return;
+    m_triSurface=std::move(frame->surface);
+    const auto& batch=frame->batch;
+    if (batch.replaceAll) applySimPageSet(batch.stockBounds,batch.pages,false);
+    else {
+        if (!batch.removals.empty()) applySimPageRemovals(batch.removals);
+        if (!batch.pages.empty()) applySimPageUpserts(batch.pages);
+    }
+    m_scrubChunkMirrorValid=false;
+    if (m_cursor>m_triRequested) advanceTriSurface();
+}
+
+void SimulationController::advanceSurface(double cursor)
+{
+    using namespace camx::sim;
+    if (cursor<=0) return;
+    if (!m_preview || m_preview->cursor>cursor) {
+        const auto box=m_previewStock->boundingBox();
+        const Vec3 span=box.max-box.min;
+        // Bound the transient display grid independently of the accuracy selected for export.
+        const double pitch=std::max({m_previewPitch,.25,std::sqrt(span.x*span.y/2000000.),
+                                     span.x/16000.,span.y/16000.});
+        m_preview=std::make_shared<camx::playback::Preview>(box,pitch);
+        m_preview->pages.reset(box);
+    }
+    auto& p=*m_preview;
+    QElapsedTimer budget;
+    budget.start();
+    while (p.cursor<cursor) {
+        const int i=int(p.cursor);
+        const auto& m=m_path[i];
+        const double a=p.cursor-i, b=std::min(1.,cursor-i);
+        p.cursor=i+b;
+        if ((m_checkDuringPlayback && (m.kind==NcMoveKind::Rapid || m.spindleStopped)) ||
+            std::min(m.start.z,m.end.z)>=p.grid.stockTop) continue;
+        const bool second=m.tool==2;
+        const double diameter=second?m_ncTool2Diameter:m_ncToolDiameter;
+        const double corner=second?m_ncTool2CornerRadius:m_ncToolCornerRadius;
+        const double length=second?m_ncTool2Length:m_ncToolLength;
+        if (corner<=0 && p.flat(i,m,b,diameter*.5)) {
+            if (budget.elapsed()>6) break;
+            continue;
+        }
+        const auto profile=corner<=0 ? makeFlatEndProfile(diameter,length)
+            : corner>=diameter*.5 ? makeBallEndProfile(diameter,length)
+                                  : makeCornerRadiusProfile(diameter,corner,length);
+        const int count=m.kind==NcMoveKind::Arc
+            ? std::clamp(int(std::ceil(std::abs(camx::playback::arcSweep(m))*(b-a)/.05)),1,128) : 1;
+        auto start=makeToolPose(camx::playback::position(m,a),{0,0,1});
+        for (int j=1;j<=count;++j) {
+            auto end=makeToolPose(camx::playback::position(m,a+(b-a)*j/count),{0,0,1});
+            ZMapSweepProcessor{}.process(p.grid,profile,start,end,0,&p.tiles);
+            start=end;
+        }
+        if (budget.elapsed()>6) break;
+    }
+    // Seeking can jump across thousands of blocks. Keep the real checkpoint
+    // visible until its display surface has caught up, never restore uncut stock.
+    if (p.cursor<cursor && !p.installed) return;
+    auto dirty=p.tiles.consumeDirtyChunks();
+    if (dirty.empty()) return;
+    if (!p.installed) p.visible=buildStockTileMeshes(*m_previewStock,m_previewStock->boundingBox(),20.);
+    for (const auto& req:dirty) {
+        auto snap=p.tiles.createSnapshot(p.grid,req.coord);
+        auto mesh=p.tiles.rebuild(snap);
+        mesh.meshVersion=p.grid.version+1;
+        if (mesh.empty()) p.visible.erase(req.coord);
+        else p.visible[req.coord]=std::move(mesh);
+        p.tiles.markUploaded(req.coord,snap.sourceVersion);
+    }
+    auto batch=p.pages.build(p.visible,!p.installed);
+    if (!p.installed) applySimPageSet(batch.stockBounds,batch.pages,false);
+    else {
+        applySimPageRemovals(batch.removals);
+        applySimPageUpserts(batch.pages);
+    }
+    p.installed=true;
+    m_scrubChunkMirrorValid=false;
+}
+
+void SimulationController::tickMachine(double seconds)
+{
+    const int last=timelineFrameCount()-1;
+    const int ready=std::min(timelineFrameStep(last),int(m_machinePoses.size())-1);
+    if (ready<=0) {
+        if (!m_running) pauseTimeline();
+        return;
+    }
+    while (seconds>0 && m_cursor<ready) {
+        const int i=int(m_cursor);
+        const auto& a=m_machinePoses[i];
+        const auto& b=m_machinePoses[i+1];
+        const double dt=std::max({.0001,(b.tipPosition-a.tipPosition).length()/400.,
+                                  (b.toolAxis-a.toolAxis).length()/4.});
+        const double end=std::min(i+1.,m_cursor+seconds/dt);
+        seconds=end<i+1. ? 0. : seconds-(end-m_cursor)*dt;
+        m_cursor=end;
+    }
+    if (!m_running && m_cursor>=ready) {
+        applyTimelineFrame(last,true);
+        pauseTimeline();
+        return;
+    }
+    int frame=std::max(0,m_scrubAppliedStep);
+    while (frame<last && timelineFrameStep(frame+1)<=m_cursor) ++frame;
+    if (frame!=m_scrubAppliedStep) applyPageScrubFrame(frame);
+    const int i=std::min(int(m_cursor),ready-1);
+    const double t=m_cursor-i;
+    const auto& a=m_machinePoses[i];
+    const auto& b=m_machinePoses[i+1];
+    const auto axis=a.toolAxis+(b.toolAxis-a.toolAxis)*t;
+    const auto pose=camx::sim::makeToolPose(a.tipPosition+(b.tipPosition-a.tipPosition)*t,
+                                             axis.lengthSq()>1e-12 ? axis : a.toolAxis);
+    if (i+1<int(m_machineTools.size()) && m_machineTools[i+1] && m_machineTools[i+1]!=m_seekTool) {
+        m_seekTool=m_machineTools[i+1];
+        applySimToolMesh(*m_seekTool);
+    }
+    applySimToolPose(pose);
+    setCurrentToolState(pose,m_seekTool);
+    if (int(m_cursor)!=m_displayStep) {
+        m_displayStep=int(m_cursor);
+        emit displayStepChanged();
+    }
+    emit machineSampleChanged(m_cursor);
+    displayContacts(m_cursor);
 }
 
 void SimulationController::onPlaybackTick()
@@ -1937,6 +2466,28 @@ void SimulationController::onPlaybackTick()
     if (!m_timelinePlaying) return;
     const int nFrames = timelineFrameCount();
     if (nFrames <= 0) return;
+    // 回放最大档直接消费缓存，每次刷新一帧，不按实际路径长度重新计时。
+    if (!m_running && m_playbackSpeed>=.999) {
+        int next=std::max(0,m_scrubAppliedStep+1);
+        while (next<nFrames && timelineFrameStep(next)<=m_cursor) ++next;
+        if (pauseForContact(timelineFrameStep(next))) return;
+        if (m_preview || m_triSurface || (m_pendingTri && !m_pendingTri->stale) || next!=m_scrubAppliedStep+1)
+            presentCheckpoint(std::min(next,nFrames-1));
+        else if (next<nFrames)
+            applyTimelineFrame(next,true);
+        if (next>=nFrames-1) pauseTimeline();
+        return;
+    }
+    const double dt = std::clamp(m_playClock.nsecsElapsed()*1e-9,0.,.05)*m_playbackSpeed;
+    m_playClock.restart();
+    if (!m_path.empty()) {
+        tickNc(dt);
+        return;
+    }
+    if (!m_machinePoses.empty()) {
+        tickMachine(dt);
+        return;
+    }
     const int cur = m_scrubAppliedStep;
     if (cur < 0) {
         applyTimelineFrame(0, true);
@@ -1948,6 +2499,21 @@ void SimulationController::onPlaybackTick()
         return;
     }
     const int next = cur + 1;
+    const auto poseAt = [&](int i) {
+        return m_timelineMode==TimelineMode::Pages ? m_pageScrubFrames[i].pose : m_scrubFrames[i].pose;
+    };
+    const auto a=poseAt(cur), b=poseAt(next);
+    const auto d=b.tipPosition-a.tipPosition;
+    m_frameFraction += dt/std::max(1./60.,d.length()/400.);
+    if (m_frameFraction<1.) {
+        const auto axis=a.toolAxis+(b.toolAxis-a.toolAxis)*m_frameFraction;
+        auto pose=camx::sim::makeToolPose(a.tipPosition+d*m_frameFraction,
+                                           axis.lengthSq()>1e-12 ? axis : a.toolAxis);
+        applySimToolPose(pose);
+        setCurrentToolState(pose,nullptr);
+        displayContacts(timelineFrameStep(cur)+(timelineFrameStep(next)-timelineFrameStep(cur))*m_frameFraction);
+        return;
+    }
     applyTimelineFrame(next, true);
     if (!m_running && next >= nFrames - 1) pauseTimeline();
 }
@@ -3899,7 +4465,7 @@ void SimulationController::runWorkerCombined(std::uint64_t generation, double de
 // 不限制 NC 行数。动画模式按仿真内核的批次预览并缓存时间轴供回放；
 // 「只看结果」模式过程中不刷新网格，结束时只提交最终结果一次。
 void SimulationController::runWorkerNcMilling(std::uint64_t generation,
-                                              double dexelStep, bool finalOnly,
+                                              double dexelStep, double tolerance, bool finalOnly,
                                               SimulationModelKind modelKind)
 {
     using namespace camx::sim;
@@ -3911,6 +4477,7 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         }
 
         NcMillingJob job;
+        job.collision = collisionInput(generation);
         job.ncPath = m_ncFilePath.toStdString();
         job.blankStlPath = m_blankFilePath.toStdString();
         job.dexelStep = dexelStep;
@@ -3922,6 +4489,7 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         job.tools[2] = NcToolSpec{m_ncTool2Diameter, m_ncTool2Length,
                                   m_ncTool2CornerRadius};
         job.chunkSize = 20.0;
+        if (modelKind == SimulationModelKind::TriDexel) job.cutTolerance = tolerance;
         job.arcSagittaTolerance = std::max(0.1, dexelStep * 0.5);
         job.arcMaxAngleDeg = 10.0;
         job.maxNcLines = 0; // 不限制 NC 行数
@@ -3947,6 +4515,20 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
         std::shared_ptr<ScrubBaseline> timelineBaseline;
 
         NcMillingCallbacks cb;
+        cb.onPrecision = [this, generation](const PrecisionPlan& p) {
+            QString report = QStringLiteral("目标 %1 mm · 网格 %2 / %3 / %4 mm · 估算 %5 MiB")
+                .arg(p.target).arg(p.spacing.x, 0, 'g', 4).arg(p.spacing.y, 0, 'g', 4)
+                .arg(p.spacing.z, 0, 'g', 4).arg(p.gridMiB, 0, 'f', 1);
+            report += QStringLiteral(" · %1 T%2 行%3")
+                .arg(QString::fromStdString(p.feature)).arg(p.limitingTool).arg(p.limitingLine);
+            if (p.toolMeshLimited) report += QStringLiteral(" · 刀具网格达到采样上限");
+            if (!p.error.empty()) report = QString::fromStdString(p.error);
+            QMetaObject::invokeMethod(this, [this, generation, report] {
+                if (generation != m_generation.load()) return;
+                m_ncPrecisionReport = report;
+                emit ncPrecisionReportChanged();
+            }, Qt::QueuedConnection);
+        };
         cb.onStatus = [this, generation](const std::string& text) {
             postStatus(generation, QString::fromStdString(text));
         };
@@ -3963,6 +4545,39 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
                                       .arg(p.block)
                                       .arg(p.totalBlocks)
                                       .arg(p.percent));
+        };
+        size_t sent = 0;
+        if (!finalOnly) cb.onContacts = [&](const auto& report,double step) {
+            streamContacts(generation,report,sent,step);
+        };
+        std::shared_ptr<camx::playback::TriHistory> history;
+        if (!finalOnly) {
+            cb.onTriStock = [&](const TriDexelModel& model,const Aabb& bounds) {
+                if (model.memoryBytes()>32ull*1024*1024) return;
+                try {
+                    history=std::make_shared<camx::playback::TriHistory>(model,bounds,job.chunkSize);
+                } catch (const std::bad_alloc&) { return; }
+                QMetaObject::invokeMethod(this,[this,generation,history] {
+                    if (generation==m_generation.load()) m_triHistory=history;
+                },Qt::QueuedConnection);
+            };
+            cb.onTriChange = [&](const auto& model,const auto& rays,const auto& bounds,
+                                 double start,double end,const NcMove* moves,size_t count,
+                                 const NcToolSpec& tool) {
+                if (!history || history->disabled) return;
+                try {
+                    history->record(model,rays,bounds,start,end,moves,count,tool);
+                } catch (const std::bad_alloc&) { history->disabled=true; }
+            };
+        }
+        cb.onPath = [&](const auto& moves,double step,bool box,SimulationModelKind actual) {
+            QMetaObject::invokeMethod(this,[this,generation,moves=std::vector<NcMove>(moves),step,box,actual,check=job.collision.enabled]() mutable {
+                if (generation != m_generation.load()) return;
+                m_path = std::move(moves);
+                m_previewPitch = step;
+                m_zMapPreview = box && actual==SimulationModelKind::ZMap;
+                m_checkDuringPlayback = check;
+            },Qt::QueuedConnection);
         };
         cb.onPreview = [this, generation](
                            const NcMillingProgress& p,
@@ -4021,6 +4636,7 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
                 this,
                 [this, generation, ref]() {
                     if (generation != m_generation.load()) return;
+                    m_previewStock = ref;
                     if (m_viewport)
                         m_viewport->simulationSetStockReferenceMesh(*ref);
                     if (m_secondaryViewport)
@@ -4028,9 +4644,20 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
                 },
                 Qt::QueuedConnection);
         };
-        cb.onToolMesh = [&pendingToolMesh, &currentToolMesh](const TriMesh& mesh) {
-            auto ptr =
-                std::make_shared<const TriMesh>(buildToolDisplayMesh(mesh));
+        ToolMeshes toolMeshes;
+        int toolNumber = 1;
+        cb.onToolNumber = [&](int number) { toolNumber = number; };
+        cb.onToolMesh = [&](const TriMesh& mesh) {
+            if (auto previous=toolMeshes.find(toolNumber); previous!=toolMeshes.end()) {
+                pendingToolMesh=currentToolMesh=previous->second;
+                return;
+            }
+            auto it = job.tools.find(toolNumber);
+            const auto spec = it == job.tools.end() ? job.tools.at(1) : it->second;
+            auto ptr = std::make_shared<const TriMesh>(assemblyMesh(mesh,
+                assemblySections(job.collision,toolNumber,spec.diameter,spec.length)));
+            registerTool(generation,toolNumber,spec.diameter,spec.length,spec.cornerRadius,job.collision,ptr);
+            toolMeshes[toolNumber] = ptr;
             pendingToolMesh = ptr;
             currentToolMesh = ptr;
         };
@@ -4073,16 +4700,22 @@ void SimulationController::runWorkerNcMilling(std::uint64_t generation,
             return;
         }
 
+        if (job.collision.enabled)
+            postCollisions(generation, std::move(r.collisions), std::move(toolMeshes), r.effectiveDexelStep);
         const QString ncName = QFileInfo(m_ncFilePath).fileName();
         QString summary =
-            QStringLiteral("NC 仿真完成：%1，%2/%3 块，%4 次切削调用，"
+            QStringLiteral("NC 仿真完成（%7）：%1，%2/%3 块，%4 次切削调用，"
                            "%5 圆弧小段，仿真 %6 秒")
                 .arg(ncName)
                 .arg(r.processedBlocks)
                 .arg(r.totalBlocks)
                 .arg(r.appliedMoves)
                 .arg(r.arcChords)
-                .arg(QString::number(r.simulationSeconds, 'f', 1));
+                .arg(QString::number(r.simulationSeconds, 'f', 1))
+                .arg(r.exportTwoPointFiveAxis ? QStringLiteral("Z-MAP") : QStringLiteral("Tri-Dexel"));
+        if (r.analyticArcs || r.analyticRoundedLines)
+            summary += QStringLiteral("，解析圆弧 %1 段，球头/圆角直线 %2 段")
+                           .arg(r.analyticArcs).arg(r.analyticRoundedLines);
         if (!r.message.empty())
             summary += QStringLiteral("；") + QString::fromStdString(r.message);
         {
@@ -4137,8 +4770,17 @@ void SimulationController::runWorkerMachineCutting(
             return sampleToolMeshes[static_cast<std::size_t>(idx)];
         };
 
+        const auto publishPath = [&] {
+            if (finalOnly || samplePoses.size()<2) return;
+            QMetaObject::invokeMethod(this,[this,generation,samplePoses,sampleToolMeshes]() mutable {
+                if (generation!=m_generation.load()) return;
+                m_machinePoses=std::move(samplePoses);
+                m_machineTools=std::move(sampleToolMeshes);
+            },Qt::QueuedConnection);
+        };
         // ---- 无毛坯：仅生成刀具位姿时间轴（不做材料去除）----
         if (!stockMesh || stockMesh->triangles.empty() || segments.empty()) {
+            publishPath();
             postStatus(generation, QStringLiteral("机床轨迹回放（无毛坯）…"));
             postSimulationFrame(generation, PageBatch{}, poseAt(0), meshAt(0));
             postNcTimelineBegin(generation, Aabb{}, {}, poseAt(0), meshAt(0));
@@ -4160,6 +4802,31 @@ void SimulationController::runWorkerMachineCutting(
         }
 
         MachineCuttingJob job;
+        if (!segments.empty() && segments.front().line != 0)
+            job.collision = collisionInput(generation);
+        ToolMeshes toolMeshes;
+        if (job.collision.enabled || (!segments.empty() && segments.front().line)) {
+            for (std::size_t i = 0; i < segments.size(); ++i) {
+                const auto& seg = segments[i];
+                const int id = seg.toolNumber;
+                if (!toolMeshes.count(id)) {
+                    const auto& spec = seg.tool;
+                    const auto profile = spec.cornerRadius <= 0
+                        ? makeFlatEndProfile(spec.diameter,spec.length)
+                        : spec.cornerRadius >= .5*spec.diameter
+                            ? makeBallEndProfile(spec.diameter,spec.length)
+                            : makeCornerRadiusProfile(spec.diameter,spec.cornerRadius,spec.length);
+                    const auto mesh = revolveProfileWithTolerance(profile,.01).mesh;
+                    toolMeshes[id] = std::make_shared<const TriMesh>(assemblyMesh(mesh,
+                        assemblySections(job.collision,id,spec.diameter,spec.length)));
+                    registerTool(generation,id,spec.diameter,spec.length,spec.cornerRadius,job.collision,toolMeshes[id]);
+                }
+                const int k = segmentSamples.at(i);
+                if (k >= 0 && k < int(sampleToolMeshes.size())) sampleToolMeshes[k] = toolMeshes[id];
+            }
+            if (sampleToolMeshes.size()>1) sampleToolMeshes[0] = sampleToolMeshes[1];
+        }
+        publishPath();
         job.stockMesh = std::move(stockMesh);
         job.segments = std::move(segments);
         job.segmentSamples = std::move(segmentSamples);
@@ -4175,6 +4842,10 @@ void SimulationController::runWorkerMachineCutting(
         std::chrono::steady_clock::time_point lastStatus = std::chrono::steady_clock::now();
 
         MachineCuttingCallbacks cb;
+        size_t sent = 0;
+        if (!finalOnly) cb.onContacts = [&](const auto& report,double step) {
+            streamContacts(generation,report,sent,step);
+        };
         cb.onStatus = [this, generation](const std::string& text) {
             postStatus(generation, QString::fromStdString(text));
         };
@@ -4189,7 +4860,7 @@ void SimulationController::runWorkerMachineCutting(
                                         .arg(p.totalSteps)
                                         .arg(p.percent));
         };
-        cb.onPreviewPages = [this, generation, &timelineStarted, &poseAt, &meshAt](
+        cb.onPreviewPages = [this, generation, &timelineStarted, &poseAt, &meshAt, &job](
                                 const MachineCuttingProgress& p,
                                 const ChunkPageBatch& pages) -> bool {
             std::map<ChunkCoord, std::shared_ptr<const TriMesh>> pageMap;
@@ -4218,7 +4889,7 @@ void SimulationController::runWorkerMachineCutting(
             // finalOnly 心跳：空增量只推进进度/显示步，不刷新毛坯页，但同步刀具位姿。
             const bool heartbeatOnly =
                 pages.pages.empty() && pages.removals.empty() && !pages.replaceAll;
-            if (heartbeatOnly) {
+            if (heartbeatOnly && job.finalOnly) {
                 postSimulationFrame(generation, PageBatch{}, pose, toolMesh);
                 postProgress(generation, p.step, p.totalSteps);
                 return !m_cancel.load();
@@ -4251,6 +4922,8 @@ void SimulationController::runWorkerMachineCutting(
             return;
         }
 
+        if (job.collision.enabled)
+            postCollisions(generation, std::move(r.collisions), std::move(toolMeshes), r.effectiveDexelStep);
         QString summary =
             QStringLiteral("机床切削仿真完成：%1，%2 个采样步，%3 段（%4 段成功）")
                 .arg(r.usedTriDexel ? QStringLiteral("Tri-Dexel")

@@ -145,9 +145,16 @@ int percentFor(int step, int total) {
 } // namespace
 
 MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
-                                           const MachineCuttingCallbacks& callbacks) {
+                                           const MachineCuttingCallbacks& input) {
     MachineCuttingJob job = jobIn;
     MachineCuttingSummary summary;
+    auto callbacks = input;
+    if (input.onContacts && input.onPreviewPages && jobIn.collision.enabled) {
+        callbacks.onPreviewPages = [&](const auto& progress, const auto& batch) {
+            input.onContacts(summary.collisions, summary.effectiveDexelStep);
+            return input.onPreviewPages(progress, batch);
+        };
+    }
     try {
         if (!job.stockMesh || job.stockMesh->vertices.empty() ||
             job.stockMesh->triangles.empty()) {
@@ -184,6 +191,14 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                 }
             }
         }
+        if (allVertical && job.collision.enabled) {
+            const double top = job.stockMesh->boundingBox().max.z;
+            allVertical = isAxisAlignedBox(*job.stockMesh) &&
+                std::none_of(job.segments.begin(), job.segments.end(), [&](const auto& s) {
+                    return s.cutting && std::min(s.start.tipPosition.z,s.end.tipPosition.z)
+                           + s.tool.length < top-1e-8;
+                });
+        }
         const bool useTriDexel = !allVertical;
         summary.usedTriDexel = useTriDexel;
 
@@ -212,6 +227,7 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                 return summary;
             }
             TriDexelModel model = std::move(stockResult.model);
+            CollisionDetector detector(job.collision, summary.collisions, model);
             const Aabb stockAabb = triDexelModelAabb(model);
             if (stockAabb.empty()) {
                 summary.message = "毛坯包围盒为空";
@@ -311,6 +327,7 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                     SweptMeshDepthSampler sampler;
                     for (int j = b; j < e; ++j) {
                         const auto& seg = job.segments[idx + j];
+                        if (!seg.cutting) continue;
                         const auto& rt = toolFor(seg.tool);
                         const auto set = ToolPoseInterpolator::interpolate(
                             seg.start, seg.end, options.interpolation);
@@ -373,11 +390,13 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
 
             std::size_t processed = 0;
             auto applyResult = [&](const MotionSegmentResult& r) {
+                if (job.collision.enabled && !r.changedRays.empty()) detector.invalidate(r.changedRegion);
                 if (r.status == MotionSegmentStatus::Applied ||
                     r.status == MotionSegmentStatus::NoInteraction) {
                     ++summary.appliedSegments;
                 } else {
                     ++summary.rejectedSegments;
+                    if (job.collision.enabled) summary.collisions.incomplete = true;
                     if (summary.message.empty()) summary.message = r.message;
                 }
             };
@@ -410,6 +429,13 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                     }
                     ensureSweepCache(i);
                     const MachineCutSegment& seg = job.segments[i];
+                    detector.check(seg.start, seg.end, seg.tool.diameter, seg.tool.length,
+                                   seg.tool.cornerRadius, seg.toolNumber, seg.line,
+                                   stepForSegment(job, i), seg.cutting);
+                    if (!seg.cutting) {
+                        processed = ++i;
+                        continue;
+                    }
                     const ToolRuntime& rt = toolFor(seg.tool);
                     const auto id = static_cast<std::uint64_t>(i) + 1;
                     MotionSegmentResult r;
@@ -514,6 +540,7 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
             return summary;
         }
         ZMapModel model = std::move(stockResult.model);
+        CollisionDetector detector(job.collision, summary.collisions, model);
         const Aabb stockAabb = model.bounds();
         if (stockAabb.empty()) {
             summary.message = "毛坯包围盒为空";
@@ -556,11 +583,15 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                 proc.process(model, rt.profile, seg.start, seg.end, ++segmentId);
             if (r.status == ZMapSweepStatus::Applied) {
                 ++summary.appliedSegments;
-                if (r.changedCells > 0) chunks.markDirtyZMap(r.changedRegion, model.version);
+                if (r.changedCells > 0) {
+                    detector.invalidate(r.changedRegion);
+                    chunks.markDirtyZMap(r.changedRegion, model.version);
+                }
             } else if (r.status == ZMapSweepStatus::NoInteraction) {
                 ++summary.appliedSegments;
             } else {
                 ++summary.rejectedSegments;
+                    if (job.collision.enabled) summary.collisions.incomplete = true;
                 if (summary.message.empty())
                     summary.message = r.message.empty() ? "Z-MAP 扫掠失败" : r.message;
             }
@@ -591,7 +622,11 @@ MachineCuttingSummary runMachineCuttingJob(const MachineCuttingJob& jobIn,
                         processed > 0 ? stepForSegment(job, processed - 1) : 0;
                     return summary;
                 }
-                applySegment(job.segments[i]);
+                const auto& seg = job.segments[i];
+                detector.check(seg.start, seg.end, seg.tool.diameter, seg.tool.length,
+                               seg.tool.cornerRadius, seg.toolNumber, seg.line,
+                               stepForSegment(job, i), seg.cutting);
+                if (seg.cutting) applySegment(seg);
                 ++i;
                 processed = i;
                 summary.processedSegments = processed;

@@ -166,6 +166,7 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
     int workOffset = 0;
     int pendingTool = 1;
     int activeTool = 1;
+    bool spindleStopped = false;
     double modalFeed = 0.0;
     double currentZ = 0, initialZ = 0, cycleR = 0, cycleZ = 0;
     bool returnInitial = true, haveR = false, haveDepth = false;
@@ -226,8 +227,10 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
             } else if (w.letter == 'T' && w.hasValue) {
                 const long id = std::lround(w.value);
                 if (id >= 1) lineTool = static_cast<int>(id);
-            } else if (w.letter == 'M' && w.hasValue && std::lround(w.value) == 6) {
-                lineM06 = true;
+            } else if (w.letter == 'M' && w.hasValue) {
+                const auto m = std::lround(w.value);
+                if (m == 6) lineM06 = true;
+                if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
             } else if (w.letter == 'F' && w.hasValue) {
                 modalFeed = w.value;
             }
@@ -294,6 +297,7 @@ Program StandardGcodeDialect::parse(const std::string& rawText,
         block.machineCoords = machineCoords;
         block.workOffset = workOffset;
         block.tool = activeTool;
+        block.spindleStopped = spindleStopped;
         block.feed = modalFeed;
         if (modalMotion == 81) {
             // Expand G17 drilling into independent moves. Never transfer XY

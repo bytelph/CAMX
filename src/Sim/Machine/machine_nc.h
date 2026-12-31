@@ -37,6 +37,7 @@ struct MachineNcBlock {
     bool machineCoords = false; // 本块带 G53
     int workOffset = 0;         // 最近的 G54..G59 -> 54..59; 0=无
     int tool = 1;
+    bool spindleStopped = false;
     double feed = 0.0;
 };
 

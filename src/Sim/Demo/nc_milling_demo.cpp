@@ -19,6 +19,7 @@
 #include "Sim/Render/local_stock_trim.h"
 #include "Sim/Stock/stl_reader.h"
 #include "Sim/Sweep/sweep_roi.h"
+#include "Sim/Sweep/planar_tool_sweep.h"
 #include "Sim/Surface/unified_boundary_surface.h"
 #include "Sim/Tool/tool_factory.h"
 #include "Sim/Tool/tool_mesh.h"
@@ -104,13 +105,14 @@ DexelInterval capsuleSpan(double u, double u0, double d0, double u1, double d1,
     return {lo, hi};
 }
 
-MotionSegmentResult cutFlatLine(TriDexelModel& model, MotionSegmentProcessor& proc,
+MotionSegmentResult cutToolSweep(TriDexelModel& model, MotionSegmentProcessor& proc,
                                 ChunkManager& chunks, TaskPool& pool, const Vec3& a, const Vec3& b,
-                                const NcToolSpec& tool, const Aabb& stock, std::uint64_t id) {
+                                const NcToolSpec& tool, const Aabb& stock, std::uint64_t id,
+                                const PlanarToolSweep* planar = nullptr) {
     const double r = 0.5 * tool.diameter;
     const Vec3 delta = b - a;
     const double length = std::hypot(delta.x, delta.y);
-    const Aabb box{
+    const Aabb box = planar ? planar->bounds() : Aabb{
         {std::min(a.x, b.x) - r, std::min(a.y, b.y) - r, std::min(a.z, b.z)},
         {std::max(a.x, b.x) + r, std::max(a.y, b.y) + r, std::max(a.z, b.z) + tool.length}};
     if (!box.intersects(stock)) {
@@ -139,11 +141,19 @@ MotionSegmentResult cutFlatLine(TriDexelModel& model, MotionSegmentProcessor& pr
         out.depthMax = roi.depthMax;
         out.triDexelBaseVersion = model.version;
         out.motionSegmentId = id;
-        out.singleIntervalVerified = true;
+        out.singleIntervalVerified = !planar;
         out.rays.resize(static_cast<std::size_t>(roi.width) * roi.height);
-        // X/Y 同列所有高度共用区间，Z 方向每行计算一次平面截线。
+        // 圆柱刃部各高度的水平截面相同。每个方向只求一次，球头和圆角部分逐层求交。
+        const double shoulder = box.min.z + tool.cornerRadius;
+        std::vector<DexelIntervals> cylinder;
+        if (planar && axis != DexelAxis::Z && roi.height > 1 &&
+            roi.vMin + (roi.v0 + roi.height - 1) * roi.dv >= shoulder) {
+            cylinder.resize(roi.width);
+            for (int x = 0; x < roi.width; ++x)
+                planar->intersect(axis, roi.uMin + (roi.u0 + x) * roi.du, shoulder, cylinder[x]);
+        }
         std::vector<DexelInterval> spans;
-        if (axis != DexelAxis::Z && (a.z == b.z || length <= 1e-10)) {
+        if (!planar && axis != DexelAxis::Z && (a.z == b.z || length <= 1e-10)) {
             const auto pr = axisProjection(axis);
             const auto p = projectWorld(a, pr), q = projectWorld(b, pr);
             spans.reserve(roi.width);
@@ -155,7 +165,14 @@ MotionSegmentResult cutFlatLine(TriDexelModel& model, MotionSegmentProcessor& pr
             for (int y = first; y < last; ++y) {
                 const double v = roi.vMin + (roi.v0 + y) * roi.dv;
                 const auto row = static_cast<std::size_t>(y) * roi.width;
-                if (axis == DexelAxis::Z && a.z != b.z && length > 1e-10) {
+                if (!cylinder.empty() && v >= shoulder && v <= box.max.z) {
+                    std::copy(cylinder.begin(), cylinder.end(), out.rays.begin() + row);
+                } else if (planar) {
+                    for (int x = 0; x < roi.width; ++x) {
+                        const double u = roi.uMin + (roi.u0 + x) * roi.du;
+                        planar->intersect(axis, u, v, out.rays[row + x]);
+                    }
+                } else if (axis == DexelAxis::Z && a.z != b.z && length > 1e-10) {
                     // Times when the moving disk contains this XY sample.
                     for (int x = 0; x < roi.width; ++x) {
                         const double u = roi.uMin + (roi.u0 + x) * roi.du;
@@ -232,7 +249,7 @@ std::size_t cutFlatBatch(TriDexelModel& model, MotionSegmentProcessor& proc,
         const auto& m = moves[count];
         const auto& a = m.start;
         const auto& b = m.end;
-        if (m.tool != moves->tool || m.kind != NcMoveKind::Linear || a.z != z ||
+        if (m.tool != moves->tool || m.kind != NcMoveKind::Linear || m.spindleStopped || a.z != z ||
             b.z != z || (b - a).lengthSq() <= 1e-18) break;
         lengths[count] = (b - a).length();
         travel += lengths[count];
@@ -542,7 +559,7 @@ struct NcToolRuntime {
 std::map<int, NcToolRuntime> buildToolRuntimes(const NcMillingJob& job,
                                                const NcProgram& program,
                                                std::size_t totalBlocks,
-                                               double dexelStep) {
+                                               double dexelStep, double toolChord = 0) {
     std::set<int> used;
     for (std::size_t i = 0; i < totalBlocks && i < program.moves.size(); ++i)
         used.insert(program.moves[i].tool);
@@ -553,7 +570,7 @@ std::map<int, NcToolRuntime> buildToolRuntimes(const NcMillingJob& job,
         rt.spec = toolSpecFor(job, id);
         rt.profile = makeNcToolProfile(rt.spec);
         rt.toolMesh = revolveProfileWithTolerance(
-            rt.profile, std::clamp(dexelStep * 0.02, 0.005, 0.05));
+            rt.profile, toolChord > 0 ? toolChord : std::clamp(dexelStep * 0.02, 0.005, 0.05));
         out.emplace(id, std::move(rt));
     }
     return out;
@@ -568,9 +585,16 @@ double minUsedToolDiameter(const std::map<int, NcToolRuntime>& tools) {
 } // namespace
 
 NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
-                                 const NcMillingCallbacks& callbacks) {
+                                 const NcMillingCallbacks& input) {
     NcMillingJob job = jobIn;
     NcMillingSummary summary;
+    auto callbacks = input;
+    if (input.onContacts && input.onPreviewPages && jobIn.collision.enabled) {
+        callbacks.onPreviewPages = [&](const auto& progress, const auto& batch) {
+            input.onContacts(summary.collisions, summary.effectiveDexelStep);
+            return input.onPreviewPages(progress, batch);
+        };
+    }
     try {
         if (job.ncPath.empty() || job.blankStlPath.empty()) {
             summary.message = "NC 或毛坯 STL 路径为空";
@@ -614,6 +638,12 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                               "多轴/五轴程序请使用机床仿真";
             return summary;
         }
+        if (job.collision.enabled && (ncProgram.unsupported || program.unsupportedArcBlocks ||
+            std::any_of(ncProgram.blocks.begin(), ncProgram.blocks.end(),
+                        [](const auto& block) { return block.machineCoords; }))) {
+            summary.collisions.incomplete = true;
+            summary.collisions.warning = "部分指令或机床坐标段未检查";
+        }
         std::size_t totalBlocks = program.moves.size();
         if (job.maxBlocks > 0) totalBlocks = std::min(totalBlocks, job.maxBlocks);
         if (totalBlocks == 0) {
@@ -630,7 +660,34 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             return summary;
         }
         if (callbacks.onStockMesh) callbacks.onStockMesh(stl.mesh);
-        if (job.adaptGridToSmallTool) {
+        if (job.collision.enabled && job.dataModel == SimulationModelKind::ZMap) {
+            // A height field would delete material above the flute in a lateral
+            // undercut. Select the volumetric model before the first motion.
+            const double top = stl.mesh.boundingBox().max.z;
+            const bool deep = std::any_of(program.moves.begin(), program.moves.begin()+totalBlocks,
+                [&](const NcMove& m) {
+                    return m.kind != NcMoveKind::Rapid && !m.spindleStopped &&
+                        std::min(m.start.z,m.end.z)+toolSpecFor(job,m.tool).length < top-1e-8;
+                });
+            if (deep || !isAxisAlignedBox(stl.mesh)) {
+                job.dataModel = SimulationModelKind::TriDexel;
+                status(callbacks, "碰撞检查使用 Tri-Dexel 保留多层材料");
+            }
+        }
+        const bool automatic = job.dataModel == SimulationModelKind::TriDexel &&
+                               job.cutTolerance != 0;
+        if (automatic) {
+            summary.precision = planTriDexel(job, program, totalBlocks, stl.mesh.boundingBox(),
+                                             !isAxisAlignedBox(stl.mesh));
+            const auto& plan = summary.precision;
+            if (callbacks.onPrecision) callbacks.onPrecision(plan);
+            if (!plan.error.empty()) {
+                summary.message = plan.error;
+                return summary;
+            }
+            job.dexelStep = plan.gridStep;
+            job.arcSagittaTolerance = plan.arcSagitta;
+        } else if (job.adaptGridToSmallTool) {
             double minD = 1e300;
             for (std::size_t i = 0; i < totalBlocks && i < program.moves.size(); ++i)
                 minD = std::min(minD, toolSpecFor(job, program.moves[i].tool).diameter);
@@ -646,18 +703,21 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             }
         }
         summary.effectiveDexelStep = job.dexelStep;
+        if (!job.finalOnlyBatch && callbacks.onPath)
+            callbacks.onPath(program.moves, job.dexelStep, isAxisAlignedBox(stl.mesh), job.dataModel);
 
         if (job.dataModel == SimulationModelKind::TriDexel) {
             // ---- Tri-Dexel 三轴分支（用户在下拉框选择 Tri-Dexel）----
             status(callbacks, "生成 Tri-Dexel 毛坯…");
             const Clock::time_point tStockTri = Clock::now();
-            MeshStockResult stockResult = makeStockFromMesh(stl.mesh, job.dexelStep);
+            MeshStockResult stockResult = makeStockFromMesh(stl.mesh, job.dexelStep, automatic);
             summary.stockBuildSeconds = secondsSince(tStockTri);
             if (!stockResult.ok) {
                 summary.message = stockResult.error;
                 return summary;
             }
             TriDexelModel model = std::move(stockResult.model);
+            CollisionDetector detector(job.collision, summary.collisions, model);
             const Aabb stockAabb = triDexelModelAabb(model);
             if (stockAabb.empty()) {
                 summary.message = "毛坯包围盒为空";
@@ -667,6 +727,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             summary.exportChunkSize = job.chunkSize;
             summary.exportLayoutBounds = stockAabb;
             summary.exportTwoPointFiveAxis = false;
+            if (!job.finalOnlyBatch && callbacks.onTriStock)
+                callbacks.onTriStock(model, stockAabb);
             LocalStockTrim trim;
             FlatSweepHistory finishing;
             bool repeatedProfile = false;
@@ -714,11 +776,12 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                                 GeometryTolerance{}, surface);
 
             std::map<int, NcToolRuntime> tools =
-                buildToolRuntimes(job, program, totalBlocks, job.dexelStep);
+                buildToolRuntimes(job, program, totalBlocks, job.dexelStep, summary.precision.toolChord);
             int activeTool = program.moves.empty() ? tools.begin()->first
                                                    : program.moves.front().tool;
             const NcToolRuntime& firstToolRt = tools.at(activeTool);
             summary.toolMesh = firstToolRt.toolMesh.mesh;
+            if (callbacks.onToolNumber) callbacks.onToolNumber(activeTool);
             if (callbacks.onToolMesh) callbacks.onToolMesh(firstToolRt.toolMesh.mesh);
 
             const Vec3 toolAxis{0.0, 0.0, 1.0};
@@ -802,6 +865,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             Aabb cut{{1, 1, 1}, {0, 0, 0}};
             const bool preview = callbacks.onPreviewPages || callbacks.onPreview;
             auto applyResult = [&](const MotionSegmentResult& r) {
+                if (job.collision.enabled && !r.changedRays.empty()) detector.invalidate(r.changedRegion);
                 if (!r.changedRays.empty() && !r.changedRegion.empty()) {
                     if (cut.empty()) cut = r.changedRegion;
                     for (int k = 0; k < 3; ++k) {
@@ -825,6 +889,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                     ++summary.appliedMoves;
                 } else {
                     ++summary.rejectedMoves;
+                if (job.collision.enabled) summary.collisions.incomplete = true;
                     if (summary.message.empty()) summary.message = r.message;
                 }
             };
@@ -892,22 +957,65 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                     if (move.tool != activeTool) {
                         if (!finishFrame()) return returnCancelled();
                         activeTool = move.tool;
+                        if (callbacks.onToolNumber) callbacks.onToolNumber(activeTool);
                         if (callbacks.onToolMesh)
                             callbacks.onToolMesh(rt.toolMesh.mesh);
+                    }
+                    SegmentPrecision segment;
+                    if (automatic) {
+                        segment = planSegment(summary.precision, move,
+                                              rt.spec.diameter, rt.spec.cornerRadius);
+                        if (segment.poseStep > 0) proc.setLinearStep(segment.poseStep);
                     }
                     const ToolPose startPose = makeToolPose(move.start, toolAxis);
                     const ToolPose endPose = makeToolPose(move.end, toolAxis);
                     std::size_t advance = 1;
+                    const auto recordChange = [&](const MotionSegmentResult& r, double first,
+                                                  double end, std::size_t count) {
+                        if (animate && callbacks.onTriChange && !r.changedRays.empty())
+                            callbacks.onTriChange(model,r.changedRays,r.changedRegion,
+                                                  first,end,&move,count,rt.spec);
+                    };
+                    detector.checkMove(move, rt.spec.diameter, rt.spec.length, rt.spec.cornerRadius,
+                                       static_cast<int>(i + 1));
                     const bool rapidAboveStock =
                         move.kind == NcMoveKind::Rapid &&
                         std::min(move.start.z, move.end.z) > stockTop + 1e-9;
-                    if (rapidAboveStock ||
+                    if ((job.collision.enabled && (move.spindleStopped || move.kind == NcMoveKind::Rapid)) ||
+                        rapidAboveStock ||
                         (!job.includeRapids && move.kind == NcMoveKind::Rapid)) {
                         ++summary.skippedRapids;
+                    } else if (automatic && (move.kind == NcMoveKind::Arc || !segment.analyticFlat) &&
+                               PlanarToolSweep::supports(move, rt.spec.cornerRadius, rt.spec.length)) {
+                        const auto t0 = Clock::now();
+                        const PlanarToolSweep sweep(move, rt.spec.diameter * .5,
+                                                     rt.spec.cornerRadius, rt.spec.length);
+                        const auto result = cutToolSweep(model, proc, chunks, pool, move.start,
+                                                         move.end, rt.spec, stockAabb, ++segmentId, &sweep);
+                        if (move.kind == NcMoveKind::Arc) ++summary.analyticArcs;
+                        else ++summary.analyticRoundedLines;
+                        if (!result.changedRays.empty()) {
+                            canTrim = false;
+                            finishing.disable();
+                            if (preserveStock) {
+                                // 非箱形毛坯的原面裁剪仍需折线历史，材料区间由解析扫掠直接产生。
+                                auto options = flatten;
+                                options.sagittaTolerance = segment.arcSagitta;
+                                const auto points = flattenArc(move, options);
+                                for (std::size_t j = 1; j < points.size(); ++j)
+                                    trim.add(makeToolPose(points[j-1], toolAxis),
+                                             makeToolPose(points[j], toolAxis),
+                                             rt.spec.diameter, rt.spec.cornerRadius, rt.spec.length);
+                            }
+                        }
+                        simSeconds += secondsSince(t0);
+                        recordChange(result,i,i+1,1);
+                        applyResult(result);
                     } else if (move.kind == NcMoveKind::Arc) {
                         const bool flat = rt.spec.cornerRadius <= 1e-9;
                         auto chord = flatten;
-                        if (flat) chord.sagittaTolerance = std::min(chord.sagittaTolerance, .002);
+                        if (automatic) chord.sagittaTolerance = segment.arcSagitta;
+                        else if (flat) chord.sagittaTolerance = std::min(chord.sagittaTolerance, .002);
                         const bool full = move.start == move.end;
                         const double orbit = std::hypot(move.start.x - move.arcCenter.x,
                                                         move.start.y - move.arcCenter.y);
@@ -941,7 +1049,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                             if (!n) {
                                 n = 1;
                                 r = flat
-                                        ? cutFlatLine(model, proc, chunks, pool, points[k],
+                                        ? cutToolSweep(model, proc, chunks, pool, points[k],
                                                       points[k + 1], spec, stockAabb, segmentId + 1)
                                         : proc.process(model, rt.profile, rt.toolMesh,
                                                        makeToolPose(points[k], toolAxis),
@@ -971,6 +1079,8 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                             }
                             k += n;
                             simSeconds += secondsSince(t0);
+                            recordChange(r,i+double(k-n)/(points.size()-1),
+                                         i+double(k)/(points.size()-1),1);
                             applyResult(r);
                         }
                     } else {
@@ -979,17 +1089,24 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                             rt.spec.cornerRadius <= 1e-9 && move.start.z == move.end.z &&
                             (move.end - move.start).lengthSq() > 1e-18;
                         MotionSegmentResult r;
-                        const auto count = planarLine
+                        // Above this height the non-cutting parts cannot touch stock.
+                        // Fixture tests in a batch are independent of material removal.
+                        const auto count = planarLine &&
+                            (!job.collision.enabled || move.start.z + rt.spec.length >= stockTop)
                             ? cutFlatBatch(model, proc, chunks, &move, totalBlocks - i,
                                            rt.spec, stockAabb, segmentId + 1, r)
                             : 0;
                         if (count) {
+                            if (job.collision.enabled)
+                                for (std::size_t j = 1; j < count; ++j)
+                                    detector.checkMove(program.moves[i+j], rt.spec.diameter, rt.spec.length,
+                                                       rt.spec.cornerRadius, static_cast<int>(i+j+1));
                             advance = count;
                             summary.appliedMoves += count - 1;
                             summary.processCalls += count - 1;
                         } else {
                             r = planarLine || (rt.spec.cornerRadius <= 1e-9 && move.start.z != move.end.z)
-                                ? cutFlatLine(model, proc, chunks, pool, move.start, move.end,
+                                ? cutToolSweep(model, proc, chunks, pool, move.start, move.end,
                                               rt.spec, stockAabb, segmentId + 1)
                                 : proc.process(model, rt.profile, rt.toolMesh, startPose, endPose,
                                                segmentId + 1, &chunks);
@@ -1021,6 +1138,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                         }
                         segmentId += advance;
                         simSeconds += secondsSince(t0);
+                        recordChange(r,i,i+advance,advance);
                         applyResult(r);
                     }
                     i += advance;
@@ -1111,7 +1229,10 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             return summary;
         }
 
-        constexpr double kFrameBudgetMs = 8.0;
+        // With a separate box preview, the GUI interpolates between these checkpoints.
+        // Avoid remeshing every 8 ms. Keep the original cadence for other consumers.
+        const double frameBudgetMs = !job.finalOnlyBatch && callbacks.onPath &&
+                                    isAxisAlignedBox(stl.mesh) ? 64.0 : 8.0;
         status(callbacks, "生成 Z-MAP 毛坯…");
         const Clock::time_point tStock = Clock::now();
         ZMapStockResult stockResult = makeZMapStockFromMesh(stl.mesh, job.dexelStep);
@@ -1121,6 +1242,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
             return summary;
         }
         ZMapModel model = std::move(stockResult.model);
+        CollisionDetector detector(job.collision, summary.collisions, model);
         const Aabb stockAabb = model.bounds();
         if (stockAabb.empty()) {
             summary.message = "毛坯包围盒为空";
@@ -1164,6 +1286,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                                                : program.moves.front().tool;
         const NcToolRuntime& firstToolRt = tools.at(activeTool);
         summary.toolMesh = firstToolRt.toolMesh.mesh;
+        if (callbacks.onToolNumber) callbacks.onToolNumber(activeTool);
         if (callbacks.onToolMesh) callbacks.onToolMesh(firstToolRt.toolMesh.mesh);
 
         const Vec3 toolAxis{0.0, 0.0, 1.0};
@@ -1216,6 +1339,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                 ++applied;
                 if (r.changedCells > 0) {
                     const Clock::time_point tMark = Clock::now();
+                    detector.invalidate(r.changedRegion);
                     chunks.markDirtyZMap(r.changedRegion, model.version);
                     summary.chunkMarkSeconds += secondsSince(tMark);
                 }
@@ -1223,6 +1347,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                 ++applied;
             } else {
                 ++summary.rejectedMoves;
+                if (job.collision.enabled) summary.collisions.incomplete = true;
                 if (summary.message.empty())
                     summary.message = r.message.empty() ? "Z-MAP 扫掠失败" : r.message;
             }
@@ -1251,7 +1376,7 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                     const double elapsedMs =
                         std::chrono::duration<double, std::milli>(Clock::now() - frameStart)
                             .count();
-                    if (elapsedMs >= kFrameBudgetMs) break;
+                    if (elapsedMs >= frameBudgetMs) break;
                 }
                 if (callbacks.cancelled && callbacks.cancelled())
                     return returnCancelled();
@@ -1261,14 +1386,18 @@ NcMillingSummary runNcMillingJob(const NcMillingJob& jobIn,
                     toolIt != tools.end() ? toolIt->second : firstToolRt;
                 if (move.tool != activeTool) {
                     activeTool = move.tool;
+                    if (callbacks.onToolNumber) callbacks.onToolNumber(activeTool);
                     if (callbacks.onToolMesh) callbacks.onToolMesh(rt.toolMesh.mesh);
                 }
                 const ToolPose startPose = makeToolPose(move.start, toolAxis);
                 const ToolPose endPose = makeToolPose(move.end, toolAxis);
+                detector.checkMove(move, rt.spec.diameter, rt.spec.length, rt.spec.cornerRadius,
+                                   static_cast<int>(i + 1));
                 const bool rapidAboveStock =
                     move.kind == NcMoveKind::Rapid &&
                     std::min(move.start.z, move.end.z) > stockTop + 1e-9;
-                if (rapidAboveStock ||
+                if ((job.collision.enabled && (move.spindleStopped || move.kind == NcMoveKind::Rapid)) ||
+                        rapidAboveStock ||
                     (!job.includeRapids && move.kind == NcMoveKind::Rapid)) {
                     ++summary.skippedRapids;
                 } else if (move.kind == NcMoveKind::Arc) {

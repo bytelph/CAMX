@@ -234,6 +234,7 @@ Program HeidenhainDialect::parse(const std::string& rawText,
 
     bool inch = false;
     int activeTool = 1;
+    bool spindleStopped = false;
     bool tcpActive = false;
     double modalFeed = 0.0;
     double curX = 0.0, curY = 0.0, curZ = 0.0; // 当前编程位置(mm),用于圆弧圆心偏移
@@ -376,6 +377,7 @@ Program HeidenhainDialect::parse(const std::string& rawText,
             for (const HWord& w : tokenizeArgs(line)) {
                 if (w.letters == "M" && w.hasValue) {
                     const long m = std::lround(w.value);
+                    if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
                     if (m == 128) tcpActive = true;
                     else if (m == 129) tcpActive = false;
                 }
@@ -419,6 +421,12 @@ Program HeidenhainDialect::parse(const std::string& rawText,
             block.plane = Plane::XY;
             block.line = lineNo;
             block.tool = activeTool;
+            for (const auto& w : tokenizeArgs(line)) {
+                if (w.letters != "M" || !w.hasValue) continue;
+                const auto m = std::lround(w.value);
+                if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
+            }
+            block.spindleStopped = spindleStopped;
             block.rtcp = tcpActive;
             block.feed = modalFeed;
             bool hasAny = false;
@@ -477,6 +485,12 @@ Program HeidenhainDialect::parse(const std::string& rawText,
             Block block;
             block.line = lineNo;
             block.tool = activeTool;
+            for (const auto& w : tokenizeArgs(line)) {
+                if (w.letters != "M" || !w.hasValue) continue;
+                const auto m = std::lround(w.value);
+                if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
+            }
+            block.spindleStopped = spindleStopped;
             block.rtcp = tcpActive;
             const double scale = inch ? 25.4 : 1.0;
             bool hasAny = false;

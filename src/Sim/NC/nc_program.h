@@ -31,7 +31,9 @@ struct NcMove {
     bool clockwise = false; // G2=true, G3=false
     bool helical = false;   // 圆弧中 Z 变化
     std::uint32_t line = 0; // 1-based 源文件行号
-    int tool = 1;           // 当前生效的刀具号（T 地址 + M06）
+    int tool = 1;
+    bool spindleStopped = false;
+    double feed = 0.0; // modal mm/min for presentation
 };
 
 struct NcProgram {
@@ -63,6 +65,9 @@ struct ArcFlattenOptions {
     double maxAngleRad = 0.17453292519943295; // 10°
     int maxSegments = 4096;
 };
+
+// 规划时检查段数上限，无需生成折线。
+double requiredArcSegments(const NcMove& move, const ArcFlattenOptions& options);
 
 // 把圆弧离散为折线点(含首尾)。起终点半径不一致时半径随转角线性过渡,保留两端点。
 // 非 Arc 输入返回 {start, end}。

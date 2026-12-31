@@ -696,6 +696,9 @@ public:
         viewport->m_input->pendingSimPageRemovals.clear();
         viewport->m_input->pendingSimPageFit = false;
         viewport->m_input->pendingSimToolMesh.reset();
+        viewport->m_input->fixture.reset();
+        viewport->m_input->contacts.clear();
+        viewport->m_input->resetContacts=false;
         viewport->m_input->pendingSimToolPose.reset();
         viewport->m_input->pendingSimSweptVolume.reset();
         viewport->m_input->pendingSimSweptClear = false;
@@ -794,6 +797,8 @@ public:
             this->applySimulationToolVisibility(m_input.pendingSimToolVisible != 0);
             m_input.pendingSimToolVisible = -1;
         }
+        const bool pagesChanged=bool(m_input.pendingSimPageSet) || !m_input.pendingSimPageUpserts.empty()
+                                || !m_input.pendingSimPageRemovals.empty();
         if (m_input.pendingSimToolMesh) {
             this->setSimulationTool(*m_input.pendingSimToolMesh);
             m_input.pendingSimToolMesh.reset();
@@ -853,6 +858,13 @@ public:
             m_input.pendingSimPageUpserts.clear();
             m_input.pendingSimPageRemovals.clear();
         }
+        if (m_input.fixture) {
+            m_fixtureMesh = std::move(m_input.fixture);
+            replaceOverlay(m_fixtureObject, *m_fixtureMesh, true);
+        }
+        if (m_input.resetContacts || !m_input.contacts.empty() ||
+            (!m_contacts.empty() && pagesChanged))
+            updateContacts(pagesChanged);
         if (m_input.pendingSimWorkpiece) {
             m_lastSimWorkpiece = m_input.pendingSimWorkpiece; // 供着色模式切换时重建
             this->setSimulationWorkpiece(*m_input.pendingSimWorkpiece,
@@ -1145,11 +1157,148 @@ private:
 
     // —— 仿真工件/刀具显示（独立于 m_currentObjects，不影响导入/导出/显示模式）——
     // 刀具模板网格只设置一次;位姿每段更新。
+    void replaceOverlay(Mayo::GraphicsObjectPtr& obj, const camx::sim::TriMesh& mesh,
+                        bool fixture = false)
+    {
+        if (!obj.IsNull()) m_scene->eraseObject(obj);
+        obj = {};
+        if (mesh.triangles.empty()) return;
+        auto shape = Mayo::shapeFromTriMesh(mesh);
+        if (shape.IsNull()) return;
+        obj = Mayo::createDisplayObject(shape);
+        if (obj.IsNull()) return;
+        configureMachineObject(obj, fixture ? Quantity_Color(.32, .41, .52, Quantity_TOC_RGB)
+                                            : Quantity_Color(1., .005, .005, Quantity_TOC_RGB), 0.);
+        m_scene->setObjectTransformation(obj, gpTrsfFromMat4(m_simPagesPose));
+        addNonSelectableObject(obj);
+    }
+
+    void updateContacts(bool pagesChanged)
+    {
+        using namespace camx::sim;
+        const bool reset=m_input.resetContacts;
+        if (reset) {
+            m_contacts.clear();
+            m_fixtureMarks={};
+            m_stockMarks.clear();
+        }
+        const auto first=m_contacts.size();
+        for (auto& event:m_input.contacts) m_contacts.push_back(std::move(event));
+        m_input.contacts.clear();
+        m_input.resetContacts=false;
+        const double radius=m_input.collisionRadius;
+        bool fixtureChanged=reset;
+        for (size_t k=first;k<m_contacts.size();++k) {
+            const auto& e=*m_contacts[k];
+            if (e.fixture>=0 && m_fixtureMesh) {
+                appendContactSurface(m_fixtureMarks,*m_fixtureMesh,e,radius*.4);
+                fixtureChanged=true;
+            }
+        }
+        if (fixtureChanged) replaceOverlay(m_fixtureOverlay,m_fixtureMarks);
+        bool dirty=reset;
+        if (pagesChanged) {
+            for (auto it=m_stockMarks.begin();it!=m_stockMarks.end();) {
+                if (!m_simPages.count(it->first)) {
+                    dirty=true;
+                    it=m_stockMarks.erase(it);
+                } else ++it;
+            }
+        }
+        if (pagesChanged || first!=m_contacts.size()) {
+            const Vec3 pad{radius,radius,radius};
+            for (const auto& kv:m_simPages) {
+                const auto& page=kv.second;
+                if (!page.mesh) continue;
+                auto& cache=m_stockMarks[kv.first];
+                const bool changed=cache.source.lock()!=page.mesh;
+                if (changed) {
+                    if (!cache.mesh.triangles.empty()) dirty=true;
+                    cache.source=page.mesh;
+                    cache.mesh={};
+                }
+                const Aabb bounds{page.bounds.min-pad,page.bounds.max+pad};
+                for (size_t k=changed?0:first;k<m_contacts.size();++k) {
+                    const auto& e=*m_contacts[k];
+                    if (e.fixture>=0 || !std::any_of(e.sweeps.begin(),e.sweeps.end(),
+                        [&](const auto& s){return bounds.intersects(s.box);})) continue;
+                    appendContactSurface(cache.mesh,*page.mesh,e,radius*.4);
+                    dirty=true;
+                }
+            }
+        }
+        if (dirty) {
+            TriMesh target;
+            for (const auto& item:m_stockMarks) {
+                const auto& mesh=item.second.mesh;
+                const auto base=static_cast<uint32_t>(target.vertices.size());
+                target.vertices.insert(target.vertices.end(),mesh.vertices.begin(),mesh.vertices.end());
+                for (auto f:mesh.triangles) target.triangles.push_back({base+f[0],base+f[1],base+f[2]});
+            }
+            replaceOverlay(m_targetOverlay,target);
+            if (!m_simPagesVisible && !m_targetOverlay.IsNull()) m_scene->eraseObject(m_targetOverlay);
+        }
+        m_view->Invalidate();
+    }
+
+    // Library revolved profiles and materials, anchored at the SIM tip (Z=0).
+    std::vector<Mayo::GraphicsObjectPtr> makeSimulationParts()
+    {
+        std::vector<Mayo::GraphicsObjectPtr> objects;
+        for (const auto& s:m_input.simSections) {
+            const double z=s.bottom,h=s.top;
+            if (h<=z || s.r0<=0 || s.r1<=0) return {};
+            const double c=std::clamp(s.corner,0.,std::min(s.r0,h-z));
+            std::vector<TopoDS_Edge> edges{lineEdge(0,h,s.r1,h)};
+            if (h>z+c+1e-7) edges.push_back(lineEdge(s.r1,h,s.r0,z+c));
+            if (c>1e-7) {
+                const double d=c*std::sqrt(.5);
+                edges.push_back(arcEdge(gp_Pnt(s.r0,0,z+c),gp_Pnt(s.r0-c+d,0,z+c-d),
+                                        gp_Pnt(s.r0-c,0,z)));
+            }
+            if (s.r0>c+1e-7) edges.push_back(lineEdge(s.r0-c,z,0,z));
+            edges.push_back(lineEdge(0,z,0,h));
+            auto shape=revolveEdges(edges);
+            if (shape.IsNull()) return {};
+            Mayo::meshShape(shape);
+            auto object=Mayo::createDisplayObject(shape);
+            auto ais=Mayo::OccHandle<AIS_Shape>::DownCast(object);
+            if (ais.IsNull()) return {};
+            const bool cutter=s.part==camx::sim::ToolPart::Cutter;
+            const bool holder=s.part==camx::sim::ToolPart::Holder;
+            ais->SetMaterial(cutter?metalGold():holder?metalDarkGray():metalSilver());
+            ais->SetColor(cutter?Quantity_Color(.85,.62,.06,Quantity_TOC_RGB):
+                          holder?Quantity_Color(.23,.26,.30,Quantity_TOC_RGB):
+                                 Quantity_Color(.55,.58,.63,Quantity_TOC_RGB));
+            ais->SetDisplayMode(AIS_Shaded);
+            objects.push_back(object);
+        }
+        return objects;
+    }
+
     void setSimulationTool(const camx::sim::TriMesh& mesh)
     {
+        for (auto& o:m_simParts) m_scene->eraseObject(o);
+        m_simParts.clear();
+        m_activeTool=m_input.simToolNumber;
         if (!m_simTool.IsNull()) {
             m_scene->eraseObject(m_simTool);
             m_simTool = Mayo::GraphicsObjectPtr();
+        }
+        if (!m_input.simSections.empty()) {
+            auto& cache=m_partCache[m_activeTool];
+            if (cache.empty()) {
+                try { cache=makeSimulationParts(); }
+                catch (const Standard_Failure&) { cache.clear(); }
+            }
+            if (!cache.empty()) {
+                m_simTool=cache.front();
+                m_simParts.assign(cache.begin()+1,cache.end());
+                applySimulationToolTransform();
+                if (m_simToolVisible) for (auto& o:cache) addNonSelectableObject(o);
+                m_view->Invalidate();
+                return;
+            }
         }
         const TopoDS_Shape shape = Mayo::shapeFromTriMesh(mesh);
         if (shape.IsNull()) {
@@ -1172,6 +1321,10 @@ private:
     {
         if (m_simToolVisible == on) return;
         m_simToolVisible = on;
+        for (auto& o:m_simParts) {
+            if (on) addNonSelectableObject(o);
+            else m_scene->eraseObject(o);
+        }
         if (!m_simTool.IsNull()) {
             if (on)
                 addNonSelectableObject(m_simTool);
@@ -1444,6 +1597,8 @@ private:
         if (identity && !m_simPagesPoseActive) return;
         m_simPagesPose = pose;
         m_simPagesPoseActive = !identity;
+        for (auto& obj : {m_fixtureObject, m_targetOverlay, m_fixtureOverlay})
+            if (!obj.IsNull()) m_scene->setObjectTransformation(obj, gpTrsfFromMat4(pose));
         const gp_Trsf trsf = gpTrsfFromMat4(pose);
         for (auto& kv : m_simPages) {
             if (!kv.second.stock.IsNull())
@@ -1461,6 +1616,10 @@ private:
     {
         if (m_simPagesVisible == on) return;
         m_simPagesVisible = on;
+        if (!m_targetOverlay.IsNull()) {
+            if (on) addNonSelectableObject(m_targetOverlay);
+            else m_scene->eraseObject(m_targetOverlay);
+        }
         for (auto& kv : m_simPages) {
             SimPageEntry& page = kv.second;
             for (const Mayo::GraphicsObjectPtr& obj : {page.stock, page.cut}) {
@@ -1646,6 +1805,16 @@ private:
 
     void clearSimulation()
     {
+        m_fixtureMesh.reset();
+        for (auto& o:m_simParts) m_scene->eraseObject(o);
+        m_partCache.clear();
+        m_simParts.clear();
+        m_contacts.clear();
+        m_stockMarks.clear();
+        m_fixtureMarks={};
+        replaceOverlay(m_fixtureOverlay,{});
+        replaceOverlay(m_fixtureObject, {});
+        replaceOverlay(m_targetOverlay, {});
         this->clearSimulationSweptVolume();
         this->eraseSimulationWorkpiece();
         this->eraseAllSimulationPages();
@@ -1811,6 +1980,7 @@ private:
         const camx::sim::Mat4 world =
             m_simPagesPoseActive ? (m_simPagesPose * local) : local;
         m_scene->setObjectTransformation(m_simTool, gpTrsfFromMat4(world));
+        for (auto& o:m_simParts) m_scene->setObjectTransformation(o,gpTrsfFromMat4(world));
     }
 
     // 毛坯(工件坐标系内网格,青蓝色半透明)。
@@ -2795,6 +2965,19 @@ private:
     Mayo::GraphicsObjectPtr m_simWorkpiece;                     // 仿真工件（独立于导入模型）
     Mayo::GraphicsObjectPtr m_simWorkpieceCut;                  // 仿真工件切削表面（异色）
     bool m_simStockPickable = false;                            // 毛坯分块悬停高亮（普通仿真）
+    Mayo::GraphicsObjectPtr m_fixtureObject, m_targetOverlay;
+    std::shared_ptr<const camx::sim::TriMesh> m_fixtureMesh;
+    int m_activeTool=0;
+    std::vector<Mayo::GraphicsObjectPtr> m_simParts;
+    std::map<int,std::vector<Mayo::GraphicsObjectPtr>> m_partCache;
+    std::vector<std::shared_ptr<const camx::sim::CollisionEvent>> m_contacts;
+    Mayo::GraphicsObjectPtr m_fixtureOverlay;
+    camx::sim::TriMesh m_fixtureMarks;
+    struct PageMarks {
+        std::weak_ptr<const camx::sim::TriMesh> source;
+        camx::sim::TriMesh mesh;
+    };
+    std::map<camx::sim::ChunkCoord,PageMarks> m_stockMarks;
     Mayo::GraphicsObjectPtr m_simTool;                          // 仿真刀具（独立于导入模型）
     bool m_simToolVisible = true;                               // 仿真刀具是否显示（偏好，不随场景清除）
     Mayo::GraphicsObjectPtr m_simSwept;                         // 扫掠体（半透明透视）
@@ -3141,8 +3324,29 @@ void GraphicsViewport::publishCameraSnapshot(const camx::sim::ViewCameraSnapshot
     m_cameraSnapshot = snapshot;
 }
 
-void GraphicsViewport::simulationSetToolMesh(const camx::sim::TriMesh& mesh)
+void GraphicsViewport::simulationSetFixture(std::shared_ptr<const camx::sim::TriMesh> mesh)
 {
+    m_input->fixture = std::move(mesh);
+    update();
+}
+
+void GraphicsViewport::simulationCollision(const camx::sim::CollisionEvent& event, double radius)
+{
+    if (radius<=0) {
+        m_input->contacts.clear();
+        m_input->resetContacts=true;
+    } else {
+        m_input->contacts.push_back(std::make_shared<camx::sim::CollisionEvent>(event));
+        m_input->collisionRadius=radius;
+    }
+    update();
+}
+
+void GraphicsViewport::simulationSetToolMesh(const camx::sim::TriMesh& mesh,int number,
+                                             const std::vector<camx::sim::ToolSection>& parts)
+{
+    m_input->simToolNumber=number;
+    m_input->simSections=parts;
     if (m_feed) m_feed->onSimulationSetToolMesh(mesh);
     m_input->pendingSimToolMesh = std::make_shared<camx::sim::TriMesh>(mesh);
     update();
@@ -3181,6 +3385,9 @@ void GraphicsViewport::simulationClear()
 {
     if (m_feed) m_feed->onSimulationClear();
     m_input->pendingSimClear = true;
+    m_input->fixture.reset();
+    m_input->contacts.clear();
+    m_input->resetContacts=true;
     m_input->pendingSimWorkpiece.reset();
     m_input->pendingSimStockReference.reset();
     m_input->pendingSimPageSet.reset();

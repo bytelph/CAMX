@@ -663,6 +663,28 @@ Window {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            CheckBox {
+                id: collisionCheck
+                text: "碰撞检查"
+                checked: dlg.ownerWindow ? dlg.ownerWindow.collisionEnabled : true
+                onToggled: if (dlg.ownerWindow) dlg.ownerWindow.collisionEnabled = checked
+                ToolTip.visible: hovered
+                ToolTip.text: "按项目刀号读取刀杆、刀柄，夹具使用项目树中的 STL。快移和主轴停转时仅检测。"
+            }
+            CheckBox {
+                text: "碰撞暂停"
+                enabled: collisionCheck.checked && dlg.ownerWindow && !dlg.ownerWindow.simulationFinalOnly
+                checked: dlg.ownerWindow ? dlg.ownerWindow.pauseOnContact : false
+                onToggled: dlg.ownerWindow.pauseOnContact = checked
+            }
+            CheckBox {
+                text: "按进给播放"
+                enabled: dlg.ownerWindow && !dlg.ownerWindow.simulationFinalOnly
+                checked: dlg.ownerWindow ? dlg.ownerWindow.feedPlayback : false
+                onToggled: dlg.ownerWindow.feedPlayback = checked
+                ToolTip.visible: hovered
+                ToolTip.text: "按 F 值播放，快移按 12000 mm/min，未指定 F 时按 1200 mm/min。未勾选时加速演示。"
+            }
             Item { Layout.fillWidth: true }
             DialogButton {
                 text: "取消"

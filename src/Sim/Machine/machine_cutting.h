@@ -1,4 +1,5 @@
 #pragma once
+#include "Sim/Collision/collision.h"
 
 // 机床仿真材料去除 job（Qt-free / OCCT-free）。
 //
@@ -37,9 +38,13 @@ struct MachineCutSegment {
     ToolPose start;
     ToolPose end;
     MachineCutToolSpec tool;
+    bool cutting = true;
+    int toolNumber = 1;
+    std::uint32_t line = 0;
 };
 
 struct MachineCuttingJob {
+    CollisionOptions collision;
     std::shared_ptr<const TriMesh> stockMesh; // 工件坐标系内闭合毛坯网格
     std::vector<MachineCutSegment> segments;
     // 与 segments 对齐的轨迹采样下标（用于进度/机床动画同步）；为空时按段序号。
@@ -68,9 +73,11 @@ struct MachineCuttingCallbacks {
     std::function<bool(const MachineCuttingProgress&, const ChunkPageBatch&)>
         onPreviewPages;
     std::function<bool()> cancelled;
+    std::function<void(const CollisionReport&, double)> onContacts;
 };
 
 struct MachineCuttingSummary {
+    CollisionReport collisions;
     bool ok = false;
     bool cancelled = false;
     std::string message;
