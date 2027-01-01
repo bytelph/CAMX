@@ -104,9 +104,10 @@ Rectangle {
             { name: "仿真", actions: ["开始仿真", "停止仿真"] },
             { name: "模式", widget: "simMode" },
             { name: "机床", widget: "simMachine" },
-            { name: "三轴切削", widget: "actionGrid", columns: 3,
+            { name: "三轴切削", widget: "actionGrid", columns: 4,
               actions: ["3轴综合测试", "3轴双刀测试", "平底刀铣圆",
-                        "平底刀铣方", "平底刀铣三角", "球头竖直下刀"] },
+                        "平底刀铣方", "平底刀铣三角", "平底刀铣S线",
+                        "球头竖直下刀"] },
             { name: "五轴切削", actions: ["S件加工仿真"] },
             { name: "实测案例", actions: ["NC 文件仿真…", "机床仿真…"] },
             { name: "模型 / 精度", widget: "simModelPrecision" },
@@ -144,7 +145,8 @@ Rectangle {
             { name: "显示模式", widget: "displayMode" },
             { name: "拾取", widget: "pickMode" },
             { name: "显示", widget: "display" },
-            { name: "导航", actions: ["前视", "俯视", "侧视", "等轴测"] }
+            { name: "导航", actions: ["前视", "俯视", "侧视", "等轴测"] },
+            { name: "网页", actions: ["网页 3D"] }
         ]},
         { title: "配置", groups: [
             { name: "系统", actions: ["单位", "语言", "路径"] },
@@ -204,6 +206,7 @@ Rectangle {
         case "俯视":     return "top"
         case "侧视":     return "side"
         case "等轴测":   return "cube"
+        case "网页 3D":  return "cube"
 
         case "创建几何": return "cube"
         case "毛坯": return "stock"
@@ -333,6 +336,7 @@ Rectangle {
         case "平底刀铣圆": return "play"
         case "平底刀铣方": return "play"
         case "平底刀铣三角": return "play"
+        case "平底刀铣S线": return "play"
         case "球头竖直下刀": return "play"
         case "NC 文件仿真…": return "play"
         case "机床仿真…": return "play"
@@ -465,6 +469,10 @@ Rectangle {
             WindowManager.exportModel(target)
         else if (text === "保存" || text === "另存为")
             WindowManager.saveProject(target)
+        else if (text === "网页 3D") {
+            if (target && target.toggleWebView)
+                target.toggleWebView()
+        }
         else if (text === "刀具库") {
             if (target && target.openToolLibrary)
                 target.openToolLibrary()
@@ -528,6 +536,9 @@ Rectangle {
         } else if (text === "平底刀铣三角") {
             if (ribbon.target && ribbon.target.runTriangleRingDemo)
                 ribbon.target.runTriangleRingDemo()
+        } else if (text === "平底刀铣S线") {
+            if (ribbon.target && ribbon.target.runSLineDemo)
+                ribbon.target.runSLineDemo()
         } else if (text === "球头竖直下刀") {
             if (ribbon.target && ribbon.target.runBallHoleDemo)
                 ribbon.target.runBallHoleDemo()

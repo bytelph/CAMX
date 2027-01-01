@@ -26,7 +26,7 @@ struct MeshStockResult {
 bool isAxisAlignedBox(const TriMesh& mesh, double eps = 1e-3);
 
 // 由闭合三角网格生成指定采样步长(mm)的三方向 Dexel 毛坯。
-MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step);
+MeshStockResult makeStockFromMesh(const TriMesh& mesh, double step, bool strictSpacing = false);
 
 // 收集毛坯表面(材料区间端点)所在的 Chunk 坐标(去重)。
 std::vector<ChunkCoord> collectStockSurfaceChunks(const TriDexelModel& model,

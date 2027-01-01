@@ -27,6 +27,12 @@ struct SweptVolumeConfig {
     double epsilon = 1e-9;     // 相切/焊接容差
     double chordTolerance = 0.008; // mm:球面/圆弧采样的最大弦高(决定球头精度)
     bool requireClosed = false; // 顶部可开放(高于毛坯时不参与布尔)
+    // true: 用凸边界环封住刀具顶面开口,得到闭合扫掠体。刀轴接近水平时顶面会进入
+    // 毛坯范围,Dexel 射线穿过开放顶面会产生奇数交点并被误判为掠射伪影而漏切;
+    // 近水平五轴连续扫掠应开启(默认 false 保持历史“顶面开放”行为)。
+    bool capTop = false;
+    // 仅 Tri-Dexel 机床仿真开启。复用球头刀采样模板，不缓存世界坐标。
+    bool reuseBallTemplate = false;
 };
 
 struct SweptVolumeMesh {

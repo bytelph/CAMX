@@ -74,6 +74,84 @@ int main() {
         CHECK_NEAR(ball.lowerZ(3.0), 3.0, 1e-6);
     }
 
+    // ---- 2b. 刀具下表面预计算查找表：全半径域精度与表项存在性 ----
+    {
+        const ZMapToolEnvelope empty;
+        CHECK(empty.lutKnotCount() == 0);
+        CHECK(!empty.valid());
+        CHECK(!std::isfinite(empty.lowerZ(0.5)));
+
+        auto checkTable = [](const char* name, const ToolProfile& profile, double maxR,
+                             const auto& expected) {
+            const ZMapToolEnvelope env(profile);
+            CHECK(env.valid());
+            CHECK(env.lutKnotCount() >= 2u);
+            constexpr int kSamples = 20000;
+            double maxErr = 0.0;
+            auto probeRadius = [&](double r) {
+                const double got = env.lowerZ(r);
+                const double want = expected(r);
+                CHECK(std::isfinite(got));
+                maxErr = std::max(maxErr, std::fabs(got - want));
+            };
+            for (int i = 0; i <= kSamples; ++i) {
+                probeRadius(maxR * static_cast<double>(i) / kSamples);
+            }
+            // 圆弧端点（如球头赤道）附近插值误差最容易放大，单独密集检查。
+            for (int k = 1; k <= 9; ++k) {
+                probeRadius(maxR - std::pow(10.0, -k));
+            }
+            if (maxErr > 1e-6) {
+                std::printf("LUT max error %s: %.3g (knots=%zu)\n", name, maxErr,
+                            env.lutKnotCount());
+            }
+            CHECK(maxErr <= 1e-6);
+            CHECK(!std::isfinite(env.lowerZ(maxR + 1e-6)));
+        };
+
+        // 平底：r ∈ [0, R] 恒为 0
+        checkTable("flat", makeFlatEndProfile(6.0, 20.0), 3.0,
+                   [](double) { return 0.0; });
+
+        // 球头：z = R - sqrt(R² - r²)
+        checkTable("ball", makeBallEndProfile(6.0, 20.0), 3.0, [](double r) {
+            constexpr double R = 3.0;
+            return R - std::sqrt(std::max(0.0, R * R - r * r));
+        });
+
+        // 圆角刀 D=6, 圆角半径 1：底平面 rb=2，圆角 r ∈ [2,3]
+        checkTable("corner", makeCornerRadiusProfile(6.0, 1.0, 20.0), 3.0, [](double r) {
+            if (r <= 2.0) return 0.0;
+            return 1.0 - std::sqrt(std::max(0.0, 1.0 - (r - 2.0) * (r - 2.0)));
+        });
+
+        // 锥度刀：尖端直径 4、半角 10°、刃长 10
+        const double a = 10.0 * 3.14159265358979323846 / 180.0;
+        const double cot = 1.0 / std::tan(a);
+        const double r0 = 2.0;
+        const double r1 = r0 + 10.0 * std::tan(a);
+        checkTable("taper", makeTaperProfile(4.0, 10.0, 10.0, 20.0), r1, [&](double r) {
+            if (r <= r0) return 0.0;
+            return (r - r0) * cot;
+        });
+
+        // 锥度圆角刀：底平面 4、圆角半径 1、半角 10°
+        const double rFlat = 2.0;
+        const double z0 = 1.0 - std::sin(a);
+        const double rc0 = rFlat + std::cos(a);
+        const double rc1 = rc0 + (10.0 - z0) * std::tan(a);
+        checkTable("taperCorner", makeTaperCornerProfile(4.0, 1.0, 10.0, 10.0, 20.0), rc1,
+                   [&](double r) {
+                       if (r <= rFlat) return 0.0;
+                       if (r <= rc0) {
+                           return 1.0 - std::sqrt(
+                                            std::max(0.0, 1.0 - (r - rFlat) *
+                                                                 (r - rFlat)));
+                       }
+                       return z0 + (r - rc0) * cot;
+                   });
+    }
+
     // ---- 3. 平底刀直线扫掠：槽底 z=3、槽宽=刀径、槽外不变 ----
     {
         ZMapModel m = makeBoxZMapStock(Aabb{{0.0, 0.0, 0.0}, {20.0, 12.0, 5.0}}, 0.5);

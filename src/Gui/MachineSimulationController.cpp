@@ -3,6 +3,7 @@
 #include "Gui/GraphicsViewport.h"
 #include "Gui/SimulationController.h"
 
+#include "Nc/nc_dialect.h"
 #include "Sim/Demo/three_axis_demo.h"
 #include "Sim/Machine/machine_cutting.h"
 #include "Sim/Machine/machine_ik.h"
@@ -213,6 +214,11 @@ BuiltinDemoPlan makeBuiltinDemoPlan(int kind, double toolDiameter)
     case 7:
         appendPoseVector(plan, makeFiveAxisSPoses(60), ballR);
         return plan;
+    case 8: {
+        const SLineDemo demo = buildSLineDemo(1.0, 12);
+        appendOpPoses(plan, demo.op, 0.0);
+        return plan;
+    }
     default:
         return plan;
     }
@@ -229,6 +235,7 @@ void builtinDemoStockBox(int kind, double& xMax, double& yMax, double& zMax)
     case 5:
     case 6: xMax = 100; yMax = 60; zMax = 20; return;
     case 7: xMax = 200; yMax = 80; zMax = 40; return;
+    case 8: xMax = 100; yMax = 60; zMax = 20; return;
     default: xMax = 0; yMax = 0; zMax = 0; return;
     }
 }
@@ -384,6 +391,7 @@ QString builtinDemoLabel(int kind)
     case 5: return QStringLiteral("平底刀铣方");
     case 6: return QStringLiteral("平底刀铣三角");
     case 7: return QStringLiteral("五轴 S 件");
+    case 8: return QStringLiteral("平底刀铣S线");
     default: return QStringLiteral("内置示例");
     }
 }
@@ -417,8 +425,25 @@ void MachineSimulationController::setViewport(GraphicsViewport* viewport)
     if (m_viewport) {
         m_viewport->machineSetToolVisible(m_showTool);
         m_viewport->machineSetStockVisible(m_showStock);
+        if (m_workpieceMesh && !m_workpieceMesh->triangles.empty())
+            m_viewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+        updateWorkpieceDisplay();
     }
     emit viewportChanged();
+}
+
+void MachineSimulationController::setSecondaryViewport(GraphicsViewport* viewport)
+{
+    if (m_secondaryViewport == viewport) return;
+    m_secondaryViewport = viewport;
+    if (m_secondaryViewport) {
+        if (m_workpieceMesh && !m_workpieceMesh->triangles.empty()) {
+            m_secondaryViewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+            m_secondaryViewport->machineSetWorkpiecePose(camx::sim::Mat4::identity());
+        }
+        updateWorkpieceDisplay();
+    }
+    emit secondaryViewportChanged();
 }
 
 void MachineSimulationController::setStatus(const QString& text)
@@ -516,6 +541,14 @@ void MachineSimulationController::setCuttingController(QObject* controller)
     m_cuttingObject = controller;
     m_cutting = qobject_cast<SimulationController*>(controller);
     if (m_cutting) {
+        connect(m_cutting,&SimulationController::machineSampleChanged,this,[this](double index) {
+            if (m_machineVisible && m_cutting && m_cutting->machineCutting())
+                applyFractionalSample(index);
+        });
+        connect(m_cutting,&SimulationController::toolStateChanged,this,[this] {
+            if (m_machineVisible && m_cutting && !m_cutting->machineCutting())
+                followSimulationPose();
+        });
         connect(m_cutting, &SimulationController::displayStepChanged, this, [this]() {
             if (!m_cutting) return;
             if (m_machineVisible) {
@@ -589,12 +622,82 @@ void MachineSimulationController::setShowStock(bool show)
     emit showStockChanged();
 }
 
+void MachineSimulationController::setShowWorkpiece(bool show)
+{
+    if (m_showWorkpiece == show) return;
+    m_showWorkpiece = show;
+    updateWorkpieceDisplay();
+    emit showWorkpieceChanged();
+}
+
+void MachineSimulationController::setWorkpieceModel(const QUrl& url)
+{
+    const QString path = localPathFromUrl(url);
+    if (path.isEmpty()) {
+        m_workpieceMesh.reset();
+        m_workpiecePath.clear();
+        if (m_viewport) {
+            m_viewport->machineSetWorkpieceMesh(camx::sim::TriMesh{});
+            m_viewport->machineSetWorkpieceVisible(false);
+        }
+        if (m_secondaryViewport) {
+            m_secondaryViewport->machineSetWorkpieceMesh(camx::sim::TriMesh{});
+            m_secondaryViewport->machineSetWorkpieceVisible(false);
+        }
+        return;
+    }
+    const camx::sim::StlReadResult stl =
+        camx::sim::readStlFile(std::filesystem::path(path.toStdWString()));
+    if (!stl.ok || stl.mesh.triangles.empty()) {
+        reportError(QStringLiteral("工件模型 STL 读取失败：%1")
+                        .arg(stl.error.empty()
+                                 ? QStringLiteral("无有效三角形")
+                                 : QString::fromStdString(stl.error)));
+        return;
+    }
+    m_workpieceMesh = std::make_shared<camx::sim::TriMesh>(stl.mesh);
+    m_workpiecePath = path;
+    if (m_viewport) m_viewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+    if (m_secondaryViewport) {
+        m_secondaryViewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+        m_secondaryViewport->machineSetWorkpiecePose(camx::sim::Mat4::identity());
+    }
+    updateWorkpieceDisplay();
+}
+
+void MachineSimulationController::updateWorkpieceDisplay()
+{
+    camx::sim::Mat4 pose = camx::sim::Mat4::identity();
+    if (m_import && m_import->ok && !m_import->definition.components.empty() &&
+        m_machineVisible) {
+        const camx::sim::AxisValues axes =
+            m_hasLastAxes ? m_lastAxes
+                          : camx::sim::initialAxisValues(m_import->definition);
+        const camx::sim::KinematicsState state = camx::sim::evaluateKinematics(
+            m_import->definition, axes,
+            camx::sim::KinematicsOptions{m_activeToolLength, m_workpieceOffset});
+        pose = state.workpieceWorld;
+    }
+    // 理论工件在机床视图与普通仿真视图中都显示（普通视图为工件坐标系单位矩阵）。
+    const bool visible = m_showWorkpiece && m_workpieceMesh &&
+                         !m_workpieceMesh->triangles.empty();
+    if (m_viewport) {
+        m_viewport->machineSetWorkpiecePose(pose);
+        m_viewport->machineSetWorkpieceVisible(visible);
+    }
+    if (m_secondaryViewport) {
+        m_secondaryViewport->machineSetWorkpiecePose(camx::sim::Mat4::identity());
+        m_secondaryViewport->machineSetWorkpieceVisible(visible);
+    }
+}
+
 void MachineSimulationController::setMachineVisible(bool visible)
 {
     if (m_machineVisible == visible) return;
     m_machineVisible = visible;
     applyEnclosureVisibility();
     applyStaticStockVisibility();
+    updateWorkpieceDisplay();
     if (m_viewport) {
         if (!m_machineVisible) {
             // 普通仿真视图：只把机床拿掉，毛坯/刀具回到工件坐标系（状态保留）。
@@ -847,10 +950,16 @@ void MachineSimulationController::onMachineImported(std::uint64_t generation,
     if (m_viewport) {
         m_viewport->machineClear();
         m_viewport->machineSetParts(std::move(parts));
+        if (m_workpieceMesh && !m_workpieceMesh->triangles.empty()) {
+            m_viewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+            if (m_secondaryViewport)
+                m_secondaryViewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+        }
         applyEnclosureVisibility();
         // 应用部件初始姿态(Position/Rotation/InitValue 正向运动学)；
         // 若已有普通仿真刀具位姿则逆解对齐到该位姿（模式切换/共享状态）。
         applyAxes(camx::sim::initialAxisValues(def));
+        updateWorkpieceDisplay();
         if (m_machineVisible && m_cutting && m_cutting->hasToolPose() &&
             !m_cutting->machineCutting()) {
             followSimulationPose();
@@ -940,7 +1049,7 @@ void MachineSimulationController::startBuiltinDemo(int kind, double toolLength,
         reportError(QStringLiteral("正在处理中，请稍候"));
         return;
     }
-    if (kind < 0 || kind > 7) {
+    if (kind < 0 || kind > 8) {
         reportError(QStringLiteral("未知的内置示例"));
         return;
     }
@@ -1027,7 +1136,12 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
     std::shared_ptr<const camx::sim::MachineDefinition> def(
         m_import, &m_import->definition);
 
-    m_thread = std::thread([this, gen, demoSource, ncPath, def, effectiveToolLength,
+    std::map<int, double> lengths;
+    if (demoSource < 0 && m_cutting) {
+        for (const auto& entry : m_cutting->collisionOptions().assemblies)
+            lengths[entry.first] = entry.second.empty() ? cuttingLen : entry.second.back().top;
+    }
+    m_thread = std::thread([this, gen, demoSource, ncPath, def, effectiveToolLength, lengths,
                             toolDiameter, toolCornerRadius, offset]() {
         camx::sim::MachineTrajectory traj;
         auto poseCorner = std::make_shared<std::vector<double>>();
@@ -1035,6 +1149,7 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
         try {
             camx::sim::MachineTrajectoryOptions opts;
             opts.toolLength = effectiveToolLength;
+            opts.assemblyLengths = lengths;
             opts.workpieceOffset = offset;
             opts.checkLimits = true;
             if (demoSource >= 0) {
@@ -1056,14 +1171,19 @@ void MachineSimulationController::startTrajectory(int demoSource, const QString&
                     if (!m_cancel.load()) {
                         const std::string text(bytes.constData(),
                                                static_cast<std::size_t>(bytes.size()));
-                        camx::sim::MachineNcProgram program =
-                            camx::sim::parseMachineNcText(text);
-                        if (!program.ok) {
+                        // 多方言自动识别(标准 G 代码 / 海德汉，可经注册表扩展)。
+                        const std::string pathHint =
+                            QFileInfo(ncPath).fileName().toStdString();
+                        const camx::nc::Program ncProgram =
+                            camx::nc::DialectRegistry::instance().parseText(text, pathHint);
+                        if (!ncProgram.ok) {
                             traj.ok = false;
-                            traj.error = program.error.empty()
+                            traj.error = ncProgram.error.empty()
                                              ? std::string("NC 解析失败")
-                                             : program.error;
+                                             : ncProgram.error;
                         } else {
+                            const camx::sim::MachineNcProgram program =
+                                camx::sim::machineNcFromNc(ncProgram, *def);
                             traj = camx::sim::buildTrajectoryFromNc(*def, program, opts);
                         }
                     }
@@ -1166,8 +1286,16 @@ void MachineSimulationController::onTrajectoryFinished(
     std::vector<camx::sim::ToolPose> samplePoses(m_samples.size());
     if (m_import) {
         const camx::sim::MachineDefinition& def = m_import->definition;
-        const camx::sim::KinematicsOptions kopts{m_activeToolLength, m_workpieceOffset};
+        camx::sim::KinematicsOptions kopts{m_activeToolLength, m_workpieceOffset};
         for (std::size_t i = 0; i < m_samples.size(); ++i) {
+            kopts.toolLength = m_activeToolLength;
+            if (m_cutting && m_samples[i].line) {
+                const auto& parts = m_cutting->collisionOptions().assemblies;
+                const auto it = parts.find(m_samples[i].tool);
+                if (it != parts.end())
+                    kopts.toolLength = it->second.empty() ? m_toolLength - kHolderLength - kShankLength
+                                                         : it->second.back().top;
+            }
             const camx::sim::KinematicsState s =
                 camx::sim::evaluateKinematics(def, m_samples[i].axes, kopts);
             const camx::sim::Mat4 w = s.worldToWorkpiece();
@@ -1215,7 +1343,22 @@ void MachineSimulationController::onTrajectoryFinished(
             spec.diameter = m_toolDiameter;
             spec.length = cuttingLen;
             spec.cornerRadius = std::min(corner, m_toolDiameter * 0.5);
-            cutSegments.push_back({a, b, spec});
+            camx::sim::ToolPose start = a;
+            if (m_cutting && m_samples[i].line && m_samples[i-1].tool != m_samples[i].tool) {
+                // Evaluate the previous axes with the new assembly. Do not
+                // sweep the jump in gauge length as a programmed movement.
+                const auto& tools = m_cutting->collisionOptions().assemblies;
+                const auto it = tools.find(m_samples[i].tool);
+                const double gauge = it == tools.end() ? m_toolLength :
+                    it->second.empty() ? cuttingLen : it->second.back().top;
+                const auto state = camx::sim::evaluateKinematics(m_import->definition,
+                    m_samples[i-1].axes, {gauge,m_workpieceOffset});
+                const auto w = state.worldToWorkpiece();
+                start = camx::sim::makeToolPose(w.transformPoint(state.toolTip),
+                                               w.transformDirection(state.toolAxis));
+            }
+            cutSegments.push_back({start, b, spec, m_samples[i].cutting, m_samples[i].tool,
+                                   m_samples[i].line});
             cutSegmentSamples.push_back(static_cast<int>(i));
         }
     }
@@ -1318,6 +1461,10 @@ void MachineSimulationController::applyAxes(const camx::sim::AxisValues& axes)
     m_viewport->machineSetPartTransforms(worlds);
     m_viewport->machineSetToolPose(state.toolFrame);
     m_viewport->machineSetStockPose(state.workpieceWorld);
+    // 理论工件模型与毛坯共用同一装夹/转台世界矩阵（严格同坐标系）。
+    m_viewport->machineSetWorkpiecePose(m_machineVisible
+                                            ? state.workpieceWorld
+                                            : camx::sim::Mat4::identity());
     // 机床视图下：共享毛坯/刀具位于工件坐标系，随装夹/转台世界矩阵运动。
     if (m_machineVisible) m_viewport->simulationSetStockPose(state.workpieceWorld);
 }
@@ -1329,6 +1476,23 @@ void MachineSimulationController::applySample(int index)
     applyAxes(m_samples[static_cast<std::size_t>(index)].axes);
     m_lastAxes = m_samples[static_cast<std::size_t>(index)].axes;
     m_hasLastAxes = true;
+}
+
+void MachineSimulationController::applyFractionalSample(double sample)
+{
+    if (m_samples.empty()) return;
+    const int i=std::clamp(int(sample),0,int(m_samples.size())-1);
+    if (i+1>=int(m_samples.size()) || sample<=i) {
+        applySample(i);
+        return;
+    }
+    const auto& a=m_samples[i].axes;
+    const auto& b=m_samples[i+1].axes;
+    const auto mix=[t=sample-i](double x,double y){return x+(y-x)*t;};
+    m_lastAxes={mix(a.x,b.x),mix(a.y,b.y),mix(a.z,b.z),
+                mix(a.a,b.a),mix(a.b,b.b),mix(a.c,b.c)};
+    m_hasLastAxes=true;
+    applyAxes(m_lastAxes);
 }
 
 void MachineSimulationController::applyDisplayStep(int step)
@@ -1419,6 +1583,8 @@ void MachineSimulationController::play()
         emit displayStepChanged();
         applySample(0);
     }
+    if (int(m_sampleCursor)!=m_displayStep) m_sampleCursor=m_displayStep;
+    m_motionClock.start();
     m_timer->start();
     setTimelinePlaying(true);
 }
@@ -1457,6 +1623,7 @@ void MachineSimulationController::seek(int step)
     pause();
     if (m_samples.empty()) return;
     const int n = std::clamp(step, 0, static_cast<int>(m_samples.size()) - 1);
+    m_sampleCursor=n;
     if (m_displayStep != n) {
         m_displayStep = n;
         emit displayStepChanged();
@@ -1511,6 +1678,13 @@ void MachineSimulationController::reset()
     if (m_viewport) {
         m_viewport->machineClear();
         m_viewport->simulationSetStockPose(camx::sim::Mat4::identity());
+        // 理论工件 reset 不丢弃：在普通/机床视图中保留显示。
+        if (m_workpieceMesh && !m_workpieceMesh->triangles.empty()) {
+            m_viewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+            if (m_secondaryViewport)
+                m_secondaryViewport->machineSetWorkpieceMesh(*m_workpieceMesh);
+            updateWorkpieceDisplay();
+        }
     }
 }
 
@@ -1531,12 +1705,13 @@ void MachineSimulationController::onPlaybackTick()
         pause();
         return;
     }
-    const int stepsPerTick = std::max(
-        1, static_cast<int>(std::lround(static_cast<double>(m_samples.size()) *
-                                        static_cast<double>(m_playbackSpeed) / 600.0)));
-    const int next = std::min(last, m_displayStep + stepsPerTick);
-    m_displayStep = next;
-    emit displayStepChanged();
-    applySample(next);
-    if (next >= last) pause();
+    const double dt=std::clamp(m_motionClock.nsecsElapsed()*1e-9,0.,.05);
+    m_motionClock.restart();
+    m_sampleCursor=std::min(double(last),m_sampleCursor+dt*m_playbackSpeed*std::max(60.,last/10.));
+    if (m_displayStep!=int(m_sampleCursor)) {
+        m_displayStep=int(m_sampleCursor);
+        emit displayStepChanged();
+    }
+    applyFractionalSample(m_sampleCursor);
+    if (m_displayStep>=last) pause();
 }

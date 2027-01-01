@@ -10,6 +10,9 @@
 //   - 有轴词但运动模态未定(且非 G53)计入 skipped;G53 无模态时按 Rapid;
 //   - G17 平面圆弧需 I/J 至少一个(缺省按 0),否则 G2/G3(或非 XY 平面)计入 unsupported。
 
+#include "Nc/nc_types.h"
+#include "Sim/Machine/machine_definition.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -34,6 +37,7 @@ struct MachineNcBlock {
     bool machineCoords = false; // 本块带 G53
     int workOffset = 0;         // 最近的 G54..G59 -> 54..59; 0=无
     int tool = 1;
+    bool spindleStopped = false;
     double feed = 0.0;
 };
 
@@ -49,5 +53,15 @@ MachineNcProgram parseMachineNcText(const std::string& text, std::size_t maxLine
 
 // 解析机床 NC 文件;打开失败时 ok=false 且 error 非空。
 MachineNcProgram parseMachineNcFile(const std::string& path, std::size_t maxLines = 0);
+
+// 把 NC 解析模块(src/Nc,多方言)的方言无关 IR 转换为机床轨迹输入。
+MachineNcProgram machineNcFromNc(const camx::nc::Program& program);
+
+// 带机床定义的重载:在转换时应用方言的旋转轴符号约定。
+//   - 海德汉:转台侧旋转轴(位于工件装夹 attach 链上的 A/B/C)按扩展左手定则定义正方向,
+//     需要对其轴值取反;摆头侧旋转轴(刀具链)仍按右手定则保持不变。
+//   - 其他方言(标准 G 代码等):按右手定则直通。
+MachineNcProgram machineNcFromNc(const camx::nc::Program& program,
+                                 const MachineDefinition& def);
 
 } // namespace camx::sim

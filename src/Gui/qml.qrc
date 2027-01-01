@@ -21,6 +21,7 @@
         <file>qml/ToolIcon.qml</file>
         <file>qml/ToolIconButton.qml</file>
         <file>qml/ProjectPanel.qml</file>
+        <file>qml/SimProjectPanel.qml</file>
         <file>qml/AptPanel.qml</file>
         <file>qml/CamOperationPanel.qml</file>
         <file>qml/AgentChatPanel.qml</file>

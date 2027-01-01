@@ -20,6 +20,7 @@ namespace camx::sim {
 
 struct ChunkSimplifyParams {
     // 误差容限(mm)。<=0 自动：clamp(autoToleranceRatio * dexelStepMm, 0.001, 0.02)
+    // 自动模式下，Tri-Dexel 显示网格的平缓竖壁轮廓可放宽至 min(0.01, 0.2 * 步长)。
     double toleranceMm = 0.0;
     double autoToleranceRatio = 0.02;
     // 有效采样步长（最终模型真实网格步长）。
@@ -28,7 +29,7 @@ struct ChunkSimplifyParams {
     double featureAngleDeg = 30.0;
     // 焊接容限(mm)。0 = 自动（与全局导出阶段 1 相同公式）。
     double weldEpsilonMm = 0.0;
-    // 局部密集判定阈值(mm)：三角形最长边 < 该值判为密集；0 = 自动（0.25 * chunkSize）。
+    // 局部密集判定阈值(mm)：三角形最短边 < 该值判为密集；0 = 自动（0.25 * chunkSize）。
     // 用于 simplifyDisplayChunksLocal；simplifyChunksLocal 忽略该字段（整块简化）。
     double denseEdgeThresholdMm = 0.0;
     // 与显示 Chunk 网格一致的切分布局。
@@ -74,9 +75,8 @@ ChunkSimplifyResult simplifyChunksLocal(const TriMesh& fullTruthMesh,
                                         const std::atomic<bool>* cancel = nullptr);
 
 // 对最终显示 Chunk 网格做「局部密集区域」块内简化（不重建整模型、不改稀疏区域）：
-//   - 逐三角形判定密集：最长边 < denseEdgeThreshold（默认 0.25*chunkSize）；
-//   - 只折叠两侧面均为密集三角形的内部边；已最简三角形（含其边/顶点）、密集/稀疏
-//     交界边、Chunk 边界边、特征棱全部固定，稀疏三角形原样保留；
+//   - 逐三角形判定密集：最短边 < denseEdgeThreshold（默认 0.25*chunkSize）；
+//   - 保护稀疏面、尖角和分块外边界；同一 XY 列内的平台与槽壁共用轮廓按公差同步减点；
 //   - 没有密集三角形的 Chunk 原样返回（unchangedChunks++）；
 //   - chunks 输出与输入 Chunk 键集合一致；exportMesh = 合并 chunks（显示/导出一致）。
 ChunkSimplifyResult simplifyDisplayChunksLocal(

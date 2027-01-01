@@ -1,10 +1,12 @@
 #pragma once
 
 #include "Sim/Common/mat4.h"
+#include "Sim/Collision/collision.h"
 #include "Sim/Common/sim_types.h"
 #include "Sim/NC/tool_pose.h"
 #include "Sim/Render/chunk_page.h"
 #include "Sim/Render/view_camera.h"
+#include "Gui/ViewportFeed.h"
 
 #include <QQuickFramebufferObject>
 #include <QPointF>
@@ -24,21 +26,6 @@ class QMouseEvent;
 class QWheelEvent;
 class QHoverEvent;
 class GraphicsViewportRenderer;
-
-// 机床部件显示网格（由 MachineSimulationController 在 GUI 线程提供）：
-// 部件/组件局部网格（已烘焙 STL ModelMatrix）+ 颜色/透明度/可见性。
-struct MachinePartMesh {
-    int id = 0;                      // 部件/组件下标
-    camx::sim::TriMesh mesh;         // 部件局部网格（已烘焙 STL ModelMatrix）
-    float r = 0.7f, g = 0.7f, b = 0.7f;
-    double transparency = 0.0;       // >0 时 SetTransparency
-    // 材质：环境/漫反射/高光强度(0..1)与光泽度(0..1)。
-    float ambient = 0.22f;
-    float diffuse = 0.80f;
-    float specular = 0.45f;
-    float shininess = 0.45f;
-    bool visible = true;
-};
 
 // 中央 3D 视口：以 QQuickFramebufferObject 承载 OpenCASCADE AIS 渲染
 // OCCT 的驱动 / 场景 / 视图等对象全部封装在 GraphicsViewportRenderer（.cpp）中，
@@ -85,6 +72,9 @@ class GraphicsViewport : public QQuickFramebufferObject {
     //（普通仿真视口）；false 时毛坯不可拾取、不高亮（机床仿真视口）。
     Q_PROPERTY(bool simulationStockHighlightable READ simulationStockHighlightable
                    WRITE setSimulationStockHighlightable NOTIFY simulationStockHighlightableChanged)
+    // 普通仿真毛坯分块悬停高亮：true 时鼠标移到某块毛坯该分块整块高亮；机床仿真关闭。
+    Q_PROPERTY(bool simulationStockHighlight READ simulationStockHighlight
+                   WRITE setSimulationStockHighlight NOTIFY simulationStockHighlightChanged)
     // 预览模式（刀具库「3D 窗口」）：白色背景、不显示视图立方体与原点坐标轴，只显示刀具模型。
     Q_PROPERTY(bool previewMode READ previewMode WRITE setPreviewMode NOTIFY previewModeChanged)
     // 中键（滚轮按键）框选放大时显示的橡皮筋矩形（视口逻辑像素坐标，左上角为原点），
@@ -153,6 +143,8 @@ public:
     void setSimulationSmoothShading(bool on);
     bool simulationStockHighlightable() const { return m_simStockHighlightable; }
     void setSimulationStockHighlightable(bool on);
+    bool simulationStockHighlight() const { return m_simStockHighlight; }
+    void setSimulationStockHighlight(bool on);
     bool previewMode() const { return m_input->previewMode; }
     void setPreviewMode(bool on);
     bool rubberBandVisible() const { return m_rubberBandVisible; }
@@ -286,6 +278,9 @@ public:
     // 视口按 GPU 预算对不可见页做 LRU 换出（CPU 网格保留，重新可见时重建对象）。
     // stockBounds 是原始毛坯包围盒，用于区分毛坯表面与切削面（必须来自仿真真值，
     // 不能用某一帧显示网格的包围盒）。
+    // 原始毛坯参考网格（未经显示简化/分块合并的 STL）：用于判定毛坯面/切削面颜色。
+    // 必须在本次仿真的首批分页网格之前设置；空网格清除参考。
+    void simulationSetStockReferenceMesh(const camx::sim::TriMesh& mesh);
     void simulationSetPages(const camx::sim::Aabb& stockBounds,
                             std::vector<camx::sim::ChunkPageMesh> pages, bool fit);
     void simulationShowPages(std::vector<camx::sim::ChunkPageMesh> pages);
@@ -301,7 +296,10 @@ public:
     // 线程安全;尚未渲染过时 valid=false。
     camx::sim::ViewCameraSnapshot cameraSnapshot() const;
     // 刀具:模板网格只在开始时设置一次,之后每段更新位姿(刀尖 + 刀轴)。
-    void simulationSetToolMesh(const camx::sim::TriMesh& mesh);
+    void simulationSetFixture(std::shared_ptr<const camx::sim::TriMesh> mesh);
+    void simulationCollision(const camx::sim::CollisionEvent& event, double radius);
+    void simulationSetToolMesh(const camx::sim::TriMesh& mesh, int number = 0,
+                               const std::vector<camx::sim::ToolSection>& parts = {});
     void simulationShowTool(const camx::sim::ToolPose& pose);
     // 显示/隐藏仿真刀具（只影响显示，不改变仿真状态）。
     void simulationSetToolVisible(bool on);
@@ -326,10 +324,20 @@ public:
     void machineSetStockMesh(const camx::sim::TriMesh& mesh);
     void machineSetStockPose(const camx::sim::Mat4& workpieceWorld);
     void machineSetStockVisible(bool on);
+    // 理论工件模型（工件坐标系内网格，仅显示，与毛坯共用装夹世界矩阵；空网格清除）。
+    void machineSetWorkpieceMesh(const camx::sim::TriMesh& mesh);
+    void machineSetWorkpiecePose(const camx::sim::Mat4& workpieceWorld);
+    void machineSetWorkpieceVisible(bool on);
     void machineClear();
     Q_INVOKABLE void machineFitAll();
     // 请求重绘一帧（布局/可见性变化后强制渲染线程刷新 FBO 内容）。
     Q_INVOKABLE void requestRender();
+
+    // 显示数据旁路（WebBridge 用）：所有仿真/机床数据方法在 GUI 线程原样转发给 feed。
+    void setFeed(ViewportFeed* feed);
+    // 渲染线程提取导入模型三角化后经 QueuedConnection 调用（GUI 线程）。
+    void publishModelMesh(const std::shared_ptr<const camx::sim::TriMesh>& mesh);
+    void publishModelCleared();
 
 signals:
     void cursorCoordinatesChanged();
@@ -349,6 +357,7 @@ signals:
     void facePicked(const QVariantMap& face);
     void simulationSmoothShadingChanged();
     void simulationStockHighlightableChanged();
+    void simulationStockHighlightChanged();
     void previewModeChanged();
     void rubberBandVisibleChanged();
     void rubberBandChanged();
@@ -439,8 +448,10 @@ private:
         QVariantMap mcsParams;             // 加工坐标系参数（origin/xAxis/yAxis/zAxis）
         int pendingSimSmooth = -1;       // 待切换的仿真毛坯着色模式（0=哑光/1=光滑）
         int pendingSimStockHighlightable = -1; // 待切换的仿真毛坯高亮开关（0=不可拾取/1=可拾取）
+        int pendingSimStockHighlight = -1; // 待切换的毛坯分块悬停高亮（0/1/-1）
         // 仿真工件显示（GUI 线程写入，渲染线程消费后清空）
         std::shared_ptr<camx::sim::TriMesh> pendingSimWorkpiece; // 兼容路径:整网格
+        std::shared_ptr<camx::sim::TriMesh> pendingSimStockReference; // 原始毛坯 STL 参考
         // 分页显示:整体替换 / 增量更新 / 移除。
         std::shared_ptr<const std::vector<camx::sim::ChunkPageMesh>> pendingSimPageSet;
         camx::sim::Aabb pendingSimStockBounds;
@@ -454,6 +465,12 @@ private:
         std::shared_ptr<camx::sim::TriMesh> pendingSimSweptVolume; // 扫掠体网格(一次)
         bool pendingSimSweptClear = false;                        // 待清除扫掠体
         bool pendingSimFit = false;                              // 首个仿真帧是否 FitAll
+        std::shared_ptr<const camx::sim::TriMesh> fixture;
+        std::vector<std::shared_ptr<const camx::sim::CollisionEvent>> contacts;
+        bool resetContacts = false;
+        int simToolNumber = 0;
+        std::vector<camx::sim::ToolSection> simSections;
+        double collisionRadius = 0;
         bool pendingSimClear = false;                            // 待清除仿真显示对象
         std::shared_ptr<camx::sim::Mat4> pendingSimStockPose;    // 分页毛坯世界矩阵
         int pendingSimStockVisible = -1;                         // 分页毛坯显示(0/1/-1)
@@ -467,11 +484,15 @@ private:
         std::shared_ptr<camx::sim::TriMesh> pendingMachineStockMesh;
         std::shared_ptr<camx::sim::Mat4> pendingMachineStockPose;
         int pendingMachineStockVisible = -1;
+        std::shared_ptr<camx::sim::TriMesh> pendingMachineWorkpieceMesh;
+        std::shared_ptr<camx::sim::Mat4> pendingMachineWorkpiecePose;
+        int pendingMachineWorkpieceVisible = -1;
         bool pendingMachineClear = false;
         bool pendingMachineFit = false;
     };
 
     std::unique_ptr<Input> m_input;
+    ViewportFeed* m_feed = nullptr;      // 旁路消费者（不拥有）；GUI 线程访问
     QVariantAnimation m_cameraAnim;      // 相机过渡动画（GUI 线程驱动，缓动 OutExpo，时长 1s）
     QString m_cursorCoordinates;         // 鼠标指向的 3D 坐标文本（"X: .. Y: .. Z: .."），空串表示无命中
     QString m_importStatus;              // 最近一次模型导入的结果消息（"已导入：xxx" / "导入失败：…"）
@@ -488,6 +509,7 @@ private:
     QVariantList m_stocks;               // 已创建毛坯列表（GUI 线程镜像，供「毛坯」树）
     bool m_simSmoothShading = false;     // 仿真毛坯是否用光滑着色（默认 MeshVS 哑光）
     bool m_simStockHighlightable = false; // 仿真毛坯是否可悬停高亮（普通仿真视口 true，机床视口 false）
+    bool m_simStockHighlight = false;    // 仿真正常视图毛坯分块悬停高亮（默认关闭）
 
     // 中键框选放大的橡皮筋矩形状态（GUI 线程维护，供 QML 覆盖层绘制）
     bool m_rubberBandVisible = false;

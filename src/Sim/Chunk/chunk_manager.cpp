@@ -36,8 +36,15 @@ void ChunkManager::markDirty(const TriDexelModel& model,
             axisDepthExtent(g, depthLo[ai], depthHi[ai]);
             haveExtent[ai] = true;
         }
-        const Aabb affected = changedRayWorldAabb(r, g, depthLo[ai], depthHi[ai]);
+        Aabb affected = changedRayWorldAabb(r, g, depthLo[ai], depthHi[ai]);
         if (affected.empty()) continue;
+        // 移除材料的范围不包含相邻单元依赖的共享交点。略超一格以覆盖
+        // 恰落在半开分块边界上的采样点，避免连续播放混用相邻帧。
+        if (cfg_.invalidateAdjacentCells && !r.changedBounds.empty()) {
+            const double pad = 1.01 * std::max(g.du, g.dv);
+            affected.min = affected.min - Vec3{pad, pad, pad};
+            affected.max += Vec3{pad, pad, pad};
+        }
         const ChunkCoordRange range = aabbToChunkRange(affected, cfg_.origin, cfg_.chunkSize);
         for (int x = range.min.x; x <= range.max.x; ++x)
             for (int y = range.min.y; y <= range.max.y; ++y)
@@ -106,9 +113,9 @@ ChunkSnapshot ChunkManager::createSnapshot(const ZMapModel& model, ChunkCoord co
                                    cfg_.haloCells);
 }
 
-ChunkMesh ChunkManager::rebuild(const ChunkSnapshot& snap) const {
+ChunkMesh ChunkManager::rebuild(const ChunkSnapshot& snap, BoundaryCellCache* cache) const {
     if (snap.kind == ChunkSnapshotKind::ZMap) return buildZMapChunkMesh(snap);
-    return builder_.build(snap);
+    return builder_.build(snap, cache);
 }
 
 PublishResult ChunkManager::publish(ChunkCoord coord, const ChunkMesh& mesh,

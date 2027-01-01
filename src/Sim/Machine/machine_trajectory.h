@@ -17,6 +17,7 @@
 #include "Sim/NC/tool_pose.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -29,12 +30,16 @@ struct MachineTrajectoryOptions {
     double toolLength = 0.0;
     Vec3 workpieceOffset{0, 0, 0};
     bool checkLimits = true;
+    std::map<int, double> assemblyLengths;
 };
 
 struct MachineTrajectorySample {
     AxisValues axes;
     std::uint32_t sourceBlock = 0;   // 1-based 块序号(0=初始样本)
-    double segmentProgress = 0.0;    // 块内进度, 1.0 表示块终点
+    double segmentProgress = 0.0;
+    bool cutting = true;
+    int tool = 1;
+    std::uint32_t line = 0;    // 块内进度, 1.0 表示块终点
 };
 
 struct MachineTrajectory {

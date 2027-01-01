@@ -5,6 +5,7 @@
 #include "Sim/Common/process_cpu_meter.h"
 #include "Sim/Demo/nc_milling_demo.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -15,7 +16,7 @@ using namespace camx::sim;
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::printf("usage: %s <nc> <blank.stl> [dexelStep=1.0] [maxBlocks=200] "
-                    "[chunkSize=20] [previewPercentStep=1000] [maxNcLines=0]\n",
+                    "[chunkSize=20] [previewPercentStep=1000] [maxNcLines=0] [finalOnly=0] [batch=0] [collision=0]\n",
                     argv[0]);
         return 2;
     }
@@ -30,6 +31,11 @@ int main(int argc, char** argv) {
     job.maxNcLines = argc > 7 ? static_cast<std::size_t>(std::atol(argv[7])) : 0;
     job.finalOnlyBatch = argc > 8 ? std::atoi(argv[8]) != 0 : false;
     job.batchPerPreview = argc > 9 ? std::atoi(argv[9]) != 0 : false;
+    // 0: no queries, 1: collision queries. Both exclude rapid removal for comparison.
+    if (argc > 10) {
+        job.includeRapids = false;
+        job.collision.enabled = std::atoi(argv[10]) != 0;
+    }
     job.retainStock = false;
     job.retainFinalMesh = false;
 
@@ -47,7 +53,12 @@ int main(int argc, char** argv) {
 
     camx::sim::ProcessCpuMeter cpu;
     cpu.start();
+    auto start = std::chrono::steady_clock::now();
     const NcMillingSummary r = runNcMillingJob(job, cb);
+    const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-start);
+    std::printf("wall_ms=%.3f collision_segments=%zu box_rejects=%zu rays=%zu events=%zu\n",
+                elapsed.count()*1000, r.collisions.segments, r.collisions.rejectedBoxes,
+                r.collisions.testedRays, r.collisions.events.size());
     std::printf("PERF_NC_CPU_UTIL=%.3f PERF_NC_SIM_MS=%.1f PERF_NC_REBUILD_MS=%.1f\n",
                 cpu.utilization(), r.simulationSeconds * 1000.0,
                 r.rebuildSeconds * 1000.0);

@@ -6,6 +6,7 @@ import CAMX.Theme 1.0
 import CAMX.NotificationManager 1.0
 import CAMX.Simulation 1.0
 import CAMX.Lang 1.0
+import CAMX.WebView 1.0
 
 // 单个 CAMX 文档窗口：由 WindowManager 在同一进程内动态创建（「新建项目」即再开一个）。
 // 每个窗口拥有独立的 ribbon / 3D 视口 / 状态栏 / 项目树与无边框窗口控制。
@@ -333,6 +334,10 @@ ApplicationWindow {
         if (machineMode) { machineSim.startBuiltinDemo(6, 20, 6, 0, 0, 0); return }
         simulation.runTriangleRingDemo()
     }
+    function runSLineDemo() {
+        if (machineMode) { machineSim.startBuiltinDemo(8, 20, 6, 0, 0, 0); return }
+        simulation.runSLineDemo()
+    }
     // 「仿真 → 实测案例 → NC 文件仿真…」：先让用户选择 NC 与毛坯，再启动仿真。
     function openNcSimulationDialog() {
         // 机床仿真/同框视图下，实测案例统一走机床仿真 NC 流程（NC + 毛坯 + 刀具参数）。
@@ -350,6 +355,12 @@ ApplicationWindow {
         return "file:///" + s.replace(/\\/g, "/").replace(/^\/+/, "")
     }
     function openMachineSimulationDialog() { machineSimulationDialog.open() }
+    // 浏览器 WebGL2 3D 视口：启动本机服务并打开默认浏览器
+    function toggleWebView() { webBridge.toggle() }
+    // 左侧「机床仿真 → 程序」节点右键「仿真」：预填 NC/毛坯/机床后打开机床仿真对话框。
+    function openMachineSimulationForProgram(ncPath, blankPath) {
+        machineSimulationDialog.openForProgram(ncPath, blankPath)
+    }
     function machineFiles() { return machineSim.discoverMachineFiles() }
     function refreshMachineList() {
         var list = machineSim.discoverMachineFiles()
@@ -389,9 +400,22 @@ ApplicationWindow {
         machineSim.machineVisible = true
         ensureMachineForView()
     }
+    property bool collisionEnabled: true
+    property alias pauseOnContact: simulation.pauseOnContact
+    property alias feedPlayback: simulation.feedPlayback
+    function prepareCollision(machine, d, l, d2, l2) {
+        var tools = JSON.parse(JSON.stringify(projectToolLibrary.assemblies || []))
+        for (var i = 0; i < tools.length; ++i) {
+            tools[i].diameter = !machine && tools[i].number === 2 ? d2 : d
+            tools[i].length2 = l2
+        }
+        simulation.configureCollision(localFileUrl(simProjectPanel.fixturePath), tools,
+                                      collisionEnabled, machine, l)
+    }
     function startMachineNc(ncUrl, blankUrl, toolLength, toolDiameter, toolCornerRadius,
                             ox, oy, oz) {
         prepareMachineSimulation()
+        prepareCollision(true, toolDiameter, Math.max(toolLength, toolCornerRadius), 0, 0)
         machineSim.startNcWithBlank(localFileUrl(ncUrl), localFileUrl(blankUrl),
                                     toolLength, toolDiameter, toolCornerRadius,
                                     ox, oy, oz)
@@ -409,6 +433,12 @@ ApplicationWindow {
     function setMachineDoorOpen(on) { machineSim.doorOpen = !!on }
     function setMachineShowTool(on) { machineSim.showTool = on }
     function setMachineShowStock(on) { machineSim.showStock = on }
+    function setMachineWorkpiece(url) { machineSim.setWorkpieceModel(localFileUrl(url)) }
+    function setMachineShowWorkpiece(on) { machineSim.showWorkpiece = on }
+    // 毛坯设定：按长/宽/高参数生成方块 STL，返回本地文件路径（失败返回空串）。
+    function generateStockBoxStl(length, width, height) {
+        return simulation.generateBoxStockStl(length, width, height)
+    }
     function scrubSeek(step) {
         simulation.seek(step)
     }
@@ -418,6 +448,7 @@ ApplicationWindow {
     function runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                               toolCornerRadius, tool2Diameter, tool2Length,
                               tool2CornerRadius) {
+        prepareCollision(false, toolDiameter, toolLength, tool2Diameter, tool2Length)
         simulation.runNcMillingDemo(ncUrl, blankUrl, toolDiameter, toolLength,
                                     toolCornerRadius, tool2Diameter, tool2Length,
                                     tool2CornerRadius)
@@ -474,6 +505,7 @@ ApplicationWindow {
     }
 
     // 供 Ribbon 精度选择器/结果开关读取的只读镜像（两种模式共享同一份仿真状态）。
+    property alias ncCutTolerance: simulation.ncCutTolerance
     readonly property real simulationResolution: simulation.dexelStep
     readonly property bool simulationRunning: simulation.running
     readonly property bool simulationFinalOnly: simulation.finalOnly
@@ -502,7 +534,7 @@ ApplicationWindow {
     readonly property var activeSim: simulation
     readonly property bool activeRunning: simulation.running || machineSim.busy
     readonly property bool activeScrubEnabled: simulation.scrubEnabled
-    readonly property bool activeTimelinePlaying: simulation.timelinePlaying
+    readonly property bool activeTimelinePlaying: simulation.timelinePlaying || simulation.followingLive
     readonly property int activeDisplayStep: simulation.displayStep
     readonly property int activeTotalSteps: simulation.totalSteps
 
@@ -558,6 +590,7 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             width: root.splitView ? Math.round(parent.width / 2)
                                   : (parent.width - viewportArea.chatInset)
+            simulationStockHighlight: !root.machineMode
         }
         // 同框对比右侧普通仿真视口：与主视口共享同一份仿真状态。
         Viewport {
@@ -567,6 +600,7 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: Math.round(parent.width / 2)
+            simulationStockHighlight: true
         }
         // 分屏标签
         Rectangle {
@@ -661,9 +695,19 @@ ApplicationWindow {
             moduleTrees: root.moduleTrees
             toolLibrary: root.projectToolLibrary.assemblies
             simController: simulation
-            opacity: root.agentMode ? 0 : 1
+            opacity: (root.agentMode || root.machineMode || projectPanel.activeModule === "SIM") ? 0 : 1
             visible: opacity > 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
+        }
+
+        SimProjectPanel {
+            id: simProjectPanel
+            ownerWindow: root
+            anchors.top: projectPanel.top
+            anchors.left: projectPanel.left
+            anchors.bottom: projectPanel.bottom
+            width: projectPanel.width
+            visible: !root.agentMode && (root.machineMode || projectPanel.activeModule === "SIM")
         }
 
         // CAM 工序参数面板：悬浮在视口右侧，显示当前工序参数并提供「生成刀路 / 导出 NC」。
@@ -802,7 +846,8 @@ ApplicationWindow {
             anchors.leftMargin: 12
             anchors.bottomMargin: 12
             width: 360
-            height: 84
+            height: 84 + (collisionResult.visible ? collisionResult.height + 18 : 0)
+                    + (precisionInfo.visible ? precisionInfo.implicitHeight + 4 : 0)
             radius: 8
             color: "#f7ffffff"
             border.color: Theme.borderLight
@@ -891,12 +936,10 @@ ApplicationWindow {
                         width: 62
                         height: 22
                         radius: 4
-                        color: playMouse.pressed ? Theme.accent
-                                                 : (root.activeRunning ? Theme.borderLight
-                                                                       : Theme.bg)
+                        color: playMouse.pressed || root.activeTimelinePlaying ? Theme.accent : Theme.bg
                         border.color: Theme.accent
                         border.width: 1
-                        opacity: root.activeRunning ? 0.5 : 1.0
+                        opacity: playMouse.enabled ? 1.0 : 0.5
 
                         Text {
                             anchors.centerIn: parent
@@ -909,7 +952,7 @@ ApplicationWindow {
                         MouseArea {
                             id: playMouse
                             anchors.fill: parent
-                            enabled: !root.activeRunning
+                            enabled: !root.activeRunning || simulation.ncAnimation
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.toggleActivePlayback()
                         }
@@ -930,7 +973,7 @@ ApplicationWindow {
                     text: {
                         var unit = Lang.t(root.machineMode ? " 步" : " 段")
                         var t = simulation.displayStep + " / " + simulation.totalSteps + unit
-                        if (!root.machineMode)
+                        if (!root.machineMode && simulation.ncPrecisionReport === "")
                             t += " · " + simulation.dexelStep.toFixed(1) + " mm"
                         if (simulation.running || simulation.elapsedSeconds > 0)
                             t += Lang.t(" · 用时 ") + formatSeconds(simulation.elapsedSeconds)
@@ -942,6 +985,48 @@ ApplicationWindow {
                     font.pixelSize: 10
                     font.family: Theme.fontFamily
                     elide: Text.ElideRight
+                }
+                Column {
+                    id: collisionResult
+                    width: parent.width
+                    visible: simulation.collisionSummary.length > 0
+                    spacing: 3
+                    Text {
+                        width: parent.width
+                        text: simulation.collisionSummary
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 11
+                        color: simulation.collisionItems.length > 0 ? "#b42318" : Theme.text
+                    }
+                    Row {
+                        spacing: 6
+                        visible: simulation.collisionItems.length > 0
+                        height: visible ? 28 : 0
+                        ComboBox {
+                            id: collisionList
+                            width: 263
+                            height: 28
+                            font.pixelSize: 12
+                            model: simulation.collisionItems
+                            onActivated: index => simulation.showCollision(index)
+                        }
+                        Button {
+                            width: 64
+                            height: 28
+                            text: "定位"
+                            enabled: !simulation.running
+                            onClicked: simulation.showCollision(collisionList.currentIndex)
+                        }
+                    }
+                }
+                Text {
+                    id: precisionInfo
+                    width: parent.width
+                    visible: !root.machineMode && text.length > 0
+                    text: simulation.ncPrecisionReport
+                    wrapMode: Text.Wrap
+                    color: Theme.text
+                    font.pixelSize: 11
                 }
             }
         }
@@ -958,6 +1043,7 @@ ApplicationWindow {
     MachineSimulationController {
         id: machineSim
         viewport: mainViewport.gfxViewport
+        secondaryViewport: normalViewport.gfxViewport
         cuttingController: simulation
     }
 
@@ -969,6 +1055,21 @@ ApplicationWindow {
     Connections {
         target: normalViewport
         function onGfxViewportChanged() { root.updateSimulationStockHighlight() }
+    }
+    // 浏览器 WebGL2 3D 视口数据桥（旁路镜像主视口数据，供独立浏览器窗口查看）。
+    WebBridge {
+        id: webBridge
+        viewport: mainViewport.gfxViewport
+        simulation: simulation
+        machineSimulation: machineSim
+    }
+
+    Connections {
+        target: webBridge
+        function onLastErrorChanged() {
+            if (webBridge.lastError !== "")
+                toastLayer.push("error", "网页 3D", webBridge.lastError)
+        }
     }
 
     // 仿真完成/失败 → 顶部 toast。

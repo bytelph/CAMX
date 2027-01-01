@@ -13,6 +13,8 @@
 #include "Sim/Pipeline/batch_sweep_processor.h"
 #include "Sim/Render/stock_display_mesh.h"
 #include "Sim/Tool/tool_mesh.h"
+#include "Sim/Tool/tool_factory.h"
+#include "Sim/NC/tool_pose_interpolator.h"
 #include "Sim/ZMap/zmap_sweep.h"
 #include "test_runner.h"
 
@@ -928,6 +930,8 @@ int main() {
                 }
             }
             std::printf("flatCircle faces: flat=%zu wall=%zu\n", flatTris, wallTris);
+            // 原先轮廓上的多余共线点使水平面保留 267 片。
+            CHECK(flatTris < 260u);
             // Delaunay 翻转后不再有 <3° 的近重合同端点边对（翻转前 12 对/3°、67 对/8°，
             // 最小夹角 0.54°）；顶点集合与圆弧边界不变，输出三角形数不变。
             CHECK(agg.pairs3 == 0);
@@ -1315,6 +1319,134 @@ int main() {
         std::printf("displayDenseGridBoundary: %zu -> %zu tris, verts=%zu\n",
                     r.report.inputTriangles, r.report.outputTriangles,
                     out.vertices.size());
+    }
+
+    // ---- 17. Tri-Dexel 铣圆，顶面恰在 z=20 分块面，槽底在 z=16 ----
+    {
+        constexpr double step = 0.5;
+        FlatCircleDemo demo = buildFlatCircleDemo(step, 48);
+        TriDexelModel model = makeSolidStock(demo.spec, step);
+        const auto bounds = triDexelModelAabb(model);
+        ChunkManager chunks(ChunkManagerConfig{bounds.min, 10.0, 1}, GeometryTolerance{});
+        auto visible = buildStockChunkMeshes(makeBoxStockMesh(bounds), bounds.min, 10.0);
+        BatchOperation op;
+        op.profile = demo.op.profile;
+        op.tool = revolveProfileWithTolerance(op.profile, 0.005);
+        op.poses = demo.op.poses;
+        BatchSweepOptions options;
+        options.tryWholePath = false;
+        options.continuous = true;
+        options.useGpu = false;
+        TaskPool pool(2, 16);
+        BatchSweepProcessor batch(GeometryTolerance{}, options);
+        CHECK(batch.apply(model, {op}, pool, nullptr).ok);
+        // 圆心 (50,30)，外半径 18 mm。
+        for (int x = 3; x <= 6; ++x)
+            for (int y = 1; y <= 4; ++y)
+                for (int z = 0; z <= 2; ++z) {
+                    const ChunkCoord key{x, y, z};
+                    visible[key] = chunks.rebuild(chunks.createSnapshot(model, key));
+                }
+        ChunkSimplifyParams p;
+        p.dexelStepMm = step;
+        p.layoutBounds = bounds;
+        const auto r = simplifyDisplayChunksLocal(visible, p);
+        CHECK(r.report.ok);
+        CHECK(r.report.fallbackChunks == 0u);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.01 + 1e-5);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.01 + 1e-5);
+        const auto welded = weldExportMesh(r.exportMesh, MeshSimplifyParams{});
+        CHECK(welded.ok);
+        CHECK(welded.openEdges == 0u);
+        CHECK(welded.nonManifoldEdges == 0u);
+        std::size_t top = 0, floor = 0;
+        for (const auto& t : r.exportMesh.triangles) {
+            const double z = r.exportMesh.vertices[t[0]].z;
+            if (r.exportMesh.vertices[t[1]].z != z || r.exportMesh.vertices[t[2]].z != z)
+                continue;
+            if (z == bounds.max.z) ++top;
+            if (z == demo.layer2Z) ++floor;
+        }
+        // 逐块独立简化保留顶面 425 片、槽底 272 片；两处都应减少。
+        CHECK(top > 0u && top < 380u);
+        CHECK(floor > 0u && floor < 240u);
+        std::printf("triDexelCircle: top=%zu floor=%zu total=%zu dev=%.6g/%.6g\n",
+                    top, floor, r.report.outputTriangles,
+                    r.report.maxDeviationOutToInMm, r.report.maxDeviationInToOutMm);
+    }
+    // ---- 18. 小步长圆台：上盖跨 Z 分块，按弦差合并并保持封闭 ----
+    {
+        std::map<ChunkCoord, ChunkMesh> chunks;
+        auto& body = chunks[{0, 0, 0}];
+        auto& cap = chunks[{0, 0, 1}];
+        auto point = [](int i, double z) {
+            const double angle = 6.283185307179586 * (i % 128) / 128;
+            return Vec3{5 + 3 * std::cos(angle), 5 + 3 * std::sin(angle), z};
+        };
+        for (int i = 0; i < 128; ++i) {
+            const auto a = point(i, 8), b = point(i + 1, 8);
+            const auto c = point(i + 1, 10), d = point(i, 10);
+            addFlatChunkTri(body, a, b, c);
+            addFlatChunkTri(body, a, c, d);
+            addFlatChunkTri(body, {5, 5, 8}, b, a);
+            addFlatChunkTri(cap, {5, 5, 10}, d, c);
+        }
+        ChunkSimplifyParams p;
+        p.dexelStepMm = 0.05;
+        const auto r = simplifyDisplayChunksLocal(chunks, p);
+        CHECK(r.report.ok && r.report.fallbackChunks == 0);
+        CHECK(r.report.outputTriangles < 220);
+        CHECK(r.report.maxDeviationInToOutMm <= 0.01001);
+        CHECK(r.report.maxDeviationOutToInMm <= 0.01001);
+        CHECK(weldExportMesh(r.exportMesh, MeshSimplifyParams{}).ok);
+        p.toleranceMm = 0.001;
+        const auto strict = simplifyDisplayChunksLocal(chunks, p);
+        CHECK(strict.report.ok && strict.report.fallbackChunks == 0);
+        CHECK(strict.report.outputTriangles > r.report.outputTriangles);
+        CHECK(strict.report.maxDeviationInToOutMm <= 0.00101);
+        CHECK(strict.report.maxDeviationOutToInMm <= 0.00101);
+    }
+    // ---- 19. 五轴 S 件：缓斜壁不能被拆成竖壁和窄台阶 ----
+    {
+        constexpr double h = 1.0;
+        auto model = makeSolidStock({200, 80, 40}, h);
+        const auto bounds = triDexelModelAabb(model);
+        SurfaceReconstructionConfig surface;
+        surface.extraction = SurfaceExtractionMode::SmoothBoundaryLoop;
+        ChunkManager chunks(ChunkManagerConfig{bounds.min, 10.0, 1}, {}, surface);
+        auto visible = buildStockChunkMeshes(makeBoxStockMesh(bounds), bounds.min, 10.0);
+        BatchOperation op;
+        op.profile = makeBallEndProfile(6, 20);
+        op.tool = revolveProfileWithTolerance(op.profile, 0.005);
+        for (int i = 0; i <= 60; ++i) {
+            const double t = i / 60.0;
+            const double angle = 6.283185307179586 * t;
+            const double a = -0.35 * std::cos(angle), b = 0.35 * std::sin(angle);
+            op.poses.push_back(makeToolPose({20 + 160 * t, 40 + 18 * std::sin(angle), 35},
+                {std::sin(b) * std::cos(a), -std::sin(a), std::cos(a) * std::cos(b)}));
+        }
+        BatchSweepOptions opts;
+        opts.tryWholePath = false;
+        opts.continuous = true;
+        opts.useGpu = false;
+        opts.interpolation = adaptiveInterpolationForTool(3, h * 0.1, 1.5, 0.05);
+        TaskPool pool(4, 16);
+        BatchSweepProcessor batch({}, opts);
+        CHECK(batch.apply(model, {op}, pool, &chunks).ok);
+        for (const auto& req : chunks.consumeDirtyChunks())
+            visible[req.coord] = chunks.rebuild(chunks.createSnapshot(model, req.coord));
+        ChunkSimplifyParams p;
+        p.dexelStepMm = h;
+        p.layoutBounds = bounds;
+        const auto result = simplifyDisplayChunksLocal(visible, p);
+        CHECK(result.report.ok);
+        CHECK(result.report.outputTriangles < result.report.inputTriangles);
+        CHECK(result.report.maxDeviationOutToInMm <= 0.0202);
+        CHECK(result.report.maxDeviationInToOutMm <= 0.0202);
+        const auto welded = weldExportMesh(result.exportMesh, MeshSimplifyParams{});
+        CHECK(welded.ok);
+        CHECK(welded.openEdges == 0);
+        CHECK(welded.nonManifoldEdges == 0);
     }
 #endif
 

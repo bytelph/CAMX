@@ -52,6 +52,15 @@ Rectangle {
 
     // CAM 控制器（CamController，随原生 OCCT 视口创建；占位视口下为 null）。
     readonly property var cam: (loader.item && loader.item.cam) ? loader.item.cam : null
+    // 仿真毛坯分块悬停高亮（普通仿真开启；机床仿真视口关闭）。
+    property bool simulationStockHighlight: false
+
+    function applySimulationStockHighlight() {
+        if (loader.item)
+            loader.item.simulationStockHighlight = simulationStockHighlight
+    }
+    onSimulationStockHighlightChanged: applySimulationStockHighlight()
+    onGfxViewportChanged: applySimulationStockHighlight()
 
     // 把「导入模型」请求转发给底层 OCCT 视口（占位 Canvas 无此方法时忽略）
     function importFile(url) {
@@ -176,6 +185,7 @@ Rectangle {
         anchors.fill: parent
         // occAvailable 由 main.cpp 注入；避免无 OCCT 构建下解析 CAMX.Graphics 模块失败
         sourceComponent: occAvailable ? occViewport : placeholder
+        onLoaded: viewport.applySimulationStockHighlight()
     }
 
     Connections {

@@ -23,10 +23,13 @@
 //     X 向壁面与 Y 向壁面证实(壁面位置等于该点坐标),且材料象限对角点及至少一条
 //     相邻边在材料中,则补为 OCCUPIED。布尔/扫掠在壁线上采样时会把恰好落在壁线
 //     上的方岛顶角判成空气,补齐后边界单元/交点自然包含该尖角,不需要逐环猜面;
-//   - 文档 §8 的 Normal Refinement 实现为最小「竖壁尖角恢复」:相邻 X/Y 竖壁交点
-//     用同方向 Dexel 相邻射线的端点拟合壁线(要求连续三根射线共线,圆弧/圆柱不会
-//     被误判),两壁线求交得到尖角;竖直棱作为强制对角线,共线退化由局部 T 型接点
-//     拆分兜底(§11.3)。当前 Dexel 节点没有法向量,不做通用 Apex/法向平滑;
+//   - 文档 §8 的 Normal Refinement 实现两部分:①「竖壁尖角恢复」:相邻 X/Y 竖壁
+//     交点用同方向 Dexel 相邻射线的端点拟合壁线(要求连续三根射线共线),两壁线求交
+//     得到尖角;竖直棱作为强制对角线。②锐棱恢复:用 Dexel 相邻射线的同侧端点做
+//     局部二次曲面拟合得到边界节点切平面法向,对法向夹角 > 60° 的相邻边界节点,
+//     将两法向平面与所在 cell 面三面求交插入锐棱点,并以同一对平面匹配的细化点
+//     连成强制对角线。拟合残差过大/点数不足时保持原始交点;共线退化由局部 T 型
+//     接点拆分兜底(§11.3)。当前 Dexel 节点没有持久法向量,不做通用 Apex 平滑;
 //   - 顶点沿用 Dexel 端点原始位置,三角形外法向由 8 角占用场的三线性梯度显式定向。
 //     重合于网格节点的交点通过最终顶点缓存按位置归并,满足「同一几何交点一个顶点
 //     ID」(§11.1);4 交叉面用面法向方向 Dexel 标量的双线性鞍点判决(§7.4)。
@@ -42,7 +45,21 @@
 
 namespace camx::sim {
 
+class StockSurfaceIndex;
 struct ReconstructionResult; // dexel_surface_reconstructor.h
+
+// 单个分块的未焊接三角形。仅在同一任务、同一重建配置下独占复用。
+struct BoundaryCellCache {
+    struct Cell {
+        std::size_t index, end;
+    };
+    std::vector<double> layout;
+    std::vector<std::size_t> ends;
+    std::vector<DexelInterval> intervals;
+    std::vector<Cell> cells;
+    std::vector<Vec3> positions;
+    std::size_t reused = 0;
+};
 
 struct UnifiedBoundaryStats {
     std::size_t candidateCells = 0;   // 参与检测的网格单元数
@@ -52,6 +69,20 @@ struct UnifiedBoundaryStats {
     std::size_t clampedEdgeNodes = 0; // 占用不一致时钳制到网格节点的交点
     std::size_t boundaryLoops = 0;
     std::size_t triangles = 0;
+    // 失效原因细分(诊断用)
+    std::size_t invalidMissingNode = 0; // 边交点缺失/多值/歧义
+    std::size_t invalidCrossing = 0;    // 面交点个数异常(非 0/2/4)
+    std::size_t invalidDegree = 0;      // 边界邻接度数非 2
+    std::size_t invalidLoop = 0;        // 边界环不闭合
+    std::size_t invalidTriangulate = 0; // 耳切/剖分失败
+    std::size_t refinedCreasePoints = 0; // 法向三面求交恢复的锐棱点数量
+    std::size_t normalValidNodes = 0;    // 成功估计局部法向的边界节点
+    std::size_t normalInvalidNodes = 0;  // 无法可靠估计法向的边界节点
+    std::size_t creaseCandidates = 0;    // 法向强折角候选边
+    std::size_t creaseRejected = 0;      // 三面求交被拒绝的候选边
+    std::size_t creaseRejectDet = 0;
+    std::size_t creaseRejectBounds = 0;
+    std::size_t creaseRejectClose = 0;
 };
 
 class UnifiedBoundaryReconstructor {
@@ -61,8 +92,12 @@ public:
     // 成功返回 true 并填充 out(含 warnings/诊断)。返回 false 表示统一网格无法从
     // 现有三向 Dexel 派生(原点/步长/计数不一致)或输入退化;out.warnings 给出原因,
     // 调用方应回退到四棱柱 cap 路径。
+    // stockBounds: 毛坯全局 AABB(可选，chunk 快照裁剪后用于识别毛坯外边界退化 cell)
     bool build(const TriDexelModel& model, const Aabb* clipBounds,
-               ReconstructionResult& out, UnifiedBoundaryStats* stats = nullptr) const;
+               ReconstructionResult& out, UnifiedBoundaryStats* stats = nullptr,
+               const Aabb* stockBounds = nullptr, bool recoverFeatures = true,
+               bool machinePreview = false, BoundaryCellCache* cache = nullptr,
+               const StockSurfaceIndex* reference = nullptr) const;
 
 private:
     GeometryTolerance tol_;

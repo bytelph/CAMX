@@ -28,6 +28,7 @@ TriMesh mergeExportChunks(const std::map<ChunkCoord, ChunkMesh>& visible) {
         for (const MeshVertex& v : cm.vertices) {
             out.vertices.push_back(Vec3{v.px, v.py, v.pz});
         }
+        out.sources.insert(out.sources.end(), cm.sources.begin(), cm.sources.end());
         for (std::size_t k = 0; k + 2 < cm.indices.size(); k += 3) {
             out.triangles.push_back({base + cm.indices[k], base + cm.indices[k + 1],
                                      base + cm.indices[k + 2]});

@@ -20,6 +20,7 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <QVariant>
 
 #include <atomic>
 #include <cstdint>
@@ -38,6 +39,8 @@
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/Machine/machine_cutting.h"
 #include "Sim/NC/tool_pose.h"
+#include "Sim/NC/nc_program.h"
+namespace camx::playback { struct Preview; class TriHistory; class TriSurface; }
 #include "Sim/Render/chunk_page.h"
 
 namespace camx::sim {
@@ -57,6 +60,8 @@ class SimulationController : public QObject {
     Q_PROPERTY(GraphicsViewport* secondaryViewport READ secondaryViewport
                    WRITE setSecondaryViewport NOTIFY secondaryViewportChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(QString collisionSummary READ collisionSummary NOTIFY collisionChanged)
+    Q_PROPERTY(QStringList collisionItems READ collisionItems NOTIFY collisionChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
     Q_PROPERTY(int currentStep READ currentStep NOTIFY currentStepChanged)
@@ -70,6 +75,8 @@ class SimulationController : public QObject {
     // 按当前进度估算的剩余秒数;<0 表示暂不可估算(未开始或已完成)。
     Q_PROPERTY(qreal remainingSeconds READ remainingSeconds NOTIFY remainingSecondsChanged)
     // Dexel 采样步长(mm):越小精度越高、越慢。变更在下次 runS() 生效。
+    Q_PROPERTY(qreal ncCutTolerance MEMBER m_ncCutTolerance NOTIFY ncCutToleranceChanged)
+    Q_PROPERTY(QString ncPrecisionReport READ ncPrecisionReport NOTIFY ncPrecisionReportChanged)
     Q_PROPERTY(qreal dexelStep READ dexelStep WRITE setDexelStep NOTIFY dexelStepChanged)
     // true: 只显示最终结果(运行中不刷新中间帧,结束时一次重建/显示);
     // false: 逐段动画。变更在下次 runS() 生效。
@@ -85,6 +92,10 @@ class SimulationController : public QObject {
     Q_PROPERTY(int threeAxisModel READ threeAxisModel WRITE setThreeAxisModel
                    NOTIFY threeAxisModelChanged)
     // 动画/面片更新播放速度（0.02..1.0，1.0 = 最大速度；只影响显示节奏，不影响仿真数据计算）。
+    Q_PROPERTY(bool ncAnimation READ ncAnimation NOTIFY scrubEnabledChanged)
+    Q_PROPERTY(bool feedPlayback MEMBER m_feedPlayback NOTIFY playbackOptionsChanged)
+    Q_PROPERTY(bool pauseOnContact MEMBER m_pauseOnContact NOTIFY playbackOptionsChanged)
+    Q_PROPERTY(bool followingLive READ followingLive NOTIFY timelinePlayingChanged)
     Q_PROPERTY(bool timelinePlaying READ timelinePlaying NOTIFY timelinePlayingChanged)
     Q_PROPERTY(qreal playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed
                    NOTIFY playbackSpeedChanged)
@@ -109,6 +120,7 @@ public:
     Q_INVOKABLE void setStockVisible(bool on);
     bool stockVisible() const { return m_simStockVisible; }
     // 当前时间轴是否由机床切削仿真持有；否则（普通仿真）机床视图由当前刀具位姿逆解跟随。
+    bool ncAnimation() const { return !m_path.empty() || !m_machinePoses.empty(); }
     bool machineCutting() const { return m_machineCutting; }
     bool hasToolPose() const { return m_hasToolPose; }
     camx::sim::ToolPose currentToolPose() const { return m_currentToolPose; }
@@ -128,6 +140,13 @@ public:
     }
     qreal elapsedSeconds() const { return m_elapsedSeconds; }
     qreal remainingSeconds() const { return m_remainingSeconds; }
+    QString collisionSummary() const { return m_collisionSummary; }
+    QStringList collisionItems() const { return m_collisionItems; }
+    Q_INVOKABLE void configureCollision(const QUrl& fixture, const QVariantList& assemblies,
+                                       bool enabled, bool machine, double cuttingLength);
+    Q_INVOKABLE void showCollision(int index);
+    const camx::sim::CollisionOptions& collisionOptions() const { return m_collisionOptions; }
+    QString ncPrecisionReport() const { return m_ncPrecisionReport; }
     qreal dexelStep() const { return m_dexelStep; }
     void setDexelStep(qreal step);
     bool finalOnly() const { return m_finalOnly; }
@@ -139,6 +158,7 @@ public:
     int threeAxisModel() const { return static_cast<int>(m_threeAxisModel); }
     void setThreeAxisModel(int kind);
     bool timelinePlaying() const { return m_timelinePlaying; }
+    bool followingLive() const { return ncAnimation() && m_running && !m_finalOnly && !m_seeking; }
     qreal playbackSpeed() const { return m_playbackSpeed; }
     void setPlaybackSpeed(qreal speed);
     bool exportBusy() const { return m_exportJobRunning; }
@@ -159,6 +179,10 @@ public:
     Q_INVOKABLE void runSquareRingDemo();
     // 启动三轴三角环槽铣削测试:Φ6 平底刀沿边长 30 的等边三角形走一圈,切深 2 mm。
     Q_INVOKABLE void runTriangleRingDemo();
+    Q_INVOKABLE void runSLineDemo();
+    // 毛坯设定：按参数生成方块 STL（长 X / 宽 Y / 高 Z，顶面中心在原点、Z 轴朝上），
+    // 返回临时 STL 文件本地路径；参数无效或写失败返回空串。
+    Q_INVOKABLE QString generateBoxStockStl(double length, double width, double height);
     // 启动三轴综合测试:双刀直线、球头下刀、两层圆环、方环、三角环放在同一毛坯中。
     Q_INVOKABLE void runCombinedDemo();
     // 启动 NC 文件仿真:用户在界面上选择 NC 程序、毛坯 STL 与刀具参数 D/L/R;
@@ -206,6 +230,11 @@ signals:
     void scrubEnabledChanged();
     void elapsedSecondsChanged();
     void remainingSecondsChanged();
+    void ncCutToleranceChanged();
+    void collisionChanged();
+    void playbackOptionsChanged();
+    void machineSampleChanged(double sample);
+    void ncPrecisionReportChanged();
     void dexelStepChanged();
     void finalOnlyChanged();
     void showSweptVolumeChanged();
@@ -228,6 +257,7 @@ private:
         FlatCircle,
         SquareRing,
         TriangleRing,
+        SLine,
         ThreeAxisCombined,
         NcMilling
     };
@@ -284,11 +314,14 @@ private:
                              camx::sim::SimulationModelKind modelKind);
     void runWorkerSquareRing(std::uint64_t generation, double dexelStep, bool finalOnly,
                              camx::sim::SimulationModelKind modelKind);
+    void runWorkerSLine(std::uint64_t generation, double dexelStep, bool finalOnly,
+                        camx::sim::SimulationModelKind modelKind);
     void runWorkerTriangleRing(std::uint64_t generation, double dexelStep, bool finalOnly,
                                camx::sim::SimulationModelKind modelKind);
     void runWorkerCombined(std::uint64_t generation, double dexelStep, bool finalOnly,
                            camx::sim::SimulationModelKind modelKind);
-    void runWorkerNcMilling(std::uint64_t generation, double dexelStep, bool finalOnly,
+    void runWorkerNcMilling(std::uint64_t generation, double dexelStep, double tolerance,
+                            bool finalOnly,
                             camx::sim::SimulationModelKind modelKind);
     void runWorkerMachineCutting(
         std::uint64_t generation,
@@ -300,6 +333,52 @@ private:
         camx::sim::SimulationModelKind modelKind);
     // 多视口广播（主视口 + 可选同框普通仿真副视口）。
     void applySimClear();
+    camx::sim::CollisionOptions collisionInput(std::uint64_t generation);
+    using ToolMeshes = std::map<int, std::shared_ptr<const camx::sim::TriMesh>>;
+    void postCollisions(std::uint64_t generation, camx::sim::CollisionReport report,
+                        ToolMeshes meshes, double step);
+    camx::sim::CollisionOptions m_collisionOptions;
+    QString m_fixturePath;
+    QString m_collisionSummary;
+    QStringList m_collisionItems;
+    camx::sim::CollisionReport m_collisions;
+    ToolMeshes m_collisionMeshes;
+    double m_overlayRadius = 0.5;
+    bool m_collisionSelected = false;
+    bool m_feedPlayback = false, m_pauseOnContact = false;
+    QElapsedTimer m_playClock, m_surfaceClock;
+    double m_cursor = 0, m_frameFraction = 0;
+    size_t m_shownContacts = 0;
+    std::vector<camx::sim::NcMove> m_path;
+    std::shared_ptr<camx::playback::Preview> m_preview;
+    std::shared_ptr<const camx::sim::TriMesh> m_previewStock;
+    bool m_zMapPreview = false, m_checkDuringPlayback = false;
+    struct TriFrame;
+    std::shared_ptr<camx::playback::TriHistory> m_triHistory;
+    std::shared_ptr<camx::playback::TriSurface> m_triSurface;
+    std::shared_ptr<TriFrame> m_pendingTri;
+    double m_triRequested = 0;
+    void resetSurface();
+    void advanceTriSurface();
+    void collectTriFrame();
+    double m_previewPitch = 1.;
+    void advanceSurface(double cursor);
+    void tickNc(double seconds);
+    void tickMachine(double seconds);
+    std::vector<camx::sim::ToolPose> m_machinePoses;
+    std::vector<std::shared_ptr<const camx::sim::TriMesh>> m_machineTools;
+    bool pauseForContact(double through);
+    void displayContacts(double cursor, bool reset = false);
+    void streamContacts(std::uint64_t generation, const camx::sim::CollisionReport& report,
+                        size_t& sent, double pitch);
+    struct ToolAppearance {
+        int number;
+        std::vector<camx::sim::ToolSection> sections;
+    };
+    std::map<const camx::sim::TriMesh*,ToolAppearance> m_appearance;
+    void registerTool(std::uint64_t generation, int id, double diameter, double length,
+                      double corner, const camx::sim::CollisionOptions& options,
+                      std::shared_ptr<const camx::sim::TriMesh> mesh);
     void applySimPageSet(const camx::sim::Aabb& bounds,
                          const std::vector<camx::sim::ChunkPageMesh>& pages, bool fit);
     void applySimPageUpserts(
@@ -390,6 +469,12 @@ private:
     // 用基线 + 第 1..step 段的变化重建该帧并同步视口。
     void applyScrubFrame(int step);
     void applyPageScrubFrame(int frameIndex);
+    // 记录一帧分页回放快照;历史超过内存预算时按帧间隔减半合并(保留首尾),
+    // 避免长时间五轴 NC 仿真把每帧整页网格全部常驻内存。
+    void recordScrubFrame(ScrubFrame frame);
+    void thinScrubHistory();
+    void recordPageScrubFrame(PageScrubFrame frame);
+    void thinPageScrubHistory();
     int timelineFrameCount() const;
     int timelineFrameStep(int frameIndex) const;
     void applyTimelineFrame(int frameIndex, bool updateDisplayStep);
@@ -397,6 +482,7 @@ private:
     void updatePlaybackTimerInterval();
     bool livePresentationThrottled() const;
     void maybeStartAutoPresentation();
+    void presentCheckpoint(int frame);
     void postFinished(std::uint64_t generation, bool ok, const QString& summary,
                       bool paused);
     void setStatus(const QString& text);
@@ -457,10 +543,13 @@ private:
     int m_totalSteps = 60;
     qreal m_elapsedSeconds = 0.0;
     qreal m_remainingSeconds = -1.0;
+    qreal m_ncCutTolerance = 0.05;
+    QString m_ncPrecisionReport;
     qreal m_dexelStep = 1.0;
     // NC 文件仿真选中的输入文件(GUI 线程写入,启动 worker 前固定)。
     QString m_ncFilePath;
     QString m_blankFilePath;
+    QString m_generatedBlankPath; // 参数生成方块 STL 的临时文件（下次生成前删除旧文件）
     double m_ncToolDiameter = 33.0;
     double m_ncToolLength = 50.0;
     double m_ncToolCornerRadius = 0.0;
@@ -498,6 +587,11 @@ private:
     TimelineMode m_timelineMode = TimelineMode::None;
     std::shared_ptr<const ScrubBaseline> m_scrubBaseline;
     std::vector<ScrubFrame> m_scrubFrames; // [0]=初始毛坯,[k]=第 k 段之后
+    std::size_t m_scrubHistoryBytes = 0;  // Chunk 回放快照占用估算(字节)
+    // Chunk 回放顺序播放镜像（与视口页集合对应，用于只增量更新受影响页）。
+    std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::ChunkMesh>>
+        m_scrubCurrentChunks;
+    bool m_scrubChunkMirrorValid = false;
     camx::sim::Aabb m_pageScrubStockBounds;
     std::map<camx::sim::ChunkCoord, std::shared_ptr<const camx::sim::TriMesh>>
         m_pageScrubBaseline;
@@ -506,6 +600,7 @@ private:
         m_pageScrubCurrent;
     bool m_pageScrubMirrorValid = false;
     std::vector<PageScrubFrame> m_pageScrubFrames;
+    std::size_t m_pageScrubHistoryBytes = 0; // 回放快照页网格占用估算(字节)
     bool m_timelinePlaying = false;
     qreal m_playbackSpeed = 1.0;
     QTimer* m_playTimer = nullptr;

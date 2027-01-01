@@ -107,9 +107,12 @@ struct Aabb {
 };
 
 // 三角网格(顶点 + 三角形索引);STL 初始化 / 刀具表面网格使用。
+enum class SurfaceSource : std::uint8_t { Original, Trimmed, Machined };
+
 struct TriMesh {
     std::vector<Vec3> vertices;
     std::vector<std::array<std::uint32_t, 3>> triangles;
+    std::vector<SurfaceSource> sources; // 可选，逐面记录来源
 
     Aabb boundingBox() const {
         Aabb b{};

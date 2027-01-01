@@ -34,6 +34,10 @@ struct ChunkMesh {
     Aabb bounds;
     std::uint64_t sourceTriDexelVersion = 0; // 来源 Tri-Dexel 版本(§13.1)
     std::uint64_t meshVersion = 0;           // 本网格构建代数
+    // 初始毛坯直显块(未切削区域的大面片，每块面 2 三角形)；与相邻重建密网格
+    // 共享块边界时需要在毛坯块边中插入邻块顶点，避免 T 型接缝/锯齿/漏洞。
+    bool stockTile = false;
+    std::vector<SurfaceSource> sources;
 
     bool empty() const { return vertices.empty() || indices.empty(); }
 };

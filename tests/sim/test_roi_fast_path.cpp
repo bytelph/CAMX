@@ -9,6 +9,7 @@
 #include "test_runner.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -143,6 +144,38 @@ int main() {
     compareGrids(fast.xGrid, fastPar.xGrid, "parX");
     compareGrids(fast.yGrid, fastPar.yGrid, "parY");
     compareGrids(fast.zGrid, fastPar.zGrid, "parZ");
+
+    // 非零 Tile 起点、首尾非整行，覆盖串行/并行分界及空方向。
+    for (int covered : {0, 1, 4095, 4096, 4160}) {
+        auto expected = makeSolidStock(RectangularStockSpec{96, 96, 20}, 1.0);
+        auto actual = expected;
+        std::array<SweepDepthResult, 3> sweeps{};
+        for (int i = 0; i < 3; ++i) {
+            auto& s = sweeps[i];
+            s.axis = static_cast<DexelAxis>(i);
+            const auto& grid = expected.grid(s.axis);
+            s.uMin = grid.uMin;
+            s.vMin = grid.vMin;
+            s.du = grid.du;
+            s.dv = grid.dv;
+            s.triDexelBaseVersion = expected.version;
+            if (s.axis != DexelAxis::Z) continue;
+            s.u0 = 7;
+            s.v0 = 19;
+            s.width = 64;
+            s.height = 65;
+            s.depthMax = 20;
+            s.rays.resize(s.width * s.height);
+            for (int k = 0; k < covered; ++k) s.rays[k].push_back({14, 20});
+        }
+        const auto a = fullProc.applySweepResults(expected, sweeps, 1);
+        const auto b = fastParProc.applySweepResults(actual, sweeps, 1);
+        CHECK(a.status == MotionSegmentStatus::Applied);
+        CHECK(b.status == a.status);
+        CHECK(actual.version == expected.version);
+        CHECK(b.changedRays.size() == static_cast<std::size_t>(covered));
+        compareGrids(expected.zGrid, actual.zGrid, "offset ROI");
+    }
 
     return camx::test::reportAndExit();
 }

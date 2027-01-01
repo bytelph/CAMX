@@ -488,6 +488,581 @@ Rectangle {
                     }
                 }
             }
+
+            // —— 机床仿真子树（仅服务仿真模块）——
+            TreeSection {
+                title: "机床仿真"
+                expanded: true
+                selected: panel.selectedId === "machineSim"
+                onClicked: panel.selectedId = "machineSim"
+
+                TreeSection {
+                    title: "机床"
+                    level: 1
+                    expanded: true
+                    selected: panel.selectedId === "machine"
+                    onClicked: panel.selectedId = "machine"
+
+                    TreeRow {
+                        label: "机床模型"
+                        level: 2
+                        detail: panel.selectedMachineDetail()
+                        selected: panel.selectedId === "machineModel"
+                        onClicked: panel.selectedId = "machineModel"
+                        onContextMenuRequested: function(source, x, y) {
+                            popupAt(machineModelMenu, source, x, y)
+                        }
+                    }
+                    TreeRow {
+                        label: "数控系统"
+                        level: 2
+                        selected: panel.selectedId === "ncSystem"
+                        onClicked: panel.selectedId = "ncSystem"
+                    }
+                }
+
+                TreeSection {
+                    title: "几何体"
+                    level: 1
+                    expanded: true
+                    selected: panel.selectedId === "geometry"
+                    onClicked: panel.selectedId = "geometry"
+
+                    TreeRow {
+                        label: "夹具"
+                        level: 2
+                        detail: panel.fileBasename(panel.fixturePath)
+                        selected: panel.selectedId === "fixture"
+                        onClicked: panel.selectedId = "fixture"
+                        onContextMenuRequested: function(source, x, y) {
+                            stlMenu.target = "fixture"
+                            popupAt(stlMenu, source, x, y)
+                        }
+                    }
+                    TreeRow {
+                        label: "毛坯"
+                        level: 2
+                        detail: panel.fileBasename(panel.stockPath)
+                        selected: panel.selectedId === "stock"
+                        onClicked: panel.selectedId = "stock"
+                        onContextMenuRequested: function(source, x, y) {
+                            stlMenu.target = "stock"
+                            popupAt(stlMenu, source, x, y)
+                        }
+                    }
+                }
+
+                TreeSection {
+                    title: "坐标系"
+                    level: 1
+                    expanded: true
+                    selected: panel.selectedId === "coordSystem"
+                    onClicked: panel.selectedId = "coordSystem"
+
+                    TreeRow {
+                        label: "工件坐标系"
+                        level: 2
+                        selected: panel.selectedId === "wcs"
+                        onClicked: panel.selectedId = "wcs"
+                    }
+                }
+
+                TreeSection {
+                    title: "程序"
+                    level: 1
+                    expanded: true
+                    forceExpandable: true
+                    showAddButton: true
+                    selected: panel.selectedId === "program"
+                    onClicked: panel.selectedId = "program"
+                    onAddRequested: function(source, x, y) {
+                        popupAt(programRootMenu, source, x, y)
+                    }
+                    onContextMenuRequested: function(source, x, y) {
+                        popupAt(programRootMenu, source, x, y)
+                    }
+
+                    Repeater {
+                        model: panel.programs
+                        delegate: Column {
+                            id: programDelegate
+                            width: parent ? parent.width : 0
+                            property string nodeId: modelData.id
+                            property string nodeKind: modelData.kind
+                            property string nodeName: modelData.name
+
+                            // 程序组（可展开，组内为程序节点）
+                            TreeSection {
+                                visible: programDelegate.nodeKind === "group"
+                                width: parent ? parent.width : 0
+                                title: programDelegate.nodeName
+                                level: 2
+                                expanded: true
+                                forceExpandable: true
+                                selected: panel.selectedId === programDelegate.nodeId
+                                onClicked: panel.selectedId = programDelegate.nodeId
+                                onContextMenuRequested: function(source, x, y) {
+                                    groupMenu.nodeId = programDelegate.nodeId
+                                    popupAt(groupMenu, source, x, y)
+                                }
+
+                                Repeater {
+                                    model: modelData.children || []
+                                    delegate: TreeRow {
+                                        label: modelData.name
+                                        detail: panel.programDetail(modelData)
+                                        level: 3
+                                        selected: panel.selectedId === modelData.id
+                                        onClicked: panel.selectedId = modelData.id
+                                        onContextMenuRequested: function(source, x, y) {
+                                            programMenu.nodeId = modelData.id
+                                            popupAt(programMenu, source, x, y)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 程序节点（直接挂在「程序」下）
+                            TreeRow {
+                                visible: programDelegate.nodeKind === "program"
+                                width: parent ? parent.width : 0
+                                label: programDelegate.nodeName
+                                detail: visible ? panel.programDetail(modelData) : ""
+                                level: 2
+                                selected: panel.selectedId === programDelegate.nodeId
+                                onClicked: panel.selectedId = programDelegate.nodeId
+                                onContextMenuRequested: function(source, x, y) {
+                                    programMenu.nodeId = programDelegate.nodeId
+                                    popupAt(programMenu, source, x, y)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                TreeSection {
+                    title: "刀具"
+                    level: 1
+                    expanded: true
+                    selected: panel.selectedId === "tools"
+                    onClicked: panel.selectedId = "tools"
+
+                    TreeRow {
+                        label: "刀具库"
+                        level: 2
+                        selected: panel.selectedId === "toolLib"
+                        onClicked: {
+                            panel.selectedId = "toolLib"
+                            if (panel.ownerWindow && panel.ownerWindow.openToolLibrary)
+                                panel.ownerWindow.openToolLibrary()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // —— 右键 / 新增菜单 ——
+    Menu {
+        id: programRootMenu
+        MenuItem {
+            text: "新增程序组"
+            onTriggered: panel.addProgramRoot("group")
+        }
+        MenuItem {
+            text: "新增程序"
+            onTriggered: panel.requestAddProgram("addRoot", "")
+        }
+    }
+
+    Menu {
+        id: groupMenu
+        property string nodeId: ""
+        MenuItem {
+            text: "新增程序"
+            onTriggered: panel.requestAddProgram("addGroup", groupMenu.nodeId)
+        }
+        MenuItem {
+            text: "重命名…"
+            onTriggered: panel.openRenameDialog(groupMenu.nodeId)
+        }
+        MenuItem {
+            text: "删除"
+            onTriggered: panel.deleteProgramNode(groupMenu.nodeId)
+        }
+    }
+
+    Menu {
+        id: programMenu
+        property string nodeId: ""
+        MenuItem {
+            text: "仿真"
+            onTriggered: panel.simulateProgram(programMenu.nodeId)
+        }
+        MenuItem {
+            text: "更换 NC 文件…"
+            onTriggered: panel.requestChangeNcFile(programMenu.nodeId)
+        }
+        MenuItem {
+            text: "重新解析"
+            onTriggered: panel.reparseProgramNode(programMenu.nodeId)
+        }
+        MenuSeparator { }
+        MenuItem {
+            text: "重命名…"
+            onTriggered: panel.openRenameDialog(programMenu.nodeId)
+        }
+        MenuItem {
+            text: "删除"
+            onTriggered: panel.deleteProgramNode(programMenu.nodeId)
+        }
+    }
+
+    // —— 添加/更换程序 NC 文件 ——
+    FileDialog {
+        id: ncFileDialog
+        title: "选择 NC 程序文件"
+        fileMode: FileDialog.OpenFile
+        nameFilters: [
+            "NC 程序 (*.h *.H *.i *.I *.hc *.HC *.nc *.NC *.tap *.TAP *.gcode *.ngc *.txt)",
+            "海德汉 (*.h *.H *.i *.I *.hc *.HC)",
+            "标准 G 代码 (*.nc *.NC *.tap *.TAP *.gcode *.ngc *.txt)",
+            "所有文件 (*)"
+        ]
+        onAccepted: panel.onNcFileSelected(selectedFile)
+        onRejected: panel.ncDialogMode = ""
+    }
+
+    Menu {
+        id: machineModelMenu
+        MenuItem {
+            text: "选择机床模型…"
+            onTriggered: panel.openMachineDialog()
+        }
+    }
+
+    Menu {
+        id: stlMenu
+        property string target: ""
+        MenuItem {
+            text: "导入 STL…"
+            onTriggered: {
+                panel.stlTarget = stlMenu.target
+                stlImportDialog.open()
+            }
+        }
+        MenuItem {
+            text: "清除"
+            enabled: stlMenu.target === "fixture" ? panel.fixturePath !== ""
+                                                    : panel.stockPath !== ""
+            onTriggered: {
+                if (stlMenu.target === "fixture")
+                    panel.fixturePath = ""
+                else if (stlMenu.target === "stock")
+                    panel.stockPath = ""
+            }
+        }
+    }
+
+    // —— 夹具 / 毛坯 STL 导入 ——
+    FileDialog {
+        id: stlImportDialog
+        title: "导入 STL"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["STL 模型 (*.stl *.STL)"]
+        onAccepted: {
+            var p = selectedFile.toString()
+            if (panel.stlTarget === "fixture")
+                panel.fixturePath = p
+            else if (panel.stlTarget === "stock")
+                panel.stockPath = p
+        }
+    }
+
+    // —— 选择机床模型对话框 ——
+    Window {
+        id: machineDialog
+        title: "选择机床模型"
+        flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
+        modality: Qt.WindowModal
+        transientParent: panel.ownerWindow
+        width: 560
+        height: 230
+        visible: false
+
+        property var machineList: []
+        property int currentIndex: -1
+        property url customUrl: ""
+
+        function displayPath(u) {
+            if (!u || u.toString() === "") return ""
+            var s = u.toString()
+            if (s.indexOf("file:///") === 0) s = s.substring(8)
+            try { s = decodeURIComponent(s) } catch (e) { }
+            return s
+        }
+
+        function refreshMachines() {
+            var list = []
+            if (panel.ownerWindow && panel.ownerWindow.machineFiles)
+                list = panel.ownerWindow.machineFiles() || []
+            machineList = list
+            customUrl = ""
+            var sel = panel.ownerWindow ? panel.ownerWindow.selectedMachinePath || "" : ""
+            currentIndex = -1
+            for (var i = 0; i < list.length; ++i) {
+                if (list[i] === sel) {
+                    currentIndex = i
+                    break
+                }
+            }
+            if (currentIndex < 0 && list.length > 0)
+                currentIndex = 0
+            combo.currentIndex = currentIndex
+        }
+
+        function selectedPath() {
+            if (customUrl.toString() !== "")
+                return customUrl.toString()
+            if (currentIndex >= 0 && currentIndex < machineList.length)
+                return machineList[currentIndex].toString()
+            return ""
+        }
+
+        function openDialog() {
+            refreshMachines()
+            if (panel.ownerWindow) {
+                x = panel.ownerWindow.x + Math.round((panel.ownerWindow.width - width) / 2)
+                y = panel.ownerWindow.y + Math.round((panel.ownerWindow.height - height) / 2)
+            }
+            visible = true
+            raise()
+            requestActivate()
+        }
+
+        function acceptDialog() {
+            var p = selectedPath()
+            if (p !== "" && panel.ownerWindow) {
+                if (machineList.indexOf(p) >= 0 && panel.ownerWindow.selectMachine)
+                    panel.ownerWindow.selectMachine(p)
+                else if (panel.ownerWindow.loadMachineFile)
+                    panel.ownerWindow.loadMachineFile(p)
+            }
+            visible = false
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#f2f3f5"
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 10
+
+                Text {
+                    text: "机床模型文件"
+                    color: "#2b3038"
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                }
+
+                Item {
+                    width: parent.width
+                    height: 32
+                    Row {
+                        spacing: 8
+                        ComboBox {
+                            id: combo
+                            width: 360
+                            height: 30
+                            enabled: machineDialog.machineList.length > 0
+                            model: machineDialog.machineList
+                            font.pixelSize: 12
+                            font.family: Theme.fontFamily
+                            displayText: machineDialog.currentIndex >= 0
+                                         && machineDialog.currentIndex < machineDialog.machineList.length
+                                         ? panel.fileBasename(machineDialog.machineList[machineDialog.currentIndex])
+                                         : (machineDialog.customUrl.toString() !== ""
+                                            ? panel.fileBasename(machineDialog.customUrl)
+                                            : "未找到机床库文件（请浏览选择 .qmch）")
+                            onActivated: function(index) {
+                                machineDialog.currentIndex = index
+                                machineDialog.customUrl = ""
+                            }
+                        }
+                        DialogButton {
+                            text: "刷新"
+                            onClicked: machineDialog.refreshMachines()
+                        }
+                        DialogButton {
+                            text: "浏览…"
+                            onClicked: machineFileDialog.open()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: 30
+                    radius: 3
+                    color: "#ffffff"
+                    border.color: "#c8ccd2"
+                    border.width: 1
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: {
+                            var p = machineDialog.customUrl.toString() !== ""
+                                    ? machineDialog.customUrl
+                                    : (machineDialog.currentIndex >= 0
+                                       && machineDialog.currentIndex < machineDialog.machineList.length
+                                       ? machineDialog.machineList[machineDialog.currentIndex] : "")
+                            return machineDialog.displayPath(p)
+                        }
+                        color: "#2b3038"
+                        font.pixelSize: 11
+                        font.family: Theme.fontFamily
+                        elide: Text.ElideMiddle
+                    }
+                }
+
+                Item {
+                    width: parent.width
+                    height: 30
+                    Row {
+                        anchors.right: parent.right
+                        spacing: 8
+                        DialogButton {
+                            text: "取消"
+                            onClicked: machineDialog.visible = false
+                        }
+                        DialogButton {
+                            text: "确定"
+                            primary: true
+                            onClicked: machineDialog.acceptDialog()
+                        }
+                    }
+                }
+            }
+        }
+
+        Shortcut {
+            sequence: "Escape"
+            onActivated: machineDialog.visible = false
+        }
+
+        FileDialog {
+            id: machineFileDialog
+            title: "选择机床模型文件"
+            fileMode: FileDialog.OpenFile
+            nameFilters: ["机床模型 (*.qmch)", "所有文件 (*)"]
+            onAccepted: {
+                machineDialog.customUrl = selectedFile
+                combo.currentIndex = -1
+            }
+        }
+    }
+
+    // —— 重命名程序组 / 程序节点 ——
+    Window {
+        id: renameDialog
+        title: "重命名"
+        flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
+        modality: Qt.WindowModal
+        transientParent: panel.ownerWindow
+        width: 360
+        height: 150
+        visible: false
+
+        property string nodeId: ""
+
+        function openFor(id) {
+            var n = panel.findProgramNode(id)
+            if (!n) return
+            nodeId = id
+            renameField.text = n.name
+            if (panel.ownerWindow) {
+                x = panel.ownerWindow.x + Math.round((panel.ownerWindow.width - width) / 2)
+                y = panel.ownerWindow.y + Math.round((panel.ownerWindow.height - height) / 2)
+            }
+            visible = true
+            raise()
+            requestActivate()
+            renameField.forceActiveFocus()
+            renameField.selectAll()
+        }
+
+        function acceptRename() {
+            var t = renameField.text.replace(/^\s+|\s+$/g, "")
+            if (t !== "" && nodeId !== "")
+                panel.renameProgramNode(nodeId, t)
+            visible = false
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#f2f3f5"
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 10
+
+                Text {
+                    text: "名称"
+                    color: "#2b3038"
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                }
+
+                TextField {
+                    id: renameField
+                    width: parent.width
+                    height: 30
+                    selectByMouse: true
+                    color: "#2b3038"
+                    font.pixelSize: 12
+                    font.family: Theme.fontFamily
+                    verticalAlignment: TextInput.AlignVCenter
+                    leftPadding: 8
+                    rightPadding: 8
+                    background: Rectangle {
+                        radius: 3
+                        color: "#ffffff"
+                        border.color: renameField.activeFocus ? "#2f6fd0" : "#c8ccd2"
+                        border.width: 1
+                    }
+                    onAccepted: renameDialog.acceptRename()
+                }
+
+                Item {
+                    width: parent.width
+                    height: 30
+                    Row {
+                        anchors.right: parent.right
+                        spacing: 8
+                        DialogButton {
+                            text: "取消"
+                            onClicked: renameDialog.visible = false
+                        }
+                        DialogButton {
+                            text: "确定"
+                            primary: true
+                            onClicked: renameDialog.acceptRename()
+                        }
+                    }
+                }
+            }
+        }
+
+        Shortcut {
+            sequence: "Escape"
+            onActivated: renameDialog.visible = false
         }
     }
 

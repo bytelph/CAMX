@@ -91,6 +91,21 @@ int main() {
         const Aabb swept = sv.mesh.boundingBox();
 
         SweptMeshDepthSampler meshSampler(tol);
+        // 球冠逐射线分箱与原始通用分箱的端点逐位相同。
+        for (auto axis : {DexelAxis::X, DexelAxis::Y, DexelAxis::Z}) {
+            DexelGrid grid;
+            grid.configure(42, 97, -6, axis == DexelAxis::Z ? -6 : 31, 0.375, 0.375);
+            const auto ref = meshSampler.sample(axis, grid, swept, sv.mesh);
+            const auto fast = meshSampler.sample(axis, grid, swept, sv.mesh, {0, 0, 1}, true);
+            CHECK(ref.rays.size() == fast.rays.size());
+            for (std::size_t j = 0; j < std::min(ref.rays.size(), fast.rays.size()); ++j) {
+                const auto& a = ref.rays[j];
+                const auto& b = fast.rays[j];
+                CHECK(a.size() == b.size());
+                for (std::size_t k = 0; k < std::min(a.size(), b.size()); ++k)
+                    CHECK(a[k].begin == b[k].begin && a[k].end == b[k].end);
+            }
+        }
         const SweepDepthResult cont =
             meshSampler.sample(DexelAxis::Z, g, swept, sv.mesh);
         const SweepDepthResult disc =
@@ -258,6 +273,55 @@ int main() {
                 }
             }
             CHECK(checked >= 3);
+        }
+    }
+
+    // ---- 近水平刀轴:封闭顶面后,穿过顶面的 Z 向射线不再漏切 ----
+    {
+        constexpr double kPi2 = 3.14159265358979323846;
+        constexpr double kTheta = 73.467 * kPi2 / 180.0;
+        const ToolProfile profile = makeFlatEndProfile(6.0, 20.0); // R=3, L=20
+        const Vec3 axis{std::sin(kTheta), 0.0, std::cos(kTheta)};
+        const ToolPose a = makeToolPose({0.0, -1.0, 0.0}, axis);
+        const ToolPose b = makeToolPose({0.0, 1.0, 0.0}, axis);
+        const ToolPoseSet set =
+            ToolPoseInterpolator::interpolate(a, b, InterpolationConfig{1.0, 0.05});
+        SweptVolumeConfig cfg;
+        cfg.chordTolerance = 0.005;
+        cfg.capTop = true;
+        const SweptVolumeMesh sv = SweptVolumeBuilder(cfg).build(profile, set.poses);
+        CHECK(!sv.fallbackRecommended);
+        if (!sv.fallbackRecommended) {
+            CHECK(sv.closed);
+            // 刀具顶面中心 world x = L*sin(theta); 该射线从侧壁进入、从顶面穿出。
+            const double topX = 20.0 * std::sin(kTheta);
+            const double topZ = 20.0 * std::cos(kTheta);
+            DexelGrid g;
+            g.configure(201, 3, 14.0, -0.5, 0.05, 0.5);
+            SweptMeshDepthSampler sampler(tol);
+            const SweepDepthResult r =
+                sampler.sample(DexelAxis::Z, g, sv.mesh.boundingBox(), sv.mesh);
+            bool found = false;
+            for (int py = 0; py < r.height && !found; ++py) {
+                for (int px = 0; px < r.width && !found; ++px) {
+                    const double x = r.uMin + (r.u0 + px) * r.du;
+                    const double y = r.vMin + (r.v0 + py) * r.dv;
+                    if (std::fabs(x - topX) > 0.1 || std::fabs(y) > 0.3) continue;
+                    found = true;
+                    CHECK(r.hasCoverage(px, py));
+                    if (r.hasCoverage(px, py)) {
+                        const DexelIntervals& iv = r.intervalsAt(px, py);
+                        CHECK(!iv.empty());
+                        if (!iv.empty()) {
+                            // 近似区间:侧壁入点 topZ - R/sinθ 到顶面出点 topZ。
+                            CHECK(iv.back().end > topZ - 1.2);
+                            CHECK(iv.back().end < topZ + 0.3);
+                            CHECK(iv.back().begin < topZ - 1.8);
+                        }
+                    }
+                }
+            }
+            CHECK(found);
         }
     }
 

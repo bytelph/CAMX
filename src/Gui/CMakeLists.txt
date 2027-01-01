@@ -3,6 +3,7 @@ set(GUI_HEADERS
     SystemTheme.h
     ToolLibraryController.h
     AgentController.h
+    NcParserBridge.h
 )
 
 set(GUI_SOURCES
@@ -10,12 +11,15 @@ set(GUI_SOURCES
     SystemTheme.cpp
     ToolLibraryController.cpp
     AgentController.cpp
+    NcParserBridge.cpp
 )
 
 # OCCT AIS 视口（QQuickFramebufferObject 承载）+ CAM Qt 桥（CamSession → QML）
 if(CAMX_WITH_OCCT)
     list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h CamController.h SimulationController.h MachineSimulationController.h CamSimBridge.h)
     list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp CamController.cpp SimulationController.cpp MachineSimulationController.cpp CamSimBridge.cpp)
+    list(APPEND GUI_HEADERS qtopengl_utils.h GraphicsViewport.h ViewportFeed.h SimulationController.h SimulationPlayback.h TriDexelPlayback.h MachineSimulationController.h)
+    list(APPEND GUI_SOURCES qtopengl_utils.cpp GraphicsViewport.cpp SimulationController.cpp MachineSimulationController.cpp)
 endif()
 
 add_library(camx_gui STATIC ${GUI_SOURCES} ${GUI_HEADERS} qml.qrc)
@@ -30,6 +34,7 @@ target_link_libraries(camx_gui PUBLIC
     Qt6::OpenGL
     Qt6::QuickDialogs2
     camx_toollib
+    camx_nc
 )
 
 # 源码 / 注释为 UTF-8（含中文）；显式 /utf-8，避免 GBK 代码页破坏词法。

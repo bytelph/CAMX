@@ -1,0 +1,19 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/web">
+    <file alias="index.html">../../web/viewer/index.html</file>
+    <file alias="css/style.css">../../web/viewer/css/style.css</file>
+    <file alias="js/main.js">../../web/viewer/js/main.js</file>
+    <file alias="js/math.js">../../web/viewer/js/math.js</file>
+    <file alias="js/normals.js">../../web/viewer/js/normals.js</file>
+    <file alias="js/gl.js">../../web/viewer/js/gl.js</file>
+    <file alias="js/shaders.js">../../web/viewer/js/shaders.js</file>
+    <file alias="js/mesh.js">../../web/viewer/js/mesh.js</file>
+    <file alias="js/scene.js">../../web/viewer/js/scene.js</file>
+    <file alias="js/camera.js">../../web/viewer/js/camera.js</file>
+    <file alias="js/viewcube.js">../../web/viewer/js/viewcube.js</file>
+    <file alias="js/protocol.js">../../web/viewer/js/protocol.js</file>
+    <file alias="js/sim.js">../../web/viewer/js/sim.js</file>
+    <file alias="js/picking.js">../../web/viewer/js/picking.js</file>
+  </qresource>
+</RCC>

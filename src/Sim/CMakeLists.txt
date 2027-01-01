@@ -3,6 +3,12 @@
 # Phase 2:刀具回转母线/表面网格、位姿 SLERP 插值、扫掠体 AABB、CPU 参考深度采样
 #          (GPU 后端在后续阶段以独立 .cpp 接入,内核本身仍 Qt-free)。
 add_library(camx_sim STATIC
+    Render/collision_overlay.h
+    Render/collision_overlay.cpp
+    Collision/collision.h
+    Collision/collision.cpp
+    Precision/precision_planner.h
+    Precision/precision_planner.cpp
     Common/sim_types.h
     Common/simulation_mode.h
     Common/geometry_tolerance.h
@@ -42,10 +48,15 @@ add_library(camx_sim STATIC
     Machine/machine_trajectory.cpp
     Machine/machine_cutting.h
     Machine/machine_cutting.cpp
+    Machine/machine_preview_mesh.h
     Stock/stl_reader.h
     Stock/stl_reader.cpp
     Stock/mesh_stock.h
     Stock/mesh_stock.cpp
+    Stock/stock_surface_index.h
+    Stock/stock_surface_index.cpp
+    Stock/stock_cut_split.h
+    Stock/stock_cut_split.cpp
     Tool/revolved_profile.h
     Tool/revolved_profile.cpp
     Tool/tool_factory.h
@@ -57,6 +68,8 @@ add_library(camx_sim STATIC
     Tool/analytic_surface.h
     Tool/analytic_surface.cpp
     Sweep/dexel_projection.h
+    Sweep/planar_tool_sweep.h
+    Sweep/planar_tool_sweep.cpp
     Sweep/swept_aabb.h
     Sweep/swept_aabb.cpp
     Sweep/sweep_roi.h
@@ -121,6 +134,15 @@ add_library(camx_sim STATIC
     Render/chunk_page_builder.cpp
     Render/stock_display_mesh.h
     Render/stock_display_mesh.cpp
+    Render/chunk_edge_stitch.h
+    Render/chunk_edge_stitch.cpp
+    Render/stock_cut_rim.h
+    Render/flat_stock_trim.cpp
+    Render/flat_stock_trim.h
+    Render/local_stock_trim.h
+    Render/local_stock_trim.cpp
+    Render/local_stock_boolean.cpp
+    Render/stock_cut_rim.cpp
     Render/view_camera.h
     Pipeline/motion_segment_types.h
     Pipeline/motion_segment_processor.h
@@ -159,7 +181,8 @@ if(CAMX_CGAL_ENABLED)
     target_compile_definitions(camx_sim PRIVATE CAMX_HAS_CGAL=1 CGAL_DISABLE_GMP=1 CGAL_DISABLE_MPFR=1)
     if(MSVC)
         set_source_files_properties(Export/mesh_simplify_cgal.cpp
-            Export/chunk_simplify_cgal.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+            Export/chunk_simplify_cgal.cpp Render/stock_display_mesh.cpp Render/local_stock_boolean.cpp
+            PROPERTIES COMPILE_OPTIONS "/bigobj")
     endif()
 else()
     target_sources(camx_sim PRIVATE Export/mesh_simplify_stub.cpp
@@ -168,6 +191,9 @@ endif()
 
 # 遵循 src/ 根目录 include 约定:src/ 内部 #include "Sim/xxx.h"
 target_include_directories(camx_sim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+# NC 多方言解析模块(Nc/)。
+target_link_libraries(camx_sim PUBLIC camx_nc)
 
 # Phase 2 GPU 后端经 WGL/GL(Windows 桌面 OpenGL),链接 opengl32。
 # 内核本身仍 Qt-free / OCCT-free(仅依赖系统 OpenGL 导入库)。

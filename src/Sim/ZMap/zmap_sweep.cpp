@@ -76,7 +76,21 @@ ZMapSweepResult ZMapSweepProcessor::process(ZMapModel& model,
         result.message = "Z-MAP 仅支持三轴（刀轴恒 +Z）；四轴/3+2/五轴请使用 Tri-Dexel";
         return result;
     }
-    const ZMapToolEnvelope env(profile);
+    // The same tool is normally used for thousands of lines. A per-thread
+    // cache also handles callers which edit a profile at the same address.
+    thread_local ToolProfile cached;
+    thread_local ZMapToolEnvelope env;
+    const auto equal = [](const ProfileSegment& a, const ProfileSegment& b) {
+        return a.type == b.type && a.r0 == b.r0 && a.r1 == b.r1 && a.z0 == b.z0 &&
+               a.z1 == b.z1 && a.centerR == b.centerR && a.centerZ == b.centerZ &&
+               a.radius == b.radius && a.startAngle == b.startAngle && a.endAngle == b.endAngle;
+    };
+    if (!std::equal(profile.segments.begin(), profile.segments.end(),
+                    cached.segments.begin(), cached.segments.end(), equal)) {
+        env = ZMapToolEnvelope(profile);
+        cached = profile;
+    }
+    const auto& envelope = env;
     if (!env.valid()) {
         result.status = ZMapSweepStatus::Rejected;
         result.message = "刀具母线无效";
@@ -154,7 +168,7 @@ ZMapSweepResult ZMapSweepProcessor::process(ZMapModel& model,
                 for (int u = u0; u <= u1; ++u) {
                     const double x = model.xMin + static_cast<double>(u) * model.dx;
                     const double toolZ =
-                        evalSegment({x, y}, p0, p1, z0, z1, env, R + 1e-9);
+                        evalSegment({x, y}, p0, p1, z0, z1, envelope, R + 1e-9);
                     if (!std::isfinite(toolZ)) continue;
                     const std::size_t idx = model.cellIndex(u, v);
                     const double oldZ = model.height[idx];
@@ -190,7 +204,7 @@ ZMapSweepResult ZMapSweepProcessor::process(ZMapModel& model,
             for (int u = u0; u <= u1; ++u) {
                 const double x = model.xMin + static_cast<double>(u) * model.dx;
                 const double toolZ =
-                    evalSegment({x, y}, p0, p1, z0, z1, env, R + 1e-9);
+                    evalSegment({x, y}, p0, p1, z0, z1, envelope, R + 1e-9);
                 if (!std::isfinite(toolZ)) continue;
                 const std::size_t idx = model.cellIndex(u, v);
                 const double oldZ = model.height[idx];

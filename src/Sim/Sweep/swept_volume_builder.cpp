@@ -7,8 +7,10 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace camx::sim {
@@ -111,13 +113,35 @@ Vec3 axisVelocity(const std::vector<ToolPose>& poses, std::size_t i, double zA) 
     return (a1 - a0) * scale;
 }
 
+// 刀轴方向变化产生的角速度(工具局部系,按相邻位姿中心差分;端点单边差分)。
+// 只取刀轴方向的转动分量:绕刀轴自转对回转面几何无影响。
+Vec3 angularVelocityLocal(const std::vector<ToolPose>& poses, std::size_t i) {
+    const std::size_t n = poses.size();
+    if (n < 2) return Vec3{};
+    const std::size_t i0 = i == 0 ? 0 : i - 1;
+    const std::size_t i1 = i + 1 >= n ? n - 1 : i + 1;
+    const Vec3 a0 = poses[i0].toolAxis.normalized();
+    const Vec3 a1 = poses[i1].toolAxis.normalized();
+    const Vec3 cr = a0.cross(a1);
+    const double s = cr.length();
+    const double c = std::clamp(a0.dot(a1), -1.0, 1.0);
+    const double angle = std::atan2(s, c);
+    if (angle <= 1e-12 || s <= 1e-15) return Vec3{};
+    const double scale = (i == 0 || i + 1 == n) ? 1.0 : 0.5;
+    const Vec3 omegaWorld = cr * (angle * scale / s);
+    return poses[i].toolToWorld.inverseRigid().transformDirection(omegaWorld);
+}
+
 RingEnv solveRing(const Ring& ring, const std::vector<ToolPose>& poses,
-                  std::size_t pi, double eps) {
+                  std::size_t pi, double eps, const Vec3& omegaL) {
     RingEnv e;
     const Vec3 vA = axisVelocity(poses, pi, ring.zA);
     const Vec3 vL = poses[pi].toolToWorld.inverseRigid().transformDirection(vA);
-    const double A = ring.nr * vL.x;
-    const double B = ring.nr * vL.y;
+    // 环上点 q 相对刀轴上 zA 点的速度还包含 ω×(q-axisPoint);其法向投影
+    // 对圆锥/底面环贡献 ±r·nz 项(刀轴转动扫掠包络)。
+    const double k = ring.r * ring.nz;
+    const double A = ring.nr * vL.x - k * omegaL.y;
+    const double B = ring.nr * vL.y + k * omegaL.x;
     const double C = ring.nz * vL.z;
     const double R = std::hypot(A, B);
 
@@ -216,6 +240,191 @@ Vec3 ringPoint(const Ring& ring, const ToolPose& pose, double theta) {
     return pose.toolToWorld.transformPoint(local);
 }
 
+// 封闭扫掠体顶面开口:开放边界必须是刀具顶面圆环上的简单凸环,用环心扇形补齐。
+// 仅封顶已知的刀具顶面边界(不是表面重建的猜测补面),使 Dexel 射线与扫掠体
+// 的相交次数恒为偶数;近水平刀轴时顶面进入毛坯也不会漏切。
+// 是否需要封闭顶面:只有当刀具顶面圆盘在某个 Dexel 射线方向上有可观的投影
+// (|axis·dir| ∈ (0, 0.5))且该轴未被采样器的“沿刀轴补远端”逻辑处理时才需要。
+// 竖直刀轴(0,0,1)的顶面投影在 X/Y 方向为 0、Z 方向由既有逻辑处理,无需封顶,
+// 可为三轴/近竖直程序省去封顶开销。
+bool topCapNeeded(const std::vector<ToolPose>& poses) {
+    if (poses.empty()) return false;
+    double avg[3] = {0, 0, 0};
+    for (const ToolPose& p : poses) {
+        const Vec3 a = p.toolAxis.normalized();
+        avg[0] += a.x;
+        avg[1] += a.y;
+        avg[2] += a.z;
+    }
+    const double len = std::sqrt(avg[0] * avg[0] + avg[1] * avg[1] + avg[2] * avg[2]);
+    if (!(len > 1e-12)) return true;
+    for (int k = 0; k < 3; ++k) {
+        const double d = std::fabs(avg[k] / len);
+        if (d > 1e-6 && d < 0.5) return true;
+    }
+    return false;
+}
+
+using BoundaryAdj = std::map<std::uint32_t, std::vector<std::uint32_t>>;
+struct BallTemplate {
+    std::vector<std::array<std::uint32_t, 3>> openFaces, checkedFaces;
+    BoundaryAdj boundary;
+    bool closed = false;
+    struct Ring {
+        double radius = 0, angle = 0;
+        std::vector<Vec2> xy;
+    } rings[2];
+};
+
+BoundaryAdj findBoundary(const TriMesh& mesh) {
+    auto keyOf = [](std::uint32_t a, std::uint32_t b) {
+        return std::make_pair(std::min(a, b), std::max(a, b));
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> edgeCount;
+    for (const auto& t : mesh.triangles) {
+        ++edgeCount[keyOf(t[0], t[1])];
+        ++edgeCount[keyOf(t[1], t[2])];
+        ++edgeCount[keyOf(t[2], t[0])];
+    }
+    BoundaryAdj adj;
+    for (const auto& kv : edgeCount) {
+        if (kv.second != 1) continue;
+        adj[kv.first.first].push_back(kv.first.second);
+        adj[kv.first.second].push_back(kv.first.first);
+    }
+    return adj;
+}
+
+bool capOpenTopBoundary(SweptVolumeMesh& out, const std::vector<ToolPose>& poses,
+                        double topR, double topZ, std::string& reason,
+                        BallTemplate* pattern = nullptr) {
+    if (topR <= 1e-9) {
+        reason = "top ring is degenerate";
+        return false;
+    }
+    TriMesh& mesh = out.mesh;
+    BoundaryAdj local;
+    if (!pattern) {
+        local = findBoundary(mesh);
+    } else if (pattern->openFaces != mesh.triangles) {
+        auto boundary = findBoundary(mesh);
+        pattern->openFaces = mesh.triangles;
+        pattern->boundary = std::move(boundary);
+    }
+    const auto& adj = pattern ? pattern->boundary : local;
+    if (adj.empty()) return true;
+
+    auto onTopRing = [&](std::uint32_t vi) {
+        const Vec3& p = mesh.vertices[vi];
+        for (const ToolPose& pose : poses) {
+            const Vec3 l = pose.toolToWorld.inverseRigid().transformPoint(p);
+            if (std::fabs(l.z - topZ) <= 1e-4 &&
+                std::fabs(std::hypot(l.x, l.y) - topR) <= 1e-4) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const auto& kv : adj) {
+        if (kv.second.size() != 2 || !onTopRing(kv.first)) {
+            reason = "top boundary is not a simple loop on the tool top ring";
+            return false;
+        }
+    }
+
+    Vec3 avgAxis{0, 0, 0};
+    for (const ToolPose& pose : poses) avgAxis = avgAxis + pose.toolAxis.normalized();
+    const double axisLen = avgAxis.length();
+    if (!(axisLen > 1e-12)) {
+        reason = "top boundary has degenerate tool axis";
+        return false;
+    }
+    avgAxis = avgAxis * (1.0 / axisLen);
+    const Vec3 ref = std::fabs(avgAxis.x) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+    const Vec3 u = avgAxis.cross(ref).normalized();
+    const Vec3 v = avgAxis.cross(u).normalized(); // u × v = avgAxis
+    auto project = [&](const Vec3& p) { return Vec2{p.dot(u), p.dot(v)}; };
+
+    std::set<std::uint32_t> visited;
+    for (const auto& startKv : adj) {
+        const std::uint32_t start = startKv.first;
+        if (visited.count(start)) continue;
+        std::vector<std::uint32_t> loop;
+        std::uint32_t prev = 0;
+        std::uint32_t cur = start;
+        bool first = true;
+        for (std::size_t guard = 0; guard <= adj.size() + 1; ++guard) {
+            if (!first && cur == start) break;
+            if (visited.count(cur) && cur != start) {
+                reason = "top boundary loop is self-intersecting";
+                return false;
+            }
+            loop.push_back(cur);
+            visited.insert(cur);
+            const std::vector<std::uint32_t>& nb = adj.at(cur);
+            const std::uint32_t next = first ? nb[0] : (nb[0] == prev ? nb[1] : nb[0]);
+            prev = cur;
+            cur = next;
+            first = false;
+        }
+        if (cur != start || loop.size() < 3) {
+            reason = "top boundary loop is open";
+            return false;
+        }
+
+        std::vector<Vec2> pts;
+        pts.reserve(loop.size());
+        for (std::uint32_t vi : loop) pts.push_back(project(mesh.vertices[vi]));
+        double area2 = 0.0;
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec2& a = pts[i];
+            const Vec2& b = pts[(i + 1) % pts.size()];
+            area2 += a.x * b.y - b.x * a.y;
+        }
+        if (std::fabs(area2) <= 1e-12) {
+            reason = "top boundary loop is degenerate";
+            return false;
+        }
+        if (area2 < 0.0) {
+            std::reverse(loop.begin(), loop.end());
+            std::reverse(pts.begin(), pts.end());
+        }
+        // 凸性检查:闭合扇形封顶仅对凸环保证不产生折叠/自交。
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const Vec2& a = pts[i];
+            const Vec2& b = pts[(i + 1) % pts.size()];
+            const Vec2& c = pts[(i + 2) % pts.size()];
+            const double cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            const double len = std::hypot(b.x - a.x, b.y - a.y) *
+                               std::hypot(c.x - b.x, c.y - b.y);
+            if (cross < -1e-7 * std::max(1.0, len)) {
+                reason = "top boundary loop is non-convex";
+                return false;
+            }
+        }
+        Vec3 center{0, 0, 0};
+        for (std::uint32_t vi : loop) center = center + mesh.vertices[vi];
+        center = center * (1.0 / static_cast<double>(loop.size()));
+        const std::uint32_t ci = static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(center);
+        for (std::size_t i = 0; i < loop.size(); ++i) {
+            const std::uint32_t a = loop[i];
+            const std::uint32_t b = loop[(i + 1) % loop.size()];
+            Vec3 n = (mesh.vertices[a] - center).cross(mesh.vertices[b] - center);
+            if (n.lengthSq() <= 1e-24) {
+                reason = "top cap triangle is degenerate";
+                return false;
+            }
+            if (n.dot(avgAxis) < 0.0) {
+                mesh.triangles.push_back({ci, b, a});
+            } else {
+                mesh.triangles.push_back({ci, a, b});
+            }
+        }
+    }
+    return true;
+}
+
 std::vector<Vec3> sampleArc(const Ring& ring, const ToolPose& pose, const Arc& arc,
                             int samples) {
     std::vector<Vec3> out;
@@ -259,6 +468,68 @@ bool isBallEndProfile(const ToolProfile& p, double& R, double& L) {
 
 // 球头刀纯轴向运动(竖直下刀/退刀,论文 2.2.2 ②):包络 = 球面赤道圆(法矢 ⟂ 速度),
 // 扫掠体 = 半径 R 的柱面 + 前端(运动方向一侧)的球冠,顶端开放(高于毛坯)。
+using BallKey = std::tuple<long long, long long, long long>;
+struct BallKeyHash {
+    std::size_t operator()(const BallKey& key) const noexcept {
+        const auto [x, y, z] = key;
+        return (x * 73856093ULL) ^ (y * 19349663ULL) ^ (z * 83492791ULL);
+    }
+};
+using BallWeld = std::unordered_map<BallKey, std::uint32_t, BallKeyHash>;
+
+// 球冠的每条无向边最多允许两个不同的对顶点。沿较小端点挂接短邻接链，
+// 同时检测重复面和非流形边，避免每个微段复制网格、构造两棵有序树。
+MeshValidationReport validateBallSweep(const TriMesh& mesh, BallTemplate* pattern = nullptr) {
+    struct Edge {
+        std::uint32_t end, opposite;
+        std::size_t next;
+        bool paired;
+    };
+    MeshValidationReport r;
+    // 索引序列完全相同才复用边关联和重复面判定。面积依赖当前坐标，始终重算。
+    const bool reuse = pattern && pattern->checkedFaces == mesh.triangles;
+    std::vector<std::size_t> head(reuse ? 0 : mesh.vertices.size(), 0);
+    std::vector<Edge> edges;
+    if (!reuse) edges.reserve(mesh.triangles.size() * 2);
+    for (const auto& t : mesh.triangles) {
+        const auto& a = mesh.vertices[t[0]];
+        const auto& b = mesh.vertices[t[1]];
+        const auto& c = mesh.vertices[t[2]];
+        if ((b - a).cross(c - a).length() <= GeometryTolerance{}.degenerateTriangleArea * 2.0) {
+            ++r.degenerateTriangles;
+            return r;
+        }
+        if (reuse) continue;
+        for (int k = 0; k < 3; ++k) {
+            auto x = t[k], y = t[(k + 1) % 3];
+            const auto z = t[(k + 2) % 3];
+            if (x > y) std::swap(x, y);
+            auto i = head[x];
+            while (i && edges[i - 1].end != y) i = edges[i - 1].next;
+            if (!i) {
+                edges.push_back({y, z, head[x], false});
+                head[x] = edges.size();
+                ++r.openEdges;
+            } else {
+                auto& e = edges[i - 1];
+                if (e.paired || e.opposite == z) {
+                    if (e.paired) ++r.nonManifoldEdges;
+                    else ++r.duplicateFaces;
+                    return r;
+                }
+                e.paired = true;
+                --r.openEdges;
+            }
+        }
+    }
+    r.watertight = reuse ? pattern->closed : !mesh.vertices.empty() && !r.openEdges;
+    if (pattern && !reuse) {
+        pattern->checkedFaces = mesh.triangles;
+        pattern->closed = r.watertight;
+    }
+    return r;
+}
+
 SweptVolumeMesh buildBallEndAxial(const std::vector<ToolPose>& poses, double R, double L,
                                   const SweptVolumeConfig& cfg) {
     SweptVolumeMesh out;
@@ -273,7 +544,8 @@ SweptVolumeMesh buildBallEndAxial(const std::vector<ToolPose>& poses, double R, 
     const int M = std::max(cfg.angularSubdiv,
                            samplesForChord(R, kTwoPi, cfg.chordTolerance, 8, 256));
 
-    std::map<std::tuple<long long, long long, long long>, std::uint32_t> weld;
+    BallWeld weld;
+    weld.reserve(1024);
     auto addVertex = [&](const Vec3& p) -> std::uint32_t {
         const auto key = std::make_tuple(
             static_cast<long long>(std::llround(p.x / weldEps)),
@@ -380,11 +652,7 @@ SweptVolumeMesh buildBallEndAxial(const std::vector<ToolPose>& poses, double R, 
         return out;
     }
 
-    SurfaceMesh sm;
-    sm.positions = out.mesh.vertices;
-    sm.triangles = out.mesh.triangles;
-    sm.updateBounds();
-    const MeshValidationReport report = validateMesh(sm, GeometryTolerance{});
+    const auto report = validateBallSweep(out.mesh);
     if (report.degenerateTriangles > 0 || report.duplicateFaces > 0 ||
         report.nonManifoldEdges > 0) {
         out.fallbackRecommended = true;
@@ -443,9 +711,16 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
         }
         if (allAxial && monotone) return buildBallEndAxial(poses, R, L, cfg);
     }
+    // 同一工作线程串行复用最近的拓扑。超大扫掠体走通用路径，限制常驻内存。
+    BallTemplate* pattern = nullptr;
+    if (cfg.reuseBallTemplate && M <= 256 && N <= 64) {
+        thread_local BallTemplate local;
+        pattern = &local;
+    }
     const double weldEps = std::max(1e-7, eps * 10.0);
 
-    std::map<std::tuple<long long, long long, long long>, std::uint32_t> weld;
+    BallWeld weld;
+    weld.reserve(1024);
     auto addVertex = [&](const Vec3& p) -> std::uint32_t {
         const auto key = std::make_tuple(
             static_cast<long long>(std::llround(p.x / weldEps)),
@@ -468,6 +743,41 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
     auto addQuad = [&](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
         addTri(a, b, c);
         addTri(a, c, d);
+    };
+
+    // 两行局部编号按首次引用顺序焊接。退化三角形不能提前分配顶点。
+    constexpr std::uint32_t missing = ~std::uint32_t{0};
+    std::vector<std::uint32_t> prevIds, currIds;
+    auto emitStrip = [&](const std::vector<Vec3>& prev, const std::vector<Vec3>& curr,
+                         bool first, bool sphere) {
+        const auto count = std::min(prev.size(), curr.size());
+        if (pattern) {
+            if (first) prevIds.assign(count, missing);
+            currIds.assign(count, missing);
+        }
+        auto indexedTri = [&](const Vec3& a, const Vec3& b, const Vec3& c,
+                              std::uint32_t& ia, std::uint32_t& ib, std::uint32_t& ic) {
+            if ((b - a).cross(c - a).lengthSq() <= 1e-24) return;
+            if (ia == missing) ia = addVertex(a);
+            if (ib == missing) ib = addVertex(b);
+            if (ic == missing) ic = addVertex(c);
+            if (ia != ib && ib != ic && ia != ic) out.mesh.triangles.push_back({ia, ib, ic});
+        };
+        for (std::size_t j = 1; j < count; ++j) {
+            const auto& a = prev[j - 1];
+            const auto& b = sphere ? curr[j - 1] : prev[j];
+            const auto& c = curr[j];
+            const auto& d = sphere ? prev[j] : curr[j - 1];
+            if (!pattern) {
+                addQuad(a, b, c, d);
+                continue;
+            }
+            auto& ib = sphere ? currIds[j - 1] : prevIds[j];
+            auto& id = sphere ? prevIds[j] : currIds[j - 1];
+            indexedTri(a, b, c, prevIds[j - 1], ib, currIds[j]);
+            indexedTri(a, c, d, prevIds[j - 1], currIds[j], id);
+        }
+        prevIds.swap(currIds);
     };
 
     struct PoseData {
@@ -520,31 +830,26 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
             d.ballEnv.push_back(C + n * R);
         }
 
-        // 赤道基与后/前弧:与球面包络端点对齐
-        const Vec3 ref2 = std::fabs(axis.x) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
-        const Vec3 ue = axis.cross(ref2).normalized();
-        const Vec3 we = axis.cross(ue).normalized();
-        const Vec3 n0 = (d.ballEnv.front() - C) / R;
-        const double g0 = std::atan2(n0.dot(we), n0.dot(ue));
-        const Vec3 nMid = ue * std::cos(g0 + 0.5 * kPi) + we * std::sin(g0 + 0.5 * kPi);
-        const bool backIsPositive = nMid.dot(vC) < 0.0; // 该半弧是后区
-        d.ballEqBack.reserve(M);
-        d.ballEqFront.reserve(M);
-        for (int k = 0; k < M; ++k) {
-            const double t = static_cast<double>(k) / (M - 1);
-            const double gb = g0 + kPi * t;
-            const double gf = g0 + kPi + kPi * t;
-            const Vec3 nb = ue * std::cos(gb) + we * std::sin(gb);
-            const Vec3 nf = ue * std::cos(gf) + we * std::sin(gf);
-            if (backIsPositive) {
-                d.ballEqBack.push_back(C + nb * R);
-                d.ballEqFront.push_back(C + nf * R);
-            } else {
-                d.ballEqBack.push_back(C + nf * R);
-                d.ballEqFront.push_back(C + nb * R);
+        // 中间位姿只参与放样，首尾分别只用后弧、前弧。
+        if (!pattern || i == 0 || i + 1 == N) {
+            // 赤道基与后/前弧:与球面包络端点对齐
+            const Vec3 ref2 = std::fabs(axis.x) < 0.9 ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+            const Vec3 ue = axis.cross(ref2).normalized();
+            const Vec3 we = axis.cross(ue).normalized();
+            const Vec3 n0 = (d.ballEnv.front() - C) / R;
+            const double g0 = std::atan2(n0.dot(we), n0.dot(ue));
+            const Vec3 nMid = ue * std::cos(g0 + 0.5 * kPi) + we * std::sin(g0 + 0.5 * kPi);
+            const bool backIsPositive = nMid.dot(vC) < 0.0; // 该半弧是后区
+            auto& eq = i == 0 ? d.ballEqBack : d.ballEqFront;
+            eq.reserve(M);
+            for (int k = 0; k < M; ++k) {
+                const double t = static_cast<double>(k) / (M - 1);
+                const double g = (backIsPositive == (i == 0) ? g0 : g0 + kPi) + kPi * t;
+                const Vec3 n = ue * std::cos(g) + we * std::sin(g);
+                eq.push_back(C + n * R);
             }
-        }
 
+        }
         // 柱面:每个 z 环两条母线
         d.cylBack.resize(CZ);
         d.cylFront.resize(CZ);
@@ -569,6 +874,29 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
                 {R * std::cos(th1), R * std::sin(th1), z});
             d.cylLineB[k] = pose.toolToWorld.transformPoint(
                 {R * std::cos(th2), R * std::sin(th2), z});
+            if (pattern) {
+                if (i != 0 && i + 1 != N) continue;
+                const bool back = i == 0;
+                auto& ring = pattern->rings[back ? 0 : 1];
+                const double angle = back ? th1 : th2;
+                // 只缓存局部 XY；每个高度的相切角必须精确一致，不能量化刀轴。
+                if (ring.radius != R || ring.angle != angle ||
+                    ring.xy.size() != static_cast<std::size_t>(M)) {
+                    ring.xy.resize(M);
+                    ring.radius = R;
+                    ring.angle = angle;
+                    for (int m = 0; m < M; ++m) {
+                        const double t = static_cast<double>(m) / (M - 1);
+                        const double theta = angle + kPi * t;
+                        ring.xy[m] = {R * std::cos(theta), R * std::sin(theta)};
+                    }
+                }
+                auto& row = back ? d.cylBack[k] : d.cylFront[k];
+                row.reserve(M);
+                for (const auto& xy : ring.xy)
+                    row.push_back(pose.toolToWorld.transformPoint({xy.x, xy.y, z}));
+                continue;
+            }
             d.cylBack[k].reserve(M);
             d.cylFront[k].reserve(M);
             for (int m = 0; m < M; ++m) {
@@ -617,29 +945,23 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
             (eqAligned.front() - d.ballEnv.back()).lengthSq()) {
             std::reverse(eqAligned.begin(), eqAligned.end());
         }
-        for (std::size_t k = 0; k + 1 < d.ballEnv.size() &&
-                                k + 1 < eqAligned.size(); ++k) {
-            const Vec3 n0 = unitDir(d.ballEnv[k], center);
-            const Vec3 n1 = unitDir(d.ballEnv[k + 1], center);
-            const Vec3 m0 = unitDir(eqAligned[k], center);
-            const Vec3 m1 = unitDir(eqAligned[k + 1], center);
-            Vec3 prev0 = d.ballEnv[k];
-            Vec3 prev1 = d.ballEnv[k + 1];
+        // 相邻球冠条带共享一列。保留原来的球面插值、四边形顺序和焊接顺序。
+        std::vector<Vec3> left(capRows + 1), right(capRows + 1);
+        const auto columns = std::min(d.ballEnv.size(), eqAligned.size());
+        for (std::size_t k = 0; k < columns; ++k) {
+            const Vec3 n = unitDir(d.ballEnv[k], center);
+            const Vec3 m = unitDir(eqAligned[k], center);
+            right[0] = d.ballEnv[k];
             for (int t = 1; t <= capRows; ++t) {
                 const double s = static_cast<double>(t) / capRows;
-                const Vec3 q0 = center + slerpUnit(n0, m0, s) * R;
-                const Vec3 q1 = center + slerpUnit(n1, m1, s) * R;
-                addQuad(prev0, prev1, q1, q0);
-                prev0 = q0;
-                prev1 = q1;
+                right[t] = center + slerpUnit(n, m, s) * R;
             }
+            if (k) emitStrip(left, right, k == 1, true);
+            left.swap(right);
         }
         const auto& cyl = back ? d.cylBack : d.cylFront;
         for (std::size_t k = 0; k + 1 < cyl.size(); ++k) {
-            const std::size_t n = std::min(cyl[k].size(), cyl[k + 1].size());
-            for (std::size_t m = 0; m + 1 < n; ++m) {
-                addQuad(cyl[k][m], cyl[k][m + 1], cyl[k + 1][m + 1], cyl[k + 1][m]);
-            }
+            emitStrip(cyl[k], cyl[k + 1], k == 0, false);
         }
     };
     addCaps(0, true);
@@ -676,12 +998,16 @@ SweptVolumeMesh buildBallEnd(const std::vector<ToolPose>& poses, double R, doubl
         out.fallbackReason = "ball-end swept volume mesh is empty";
         return out;
     }
+    if (cfg.capTop && topCapNeeded(poses)) {
+        std::string capReason;
+        if (!capOpenTopBoundary(out, poses, R, L, capReason, pattern)) {
+            out.fallbackRecommended = true;
+            out.fallbackReason = "ball-end top cap: " + capReason;
+            return out;
+        }
+    }
 
-    SurfaceMesh sm;
-    sm.positions = out.mesh.vertices;
-    sm.triangles = out.mesh.triangles;
-    sm.updateBounds();
-    const MeshValidationReport report = validateMesh(sm, GeometryTolerance{});
+    const auto report = validateBallSweep(out.mesh, pattern);
     if (report.degenerateTriangles > 0 || report.duplicateFaces > 0 ||
         report.nonManifoldEdges > 0) {
         out.fallbackRecommended = true;
@@ -731,9 +1057,13 @@ SweptVolumeMesh SweptVolumeBuilder::build(const ToolProfile& profile,
     const std::size_t M = rings.size();
 
     // env[i][j]
+    std::vector<Vec3> omegaLocal(N);
+    for (std::size_t i = 0; i < N; ++i)
+        omegaLocal[i] = angularVelocityLocal(poses, i);
     std::vector<std::vector<RingEnv>> env(N, std::vector<RingEnv>(M));
     for (std::size_t i = 0; i < N; ++i) {
-        for (std::size_t j = 0; j < M; ++j) env[i][j] = solveRing(rings[j], poses, i, eps);
+        for (std::size_t j = 0; j < M; ++j)
+            env[i][j] = solveRing(rings[j], poses, i, eps, omegaLocal[i]);
     }
 
     // 分支连续化:逐环沿位姿序列交换 th[0]/th[1],使同一分支的角度平滑变化。
@@ -797,6 +1127,7 @@ SweptVolumeMesh SweptVolumeBuilder::build(const ToolProfile& profile,
     std::size_t bottomRim = M;
     for (std::size_t j = 0; j < M; ++j) {
         if (std::fabs(rings[j].nr) > 1e-9 || rings[j].nz >= 0.0) continue;
+        if (rings[j].r <= 1e-9) continue; // 轴心点环无面积,不能作为底面边界环
         bool allBottom = true;
         for (std::size_t i = 0; i < N; ++i) {
             if (env[i][j].kind != RingKind::BottomHalf) {
@@ -1070,6 +1401,15 @@ SweptVolumeMesh SweptVolumeBuilder::build(const ToolProfile& profile,
         out.fallbackRecommended = true;
         out.fallbackReason = "swept volume mesh is empty";
         return out;
+    }
+    if (cfg_.capTop && topCapNeeded(poses)) {
+        const Ring& topRing = rings.back();
+        std::string capReason;
+        if (!capOpenTopBoundary(out, poses, topRing.r, topRing.z, capReason)) {
+            out.fallbackRecommended = true;
+            out.fallbackReason = "top cap: " + capReason;
+            return out;
+        }
     }
 
     SurfaceMesh sm;

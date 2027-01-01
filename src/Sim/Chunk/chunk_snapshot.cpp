@@ -25,11 +25,13 @@ Aabb chunkWorldAabb(ChunkCoord c, const Vec3& origin, double chunkSize) {
 } // namespace
 
 ChunkSnapshot createChunkSnapshot(const TriDexelModel& model, ChunkCoord coord,
-                                  const Vec3& origin, double chunkSize, int haloCells) {
+                                  const Vec3& origin, double chunkSize, int haloCells,
+                                  const Aabb* sourceBounds) {
     ChunkSnapshot snap;
     snap.coord = coord;
     snap.chunkWorldBounds = chunkWorldAabb(coord, origin, chunkSize);
     snap.sourceVersion = model.version;
+    snap.sourceModelBounds = sourceBounds ? *sourceBounds : triDexelModelAabb(model);
 
     const Aabb cb = snap.chunkWorldBounds;
     Aabb region;

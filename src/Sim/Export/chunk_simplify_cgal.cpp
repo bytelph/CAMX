@@ -2,6 +2,7 @@
 
 #include "Sim/Export/chunk_simplify_internal.h"
 #include "Sim/Export/export_mesh_capture.h"
+#include "Sim/Render/chunk_edge_stitch.h"
 #include "Sim/Export/mesh_simplify.h"
 #include "Sim/Common/geometry_tolerance.h"
 
@@ -23,6 +24,7 @@
 #include <CGAL/Polygon_mesh_processing/manifoldness.h>
 #include <CGAL/Polygon_mesh_processing/polygon_soup_to_polygon_mesh.h>
 #include <CGAL/Polygon_mesh_processing/repair_polygon_soup.h>
+#include <CGAL/Polygon_mesh_processing/self_intersections.h>
 
 #include <boost/graph/graph_traits.hpp>
 
@@ -181,6 +183,20 @@ Vec3 toVec3(const Point3& p) { return Vec3{p.x(), p.y(), p.z()}; }
 // 曲率边界相邻段的转角。
 constexpr double kStraightCrossTol = 5e-3;
 constexpr double kStraightCosTol = -0.9999;
+// 边界顶点折叠使用更严格的共线判定：避免圆弧/折线边界上的近似共线点被相邻块
+// 以不同顺序折叠而破坏共享边界一致性。
+constexpr double kBoundaryCollinearCrossTol = 1e-5;
+constexpr double kBoundaryCollinearCosTol = -0.9999999;
+bool isStrictlyCollinearThrough(const Point3& a, const Point3& b, const Point3& c) {
+    const Vec3 e1 = toVec3(a) - toVec3(b);
+    const Vec3 e2 = toVec3(c) - toVec3(b);
+    const double l1 = e1.length();
+    const double l2 = e2.length();
+    if (!(l1 > 1e-12) || !(l2 > 1e-12)) return false;
+    const double cosA = e1.dot(e2) / (l1 * l2);
+    const double crossN = e1.cross(e2).length() / (l1 * l2);
+    return crossN <= kBoundaryCollinearCrossTol && cosA <= kBoundaryCollinearCosTol;
+}
 bool isStraightThroughVec(const Vec3& a, const Vec3& b, const Vec3& c) {
     const Vec3 e1 = a - b;
     const Vec3 e2 = c - b;
@@ -607,6 +623,35 @@ double distToTree(const TriTree& tree, const Point3& p) {
     return sq > 0.0 ? std::sqrt(sq) : 0.0;
 }
 
+// 曲面两侧分块各自折叠时，若把内点压到共享面上，会生成一对反向重叠
+// 的薄片。只拦截新压到边界平面的面片，原本共面的毛坯仍可正常减面。
+struct BoundaryFoldFilter {
+    bool enabled = false;
+
+    template <typename Profile>
+    std::optional<typename Profile::Point> operator()(
+        const Profile& profile, std::optional<typename Profile::Point> op) const {
+        if (!enabled || !op) return op;
+        const auto& tris = profile.triangles();
+        const auto& points = profile.vertex_point_map();
+        const auto& sm = profile.surface_mesh();
+        // CGAL 将随边删除的邻面排在最前面，其余面的 v1 是被替换的点。
+        const std::size_t skip = int(profile.left_face_exists()) + int(profile.right_face_exists());
+        for (std::size_t i = skip; i < tris.size(); ++i) {
+            const auto& t = tris[i];
+            const auto& a = get(points, t.v0);
+            const auto& b = get(points, t.v1);
+            const auto& c = get(points, t.v2);
+            for (int k = 0; k < 3; ++k) {
+                if (a[k] == c[k] && a[k] == (*op)[k] && b[k] != a[k] &&
+                    CGAL::is_border(t.v0, sm) && CGAL::is_border(t.v2, sm))
+                    return std::nullopt;
+            }
+        }
+        return op;
+    }
+};
+
 // 快速局部偏差过滤（用于超差重试）：与最终双程偏差门同一度量——新放置点及折叠后
 // link 扇形新三角形的重心/边中点到原始块网格的距离均不超过 eps。复杂度 O(log N)
 // 远低于精确 PolyhedralEnvelope；eps 随重试减半逐步收紧。
@@ -665,15 +710,6 @@ private:
 struct ChunkDeviation {
     double outToIn = 0.0;
     double inToOut = 0.0;
-};
-
-// 预简化压平直线阶梯槽壁时，中间折叠顺序可能短暂造成法向变化，由最终校验/偏差门兜底。
-struct PassAllFilter {
-    template <typename Profile>
-    std::optional<typename Profile::Point> operator()(
-        const Profile&, std::optional<typename Profile::Point> op) const {
-        return op;
-    }
 };
 
 // 主简化 cost 包装：跳过指定边（竖直连接棱）不做折叠，其余沿用原 QEM cost。
@@ -950,12 +986,10 @@ ChunkDeviation measureChunkDeviation(const std::vector<Tri3>& baseTris,
     baseTree.build();
     TriTree outTree(outTris.begin(), outTris.end());
     outTree.build();
-    const std::vector<Point3> baseSamples = samplesOf(baseTris);
-    const std::vector<Point3> outSamples = samplesOf(outTris);
-    for (const Point3& p : outSamples) {
+    for (const Point3& p : samplesOf(outTris)) {
         d.outToIn = std::max(d.outToIn, distToTree(baseTree, p));
     }
-    for (const Point3& p : baseSamples) {
+    for (const Point3& p : samplesOf(baseTris)) {
         d.inToOut = std::max(d.inToOut, distToTree(outTree, p));
     }
     return d;
@@ -971,7 +1005,7 @@ struct ChunkStopPredicate {
 };
 
 // 单块简化尝试：构造 ecm、折叠并校验；成功时输出 work 与偏差。
-// denseOnly=true 时只折叠两侧均为"密集"（最长边 < denseThreshold）三角形的内部边，
+// denseOnly=true 时只折叠两侧均为"密集"（最短边 < denseThreshold）三角形的内部边，
 // 其余边（稀疏三角形边、密集/稀疏交界边、边界、特征棱）全部约束固定。
 bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                         const SurfaceMesh& baseSmesh, const BoundarySig& baseSig,
@@ -982,7 +1016,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                         const GlobalFeatureHints* globalHints,
                         const std::vector<TriKey>& sparseKeys, SurfaceMesh& workOut,
                         ChunkDeviation& devOut, std::string& why, bool& cancelled,
-                        bool& featureFlattened) {
+                        bool& featureFlattened, bool protectFolds = false) {
     (void)base;
     cancelled = false;
     featureFlattened = false;
@@ -1099,10 +1133,12 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 const auto it = borderNbrs.find(static_cast<std::size_t>(v));
                 if (it == borderNbrs.end()) continue; // 内部顶点
                 const std::vector<VertexDesc>& nbrs = it->second;
+                // 仅按共享边界折线几何判定严格共线中间点(不依赖本块内部约束)，
+                // 使相邻块独立简化时保持一致的边界顶点集合。
                 bool removableV = false;
                 if (nbrs.size() == 2u && !vertexIncidentConstrainedEdge(v, work, ecm) &&
-                    isStraightThrough(work.point(nbrs[0]), work.point(v),
-                                      work.point(nbrs[1]))) {
+                    isStrictlyCollinearThrough(work.point(nbrs[0]), work.point(v),
+                                               work.point(nbrs[1]))) {
                     removableV = true;
                 }
                 removable[v] = removableV;
@@ -1256,8 +1292,11 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
         }
 
         using GH = SMS::GarlandHeckbert_plane_policies<SurfaceMesh, Kernel>;
-        using BaseFilter = SMS::Bounded_normal_change_filter<>;
-        using EnvelopeFilter = SMS::Polyhedral_envelope_filter<Kernel, BaseFilter>;
+        using BaseFilter = SMS::Bounded_normal_change_filter<BoundaryFoldFilter>;
+        const BoundaryFoldFilter foldFilter{protectFolds};
+        const BaseFilter baseFilter(foldFilter);
+        using NormalFilter = SMS::Bounded_normal_change_filter<>;
+        using EnvelopeFilter = SMS::Polyhedral_envelope_filter<Kernel, NormalFilter>;
         ChunkStopPredicate stop;
         stop.cancel = cancel;
         if (denseOnly) {
@@ -1288,12 +1327,12 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
                 const std::size_t before = work.number_of_vertices();
                 if (devTree) {
                     DeviationFilter<BaseFilter> filter(
-                        devTree.get(), deviationFilterEps, BaseFilter());
+                        devTree.get(), deviationFilterEps, baseFilter);
                     runPrepass(filter);
                 } else if (featureFlattened) {
-                    runPrepass(PassAllFilter());
+                    runPrepass(foldFilter);
                 } else {
-                    runPrepass(BaseFilter());
+                    runPrepass(baseFilter);
                 }
                 if (work.number_of_vertices() == before) break;
             }
@@ -1351,10 +1390,10 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
             };
             if (devTree) {
                 DeviationFilter<BaseFilter> filter(
-                    devTree.get(), deviationFilterEps, BaseFilter());
+                    devTree.get(), deviationFilterEps, baseFilter);
                 runMain(filter);
             } else {
-                runMain(BaseFilter());
+                runMain(baseFilter);
             }
             // 平面块 Delaunay 翻转：不改顶点/边界轮廓，只消除 QEM 扇形近重合边。
             flipPlanarDelaunay(work, ecm, denseMap);
@@ -1362,7 +1401,7 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
             GH gh(work);
             SMS::Constrained_placement<GH, decltype(ecm)> basePlacement(
                 ecm, gh.get_placement());
-            EnvelopeFilter filter(eps, BaseFilter());
+            EnvelopeFilter filter(eps, NormalFilter());
             SMS::edge_collapse(work, stop,
                                CGAL::parameters::geom_traits(Kernel())
                                    .edge_is_constrained_map(ecm)
@@ -1409,6 +1448,261 @@ bool simplifyOneAttempt(const chunk_detail::PartitionedChunk& base,
     devOut = measureChunkDeviation(baseTris, outTris);
     workOut = std::move(work);
     return true;
+}
+
+// 小步长下，孔底偶尔会多出挂在内部边上的极薄单片，导致整块非流形。
+// 只移除第三个顶点独占、距共用边不超过 0.1 微米且在公差内的附片。
+// 必须还剩两个方向相反的邻面；后续偏差仍相对未清理的输入计算。
+bool removeTinyFins(chunk_detail::PartitionedChunk& base, double tol) {
+    std::vector<unsigned> uses(base.positions.size());
+    for (const auto& t : base.triangles)
+        for (auto v : t) ++uses[v];
+    using Edge = std::pair<std::uint32_t, std::uint32_t>;
+    struct IncidentFaces { unsigned total = 0, singleTip = 0; };
+    std::map<Edge, IncidentFaces> counts;
+    const double limit = std::min(tol, 1e-4);
+    for (const auto& t : base.triangles) {
+        for (int j = 0; j < 3; ++j) {
+            const auto a = t[j], b = t[(j + 1) % 3], tip = t[(j + 2) % 3];
+            if (uses[tip] != 1 || uses[a] < 3 || uses[b] < 3) continue;
+            const Vec3 ab = base.positions[b] - base.positions[a];
+            const Vec3 ap = base.positions[tip] - base.positions[a];
+            const double u = std::clamp(ap.dot(ab) / ab.lengthSq(), 0.0, 1.0);
+            if ((ap - ab * u).lengthSq() <= limit * limit) {
+                counts.try_emplace(Edge{a, b});
+                counts.try_emplace(Edge{b, a});
+            }
+        }
+    }
+    if (counts.empty()) return false;
+    for (const auto& t : base.triangles) {
+        for (int j = 0; j < 3; ++j) {
+            auto it = counts.find({t[j], t[(j + 1) % 3]});
+            if (it == counts.end()) continue;
+            ++it->second.total;
+            if (uses[t[(j + 2) % 3]] == 1) ++it->second.singleTip;
+        }
+    }
+    auto& tris = base.triangles;
+    const auto last = std::remove_if(tris.begin(), tris.end(), [&](const auto& t) {
+        for (int j = 0; j < 3; ++j) {
+            if (uses[t[(j + 2) % 3]] != 1) continue;
+            const auto a = t[j], b = t[(j + 1) % 3];
+            auto it = counts.find({a, b});
+            if (it == counts.end()) continue;
+            const auto& opposite = counts.at({b, a});
+            if (it->second.total == 2 && opposite.total == 1 &&
+                it->second.singleTip == 1 && opposite.singleTip == 0) return true;
+        }
+        return false;
+    });
+    if (last == tris.end()) return false;
+    tris.erase(last, tris.end());
+    PMP::remove_isolated_points_in_polygon_soup(base.positions, tris);
+    return true;
+}
+
+struct DisplayOutcome {
+    ChunkCoord coord;
+    ChunkMesh mesh;
+    bool simplified = false;
+    bool fallback = false;
+    bool unchanged = false;
+    bool retried = false;
+    bool cancelled = false;
+    double devOut = 0.0;
+    double devIn = 0.0;
+    std::string warning;
+    std::vector<TriKey> sparseKeys;
+    double rimTolerance = 0.0;
+};
+
+using RimSamples = std::map<Key3Pair, std::vector<Vec3>>;
+using RimVertices = std::map<std::array<float, 3>, VertexDesc>;
+
+// 只收缩平台与竖壁共用的轮廓。移除 v 后，平台用一条弦替换两条短边，
+// 侧壁同步更新；开边、分叉、尖角和其它曲面保持原样。
+bool collapseRimVertex(SurfaceMesh& sm, VertexDesc v, double tol, double arcTol,
+                       double cosTurn, RimSamples& samples, RimVertices& ids) {
+    if (CGAL::is_border(v, sm)) return false;
+    std::array<HalfedgeDesc, 2> rim;
+    int count = 0;
+    const Vec3 p = toVec3(sm.point(v));
+    for (auto h : halfedges_around_target(v, sm)) {
+        const auto u = sm.source(h);
+        if (sm.point(u).z() != p.z) continue;
+        const auto opposite = sm.opposite(h);
+        const bool flatLeft = sm.point(sm.target(sm.next(h))).z() == p.z;
+        const bool flatRight = sm.point(sm.target(sm.next(opposite))).z() == p.z;
+        if (flatLeft == flatRight) continue;
+        if (count == 2) return false;
+        rim[count++] = h;
+    }
+    if (count != 2) return false;
+    const Vec3 a = toVec3(sm.point(sm.source(rim[0])));
+    const Vec3 b = toVec3(sm.point(sm.source(rim[1])));
+    const Vec3 ap = p - a, pb = b - p;
+    if (ap.dot(pb) <= cosTurn * ap.length() * pb.length()) return false;
+    // 只给平缓转向的竖直壁面使用圆弧公差。斜面、圆角过渡仍走原公差。
+    bool vertical = ap.dot(pb) > std::cos(15.0 * kPi / 180.0) * ap.length() * pb.length();
+    const Vec3 normal = (b - a).cross({0, 0, 1}).normalized();
+    // 整个局部壁面必须落在弦的公差带内，避免只检查顶面而削平下方曲面。
+    double lo = std::min(0.0, ap.dot(normal));
+    double hi = std::max(0.0, ap.dot(normal));
+    for (auto h : halfedges_around_target(v, sm)) {
+        const Vec3 q = toVec3(sm.point(sm.source(h)));
+        if (q.z != p.z || sm.point(sm.target(sm.next(h))).z() != p.z) {
+            const auto n = faceNormal(sm, sm.face(h));
+            if (std::fabs(n.z()) >= cosTurn) return false;
+        }
+        if (q.z == p.z) continue;
+        if (!(q.x == p.x && q.y == p.y) && !(q.x == a.x && q.y == a.y) &&
+            !(q.x == b.x && q.y == b.y)) vertical = false;
+        const double d = (q - a).dot(normal);
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
+    }
+    const double limit = vertical ? arcTol : tol;
+    if (hi - lo > limit) return false;
+    // 连续合并时，检验被两条旧弦替代的全部采样点，防止逐步削平圆弧。
+    const auto ka = pointKey(sm.point(sm.source(rim[0])));
+    const auto kb = pointKey(sm.point(sm.source(rim[1])));
+    const auto kp = pointKey(sm.point(v));
+    const auto left = samples.find(canonicalEdgeKey(ka, kp));
+    const auto right = samples.find(canonicalEdgeKey(kp, kb));
+    const Vec3 chord = b - a;
+    for (auto it : {left, right}) {
+        if (it == samples.end()) continue;
+        for (const Vec3& q : it->second) {
+            const double t = std::clamp((q - a).dot(chord) / chord.lengthSq(), 0.0, 1.0);
+            if ((q - a - chord * t).lengthSq() > limit * limit) return false;
+        }
+    }
+    if (ap.lengthSq() > pb.lengthSq() || (ap.lengthSq() == pb.lengthSq() && kb < ka))
+        std::swap(rim[0], rim[1]);
+    for (auto h : rim) {
+        const auto e = sm.edge(h);
+        if (!CGAL::Euler::does_satisfy_link_condition(e, sm)) continue;
+        const VertexDesc dst = sm.source(h);
+        const Point3 target = sm.point(dst);
+        const Vec3 next = toVec3(target);
+        bool safe = true;
+        for (auto around : halfedges_around_target(v, sm)) {
+            const auto u = sm.source(around);
+            const auto w = sm.target(sm.next(around));
+            if (u == dst || w == dst) continue; // 折叠时被删除的两个三角形
+            const Vec3 x = toVec3(sm.point(u));
+            const Vec3 y = toVec3(sm.point(w));
+            const Vec3 before = (x - p).cross(y - p);
+            const Vec3 after = (x - next).cross(y - next);
+            if (before.dot(after) <= 0.0 || after.lengthSq() <= 4e-24) {
+                safe = false;
+                break;
+            }
+        }
+        if (!safe) continue;
+        const auto kept = CGAL::Euler::collapse_edge(e, sm);
+        sm.point(kept) = target;
+        // CGAL 可能删除目标顶点的描述符，更新坐标索引以便按同一 XY 顺序
+        // 处理上下两圈，避免不一致的折叠方向产生跨越多段圆弧的长对角线。
+        auto key = [](const Vec3& q) {
+            return std::array<float, 3>{float(q.x), float(q.y), float(q.z)};
+        };
+        ids.at(key(p)) = SurfaceMesh::null_vertex();
+        ids.at(key(next)) = kept;
+        auto& merged = samples[canonicalEdgeKey(ka, kb)];
+        for (auto it : {left, right}) {
+            if (it == samples.end()) continue;
+            if (it->second.size() > merged.size()) merged.swap(it->second);
+            merged.insert(merged.end(), it->second.begin(), it->second.end());
+            samples.erase(it);
+        }
+        merged.push_back(p);
+        return true;
+    }
+    return false;
+}
+
+// 顶面可能恰在 Z 分块面，和槽壁属于不同块。将同一 XY 列中已经简化
+// 的块临时按精确坐标连接，保留面归属。整列通过双向偏差门后再一起替换。
+void simplifyPlanarRims(std::vector<DisplayOutcome>& parts, std::size_t begin,
+                        std::size_t end, const std::vector<const ChunkMesh*>& inputs,
+                        const ChunkSimplifyParams& params, double tol, double arcTol, double slack,
+                        const std::atomic<bool>* cancel) {
+    SurfaceMesh sm;
+    auto owner = sm.add_property_map<FaceDesc, std::size_t>("f:owner", 0).first;
+    RimVertices ids;
+    std::set<Key3> fixed;
+    for (std::size_t i = begin; i < end; ++i) {
+        const auto& part = parts[i];
+        if (!part.simplified) continue;
+        if (cancel && cancel->load()) return;
+        for (const auto& t : part.sparseKeys) fixed.insert(t.begin(), t.end());
+        const auto& m = part.mesh;
+        std::vector<VertexDesc> verts;
+        for (const auto& v : m.vertices) {
+            const std::array<float, 3> xyz{v.px, v.py, v.pz};
+            auto [it, added] = ids.try_emplace(xyz);
+            if (added) it->second = sm.add_vertex(Point3{v.px, v.py, v.pz});
+            verts.push_back(it->second);
+        }
+        for (std::size_t k = 0; k < m.indices.size(); k += 3) {
+            const auto f = sm.add_face(verts[m.indices[k]], verts[m.indices[k + 1]],
+                                       verts[m.indices[k + 2]]);
+            if (f == SurfaceMesh::null_face()) return;
+            owner[f] = i;
+        }
+    }
+    if (sm.is_empty() || !validateOpenChunk(sm, nullptr)) return;
+    const auto boundary = boundarySignature(sm);
+    const double cosTurn = std::cos(params.featureAngleDeg * kPi / 180.0);
+    const auto before = sm.number_of_faces();
+    RimSamples samples;
+    for (int pass = 0; pass < 4; ++pass) {
+        const auto n = sm.number_of_faces();
+        for (const auto& entry : ids) {
+            if (cancel && cancel->load()) return;
+            const auto v = entry.second;
+            if (v != SurfaceMesh::null_vertex() && !fixed.count(pointKey(sm.point(v))))
+                collapseRimVertex(sm, v, tol, arcTol, cosTurn, samples, ids);
+        }
+        if (sm.number_of_faces() == n) break;
+    }
+    if (sm.number_of_faces() == before || !validateOpenChunk(sm, nullptr) ||
+        !(boundarySignature(sm) == boundary) || PMP::does_self_intersect(sm)) return;
+    std::vector<Vec3> points(sm.num_vertices());
+    for (auto v : sm.vertices()) points[v.idx()] = toVec3(sm.point(v));
+    std::vector<std::vector<std::array<std::uint32_t, 3>>> tris(end - begin);
+    for (auto f : sm.faces()) {
+        const auto h = sm.halfedge(f);
+        tris[owner[f] - begin].push_back({sm.source(h).idx(), sm.target(h).idx(),
+                                         sm.target(sm.next(h)).idx()});
+    }
+    std::vector<std::pair<ChunkMesh, ChunkDeviation>> candidates(end - begin);
+    for (std::size_t i = begin; i < end; ++i) {
+        if (!parts[i].simplified) continue;
+        if (cancel && cancel->load()) return;
+        const auto& faces = tris[i - begin];
+        if (faces.empty()) return;
+        auto& [mesh, dev] = candidates[i - begin];
+        mesh = chunk_detail::makeFlatChunkMesh(points, faces);
+        const auto original = chunk_detail::weldChunkMesh(*inputs[i], params.weldEpsilonMm);
+        const auto reduced = chunk_detail::weldChunkMesh(mesh, params.weldEpsilonMm);
+        if (reduced.triangles.size() != faces.size()) return;
+        SurfaceMesh check;
+        if (!buildOpenSurfaceMesh(reduced, check, nullptr) ||
+            !sparseTrianglesPreserved(check, parts[i].sparseKeys)) return;
+        dev = measureChunkDeviation(baseTriangles(original), baseTriangles(reduced));
+        if (dev.inToOut > arcTol + slack || dev.outToIn > arcTol + slack) return;
+    }
+    for (std::size_t i = begin; i < end; ++i) {
+        if (!parts[i].simplified) continue;
+        auto& [mesh, dev] = candidates[i - begin];
+        parts[i].mesh = std::move(mesh);
+        parts[i].rimTolerance = arcTol;
+        parts[i].devIn = dev.inToOut;
+        parts[i].devOut = dev.outToIn;
+    }
 }
 
 } // namespace
@@ -1676,22 +1970,21 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
     }
     rep.inputTriangles = inputTris;
     rep.chunkCount = displayChunks.size();
+    // 原始面和共享裁剪轮廓均须保留，不再对已裁剪的表面做折叠或重新缝合。
+    if (std::all_of(displayChunks.begin(), displayChunks.end(), [](const auto& kv) {
+            return kv.second.sources.size() * 3 == kv.second.indices.size();
+        })) {
+        result.chunks = displayChunks;
+        result.exportMesh = mergeExportChunks(result.chunks);
+        rep.outputTriangles = inputTris;
+        rep.unchangedChunks = rep.chunkCount;
+        rep.elapsedMs = msSince(tStart);
+        rep.ok = true;
+        return result;
+    }
     const double slack =
         std::max(1e-5, 8.0 * std::numeric_limits<float>::epsilon() * maxAbsCoord);
 
-    struct DisplayOutcome {
-        ChunkCoord coord;
-        ChunkMesh mesh;
-        std::size_t triangles = 0;
-        bool simplified = false;
-        bool fallback = false;
-        bool unchanged = false;
-        bool retried = false;
-        bool cancelled = false;
-        double devOut = 0.0;
-        double devIn = 0.0;
-        std::string warning;
-    };
     std::vector<ChunkCoord> keys;
     std::vector<const ChunkMesh*> inputs;
     keys.reserve(displayChunks.size());
@@ -1709,10 +2002,8 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
         DisplayOutcome out;
         out.coord = keys[idx];
         const ChunkMesh& orig = *inputs[idx];
-        const std::size_t origTris = orig.indices.size() / 3u;
         auto keepOriginal = [&]() {
             out.mesh = orig;
-            out.triangles = origTris;
         };
         auto fallback = [&](const std::string& reason) {
             out.fallback = true;
@@ -1757,12 +2048,16 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
 
         SurfaceMesh baseSmesh;
         std::string why;
+        const std::vector<Tri3> baseTris = baseTriangles(base);
         if (!buildOpenSurfaceMesh(base, baseSmesh, &why)) {
-            fallback(why);
-            return out;
+            baseSmesh.clear();
+            if (params.twoPointFiveAxis || !removeTinyFins(base, tol) ||
+                !buildOpenSurfaceMesh(base, baseSmesh, &why)) {
+                fallback(why);
+                return out;
+            }
         }
         const BoundarySig baseSig = boundarySignature(baseSmesh);
-        const std::vector<Tri3> baseTris = baseTriangles(base);
         bool accepted = false;
         SurfaceMesh acceptedMesh;
         ChunkDeviation acceptedDev;
@@ -1783,13 +2078,13 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
                 base, baseSmesh, baseSig, baseTris, eps, devFilterEps,
                 params.featureAngleDeg, cancel, true, denseThreshold,
                 params.dexelStepMm, &featureHints, sparseKeys, work, dev,
-                attemptWhy, cancelled, featureFlattened);
+                attemptWhy, cancelled, featureFlattened, !params.twoPointFiveAxis);
             if (cancelled) {
                 out.cancelled = true;
                 return out;
             }
             const double flattenTol =
-                (featureFlattened && params.dexelStepMm > 0.0)
+                (params.twoPointFiveAxis && featureFlattened && params.dexelStepMm > 0.0)
                     ? std::max(tol, 0.5 * params.dexelStepMm)
                     : tol;
             if (ok && dev.outToIn <= flattenTol + slack &&
@@ -1815,9 +2110,9 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
             return out;
         }
         out.mesh = std::move(mesh);
-        out.triangles = out.mesh.indices.size() / 3u;
         out.simplified = true;
         out.retried = chunkRetried;
+        out.sparseKeys = std::move(sparseKeys);
         out.devOut = acceptedDev.outToIn;
         out.devIn = acceptedDev.inToOut;
         return out;
@@ -1829,25 +2124,28 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
         nThreads = static_cast<std::size_t>(
             std::clamp<unsigned>(hc > 1 ? hc - 1 : 1u, 1u, 8u));
     }
-    nThreads = std::clamp<std::size_t>(nThreads, 1u, n);
-    std::vector<DisplayOutcome> outcomes(n);
-    if (nThreads <= 1) {
-        for (std::size_t i = 0; i < n; ++i) outcomes[i] = processChunk(i);
-    } else {
+    auto parallelFor = [&](std::size_t count, const auto& fn) {
+        const auto workers = std::min(nThreads, count);
+        if (workers <= 1) {
+            for (std::size_t i = 0; i < count && !(cancel && cancel->load()); ++i) fn(i);
+            return;
+        }
         std::atomic<std::size_t> next{0};
         std::vector<std::thread> threads;
-        threads.reserve(nThreads);
-        for (std::size_t t = 0; t < nThreads; ++t) {
+        threads.reserve(workers);
+        for (std::size_t t = 0; t < workers; ++t) {
             threads.emplace_back([&]() {
                 for (;;) {
                     const std::size_t i = next.fetch_add(1);
-                    if (i >= n) break;
-                    outcomes[i] = processChunk(i);
+                    if (i >= count || (cancel && cancel->load())) break;
+                    fn(i);
                 }
             });
         }
         for (std::thread& th : threads) th.join();
-    }
+    };
+    std::vector<DisplayOutcome> outcomes(n);
+    parallelFor(n, [&](std::size_t i) { outcomes[i] = processChunk(i); });
     if (cancel && cancel->load()) {
         rep.cancelled = true;
         rep.error = "已取消";
@@ -1864,9 +2162,38 @@ ChunkSimplifyResult simplifyDisplayChunksLocal(
             return result;
         }
     }
+    // 先消除逐块简化在共享边界留下的 T 形接缝，否则顶面与壁面可能没有
+    // 匹配的半边。列内同步减点保持整列外边界不变，无需再次缝合。
+    for (auto& out : outcomes) result.chunks.emplace(out.coord, std::move(out.mesh));
+    stitchAllChunkBoundaries(result.chunks, params.chunkOrigin, params.chunkSize);
+    std::vector<std::size_t> columns{0};
+    for (std::size_t i = 0; i < n; ++i) {
+        outcomes[i].mesh = std::move(result.chunks.at(keys[i]));
+        if (i && (keys[i].x != keys[i - 1].x || keys[i].y != keys[i - 1].y))
+            columns.push_back(i);
+    }
+    columns.push_back(n);
+    const double arcTol = !params.twoPointFiveAxis && params.toleranceMm <= 0.0
+        ? std::max(tol, std::min(0.01, 0.2 * params.dexelStepMm)) : tol;
+    parallelFor(columns.size() - 1, [&](std::size_t col) {
+        try {
+            simplifyPlanarRims(outcomes, columns[col], columns[col + 1], inputs,
+                               params, tol, arcTol, slack, cancel);
+        } catch (const CGAL::Failure_exception&) {
+            // 未能建立合法的临时表面时保留已缝合的逐块结果。
+        }
+    });
+    if (cancel && cancel->load()) {
+        result.chunks.clear();
+        rep.cancelled = true;
+        rep.error = "已取消";
+        rep.elapsedMs = msSince(tStart);
+        return result;
+    }
     for (DisplayOutcome& out : outcomes) {
+        rep.toleranceUsedMm = std::max(rep.toleranceUsedMm, out.rimTolerance);
+        rep.outputTriangles += out.mesh.indices.size() / 3u;
         result.chunks[out.coord] = std::move(out.mesh);
-        rep.outputTriangles += out.triangles;
         if (out.unchanged) {
             ++rep.unchangedChunks;
         } else if (out.fallback) {

@@ -11,6 +11,7 @@
 //   - 缺少 I/J 的圆弧计入 unsupportedArcBlocks 并跳过(终点仍更新坐标);
 //   - 括号注释、M/S/F/T/H 等非运动词忽略。
 
+#include "Nc/nc_types.h"
 #include "Sim/Common/sim_types.h"
 
 #include <cstddef>
@@ -30,7 +31,9 @@ struct NcMove {
     bool clockwise = false; // G2=true, G3=false
     bool helical = false;   // 圆弧中 Z 变化
     std::uint32_t line = 0; // 1-based 源文件行号
-    int tool = 1;           // 当前生效的刀具号（T 地址 + M06）
+    int tool = 1;
+    bool spindleStopped = false;
+    double feed = 0.0; // modal mm/min for presentation
 };
 
 struct NcProgram {
@@ -48,12 +51,23 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines = 0);
 // 解析 NC 文件;读取失败时 ok=false 并给出 error。maxLines 同 parseNcText。
 NcProgram parseNcFile(const std::string& path, std::size_t maxLines = 0);
 
+// 把 src/Nc 多方言解析模块(标准 G 代码 / 海德汉等)的方言无关 IR 转换为
+// 三轴材料去除仿真的 NcProgram(moves 序列)。
+//   - 坐标系/增量标志直接取自块字段(word 已按英寸换算为 mm);
+//   - G53 / 海德汉 M91(machineCoords)块不生成工件坐标运动段;
+//   - 首个工件坐标运动块只初始化起点;A/B/C 任一非零置 hasRotaryMotion;
+//   - 非 XY 平面或缺 I/J 的圆弧计入 unsupportedArcBlocks。
+NcProgram ncProgramFromNc(const camx::nc::Program& program, std::size_t maxLines = 0);
+
 // 圆弧离散参数。sagittaTolerance 是弦高(mm),maxAngleRad 是单段最大转角。
 struct ArcFlattenOptions {
     double sagittaTolerance = 0.25;
     double maxAngleRad = 0.17453292519943295; // 10°
     int maxSegments = 4096;
 };
+
+// 规划时检查段数上限，无需生成折线。
+double requiredArcSegments(const NcMove& move, const ArcFlattenOptions& options);
 
 // 把圆弧离散为折线点(含首尾)。起终点半径不一致时半径随转角线性过渡,保留两端点。
 // 非 Arc 输入返回 {start, end}。

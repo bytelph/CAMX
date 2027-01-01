@@ -1,6 +1,7 @@
 #include "Sim/NC/nc_program.h"
 
 #include "Sim/NC/nc_words.h"
+#include "Nc/standard_gcode_dialect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,6 +39,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
     int plane = 17;
     int modalMotion = -1; // 0=G0, 1=G1, 2=G2, 3=G3
     int activeTool = 1;
+    bool spindleStopped = false;
     int pendingTool = 1;
 
     std::istringstream in(text);
@@ -62,6 +64,21 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
         for (const nc::Word& w : words) {
             if (w.letter == 'G' && w.hasValue) {
                 const double g = w.value;
+                // Reuse the standard dialect's modal cycle expansion, including
+                // the initial plane established before the first G81.
+                if (g == 81) {
+                    std::size_t end = 0;
+                    if (maxLines) {
+                        for (std::size_t i = 0; i < maxLines; ++i) {
+                            end = text.find('\n', end);
+                            if (end == std::string::npos) break;
+                            ++end;
+                        }
+                    }
+                    const auto parsed = camx::nc::StandardGcodeDialect{}.parse(
+                        maxLines ? text.substr(0, end) : text, {});
+                    return ncProgramFromNc(parsed, maxLines);
+                }
                 if (isIntegral(g) && g >= 0.0 && g <= 3.0) {
                     motion = static_cast<int>(std::lround(g));
                 } else if (isIntegral(g) && std::lround(g) == 90) {
@@ -86,8 +103,10 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             } else if (w.letter == 'T' && w.hasValue) {
                 const long id = std::lround(w.value);
                 if (id >= 1) lineTool = static_cast<int>(id);
-            } else if (w.letter == 'M' && w.hasValue && std::lround(w.value) == 6) {
-                lineM06 = true;
+            } else if (w.letter == 'M' && w.hasValue) {
+                const auto m = std::lround(w.value);
+                if (m == 6) lineM06 = true;
+                if (m == 3 || m == 4 || m == 5) spindleStopped = m == 5;
             }
         }
 
@@ -106,7 +125,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             // G53 机器坐标:不更新工件坐标,也不产生运动段。
             continue;
         }
-        if (!hasCoord) continue;
+        if (!hasCoord && !((modalMotion == 2 || modalMotion == 3) && (hasI || hasJ))) continue;
 
         const double scale = inch ? 25.4 : 1.0;
         Vec3 next = current;
@@ -141,6 +160,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             move.helical = std::fabs(next.z - start.z) > 1e-12;
             move.line = lineNo;
             move.tool = activeTool;
+            move.spindleStopped = spindleStopped;
             program.moves.push_back(move);
         } else {
             const Vec3 delta = next - start;
@@ -151,6 +171,7 @@ NcProgram parseNcText(const std::string& text, std::size_t maxLines) {
             move.end = next;
             move.line = lineNo;
             move.tool = activeTool;
+            move.spindleStopped = spindleStopped;
             program.moves.push_back(move);
         }
     }
@@ -173,8 +194,83 @@ NcProgram parseNcFile(const std::string& path, std::size_t maxLines) {
     return program;
 }
 
-std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& options) {
-    if (move.kind != NcMoveKind::Arc) return {move.start, move.end};
+NcProgram ncProgramFromNc(const camx::nc::Program& program, std::size_t maxLines) {
+    NcProgram out;
+    out.ok = program.ok;
+    out.error = program.error;
+    out.skippedBlocks = program.skipped;
+    out.unsupportedArcBlocks = program.unsupported;
+    if (!program.ok) return out;
+
+    Vec3 current{0.0, 0.0, 0.0};
+    bool havePosition = false;
+
+    for (const camx::nc::Block& block : program.blocks) {
+        if (maxLines > 0 && block.line > maxLines) break;
+
+        // 旋转轴(A/B/C)任一非零即标记为旋转运动(三轴 Z-MAP 路径不支持)。
+        for (int k = 3; k < 6; ++k) {
+            if (block.hasWord[k] && std::fabs(block.word[k]) > 1e-9)
+                out.hasRotaryMotion = true;
+        }
+        // G53 / 海德汉 M91:机床坐标块不更新工件坐标,也不生成运动段。
+        if (block.machineCoords) continue;
+
+        const bool hasX = block.hasWord[0];
+        const bool hasY = block.hasWord[1];
+        const bool hasZ = block.hasWord[2];
+        if (!hasX && !hasY && !hasZ && block.kind != camx::nc::MoveKind::Arc) continue;
+
+        Vec3 next = current;
+        if (hasX) next.x = block.incremental ? current.x + block.word[0] : block.word[0];
+        if (hasY) next.y = block.incremental ? current.y + block.word[1] : block.word[1];
+        if (hasZ) next.z = block.incremental ? current.z + block.word[2] : block.word[2];
+
+        const Vec3 start = current;
+        current = next;
+        if (!havePosition) {
+            // 首个工件坐标运动块只确定起点。
+            havePosition = true;
+            continue;
+        }
+
+        if (block.kind == camx::nc::MoveKind::Arc) {
+            if (block.plane != camx::nc::Plane::XY || (!block.hasI && !block.hasJ)) {
+                ++out.unsupportedArcBlocks;
+                continue;
+            }
+            NcMove move;
+            move.kind = NcMoveKind::Arc;
+            move.start = start;
+            move.end = next;
+            move.arcCenter = Vec3{start.x + block.i, start.y + block.j, start.z};
+            move.clockwise = block.clockwise;
+            move.helical = std::fabs(next.z - start.z) > 1e-12;
+            move.line = block.line;
+            move.tool = block.tool;
+            move.feed = block.feed;
+            move.spindleStopped = block.spindleStopped;
+            out.moves.push_back(move);
+        } else {
+            const Vec3 delta = next - start;
+            if (delta.lengthSq() <= 1e-24) continue; // 零长度块
+            NcMove move;
+            move.kind = (block.kind == camx::nc::MoveKind::Rapid) ? NcMoveKind::Rapid
+                                                                   : NcMoveKind::Linear;
+            move.start = start;
+            move.end = next;
+            move.line = block.line;
+            move.tool = block.tool;
+            move.feed = block.feed;
+            move.spindleStopped = block.spindleStopped;
+            out.moves.push_back(move);
+        }
+    }
+    return out;
+}
+
+static double arcSegments(const NcMove& move, const ArcFlattenOptions& options, double& sweep) {
+    if (move.kind != NcMoveKind::Arc) return 1;
 
     const double cx = move.arcCenter.x;
     const double cy = move.arcCenter.y;
@@ -182,11 +278,11 @@ std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& option
     const double dy = move.end.y - move.start.y;
     const double r0 = std::hypot(move.start.x - cx, move.start.y - cy);
     const double r1 = std::hypot(move.end.x - cx, move.end.y - cy);
-    if (r0 <= 1e-12 || r1 <= 1e-12) return {move.start, move.end};
+    if (r0 <= 1e-12 || r1 <= 1e-12) return 1;
 
     const double a0 = std::atan2(move.start.y - cy, move.start.x - cx);
     const double a1 = std::atan2(move.end.y - cy, move.end.x - cx);
-    double sweep = 0.0;
+    sweep = 0.0;
     if (std::hypot(dx, dy) <= 1e-9) {
         sweep = move.clockwise ? -2.0 * kPi : 2.0 * kPi;
     } else if (move.clockwise) {
@@ -198,19 +294,32 @@ std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& option
     }
 
     const double rMax = std::max(r0, r1);
-    int segments = 1;
-    if (options.maxAngleRad > 0.0)
-        segments = std::max(segments,
-                            static_cast<int>(std::ceil(std::fabs(sweep) / options.maxAngleRad)));
-    if (options.sagittaTolerance > 0.0 && options.sagittaTolerance < rMax) {
+    double n = 1;
+    if (options.maxAngleRad > 0)
+        n = std::max(n, std::ceil(std::fabs(sweep) / options.maxAngleRad));
+    if (options.sagittaTolerance > 0 && options.sagittaTolerance < rMax) {
         const double halfAngle = std::acos(
             std::clamp(1.0 - options.sagittaTolerance / rMax, -1.0, 1.0));
         if (halfAngle > 1e-12)
-            segments = std::max(
-                segments,
-                static_cast<int>(std::ceil(std::fabs(sweep) / (2.0 * halfAngle))));
+            n = std::max(n, std::ceil(std::fabs(sweep) / (2.0 * halfAngle)));
     }
-    segments = std::clamp(segments, 1, std::max(1, options.maxSegments));
+    return n;
+}
+
+double requiredArcSegments(const NcMove& move, const ArcFlattenOptions& options) {
+    double sweep = 0;
+    return arcSegments(move, options, sweep);
+}
+
+std::vector<Vec3> flattenArc(const NcMove& move, const ArcFlattenOptions& options) {
+    double sweep = 0;
+    const int segments = static_cast<int>(std::min(arcSegments(move, options, sweep),
+                                                   double(std::max(1, options.maxSegments))));
+    if (segments == 1) return {move.start, move.end};
+    const double cx = move.arcCenter.x, cy = move.arcCenter.y;
+    const double r0 = std::hypot(move.start.x - cx, move.start.y - cy);
+    const double r1 = std::hypot(move.end.x - cx, move.end.y - cy);
+    const double a0 = std::atan2(move.start.y - cy, move.start.x - cx);
 
     std::vector<Vec3> points;
     points.reserve(static_cast<std::size_t>(segments) + 1);

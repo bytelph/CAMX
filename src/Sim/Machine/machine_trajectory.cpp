@@ -96,6 +96,8 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
 
     for (std::size_t bi = 0; bi < program.blocks.size(); ++bi) {
         const MachineNcBlock& block = program.blocks[bi];
+        const auto lengthIt = opts.assemblyLengths.find(block.tool);
+        const double toolLength = lengthIt == opts.assemblyLengths.end() ? opts.toolLength : lengthIt->second;
         const std::uint32_t sourceBlock = static_cast<std::uint32_t>(bi + 1);
         const std::string prefix = blockPrefix(sourceBlock, block);
 
@@ -197,7 +199,7 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
         // 刀尖路径。首次进入时用当前轴位姿 FK 得到工件坐标刀尖初值。
         if (!inWorkpieceMode) {
             const KinematicsState ks = evaluateKinematics(
-                def, axes, KinematicsOptions{opts.toolLength, opts.workpieceOffset});
+                def, axes, KinematicsOptions{toolLength, opts.workpieceOffset});
             tipModalWp = ks.worldToWorkpiece().transformPoint(ks.toolTip);
             rotaryModal = axes;
             inWorkpieceMode = true;
@@ -254,7 +256,7 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
             interpRot.c = startRot.c + (nextRot.c - startRot.c) * progress;
 
             SolveOptions solveOpts;
-            solveOpts.toolLength = opts.toolLength;
+            solveOpts.toolLength = toolLength;
             solveOpts.workpieceOffset = opts.workpieceOffset;
             solveOpts.previous = axes;
             solveOpts.checkLimits = opts.checkLimits;
@@ -270,6 +272,13 @@ MachineTrajectory buildTrajectoryFromNc(const MachineDefinition& def,
         }
     }
 
+    for (auto& sample : result.samples) {
+        if (!sample.sourceBlock) continue;
+        const auto& block = program.blocks.at(sample.sourceBlock - 1);
+        sample.cutting = block.kind != MachineMoveKind::Rapid && !block.spindleStopped;
+        sample.tool = block.tool;
+        sample.line = block.line;
+    }
     return result;
 }
 
