@@ -169,7 +169,8 @@ MotionSegmentResult MotionSegmentProcessor::processPoses(TriDexelModel& model,
                 const double toolRadius =
                     std::max({std::fabs(tool.bounds.min.x), std::fabs(tool.bounds.max.x),
                               std::fabs(tool.bounds.min.y), std::fabs(tool.bounds.max.y)});
-                if (poses.size() >= 2 && toolRadius > 1e-6) {
+                if (options_.sweepGeometry == SweepGeometry::Continuous &&
+                    poses.size() >= 2 && toolRadius > 1e-6) {
                     InterpolationConfig fine = options_.interpolation;
                     constexpr double kTargetChord = 0.02; // mm
                     const double lin = std::sqrt(8.0 * toolRadius * kTargetChord);
